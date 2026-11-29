@@ -4,11 +4,13 @@
 // log stream, per span attribute. The counterweight to the demand
 // ledger.
 //
-// Every query here carries a first-seen timestamp, because the
+// Every query here carries the earliest timestamp it saw, because the
 // quarantine guardrail needs it: telemetry younger than the observation
 // window is never judged. A metric added last Tuesday has no consumption
 // history to be absent from, and proposing its removal because "nobody
 // looked in 30 days" would be an accusation the data cannot support.
+// That timestamp is only the earliest in the window; how much older the
+// telemetry is comes from the first-seen register (firstseen.go).
 //
 // Byte figures are ESTIMATES and named as such throughout. ClickHouse
 // knows compressed part sizes per table, not per key, so per-key cost is
@@ -263,7 +265,7 @@ type SpanNameSupply struct {
 // traces in the last day of the window. Whole traces, so a span's
 // children and parent are always in the sample with it: a sample cut
 // through a trace could make a parent look like a leaf. The first-seen
-// time comes from the whole window, for the quarantine.
+// time comes from the whole window, and the register makes it older.
 func SpanNamesSupply(ctx context.Context, conn driver.Conn, orgID uuid.UUID, from, to time.Time, sampleTraces int) ([]SpanNameSupply, error) {
 	if sampleTraces <= 0 {
 		sampleTraces = 20_000

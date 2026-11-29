@@ -189,31 +189,40 @@ func EvaluateTelemetry(ctx context.Context, in TelemetryInput) ([]Suggestion, er
 	if !in.Demand.Mature(in.From) {
 		return nil, nil
 	}
-	var out []Suggestion
+	// The quarantine reads first-seen times from the register, since the
+	// supply only sees the window. Failing to read it means not knowing
+	// what is new, so nothing is judged this time.
+	seen, err := loadFirstSeenFilled(ctx, in.Conn, in.OrgID, in.To)
+	if err != nil {
+		return nil, fmt.Errorf("advisor: first-seen register: %w", err)
+	}
 
 	metrics, err := MetricsSupply(ctx, in.Conn, in.OrgID, in.From, in.To)
 	if err != nil {
 		return nil, fmt.Errorf("advisor: metric supply: %w", err)
 	}
-	out = append(out, evalUnusedMetrics(in, metrics)...)
-
 	streams, err := LogStreamsSupply(ctx, in.Conn, in.OrgID, in.From, in.To)
 	if err != nil {
 		return nil, fmt.Errorf("advisor: log supply: %w", err)
 	}
-	out = append(out, evalUnviewedLogs(in, streams)...)
-
 	attrs, err := SpanAttrsSupply(ctx, in.Conn, in.OrgID, in.From, in.To, 0)
 	if err != nil {
 		return nil, fmt.Errorf("advisor: span attribute supply: %w", err)
 	}
-	out = append(out, evalSpanAttributes(in, attrs)...)
-	out = append(out, evalPIIAttributes(ctx, in, attrs)...)
-
 	names, err := SpanNamesSupply(ctx, in.Conn, in.OrgID, in.From, in.To, 0)
 	if err != nil {
 		return nil, fmt.Errorf("advisor: span name supply: %w", err)
 	}
+	observed := applyFirstSeen(seen, metrics, streams, attrs, names)
+	if err := recordFirstSeen(ctx, in.Conn, in.OrgID, observed, in.To); err != nil {
+		return nil, fmt.Errorf("advisor: record first seen: %w", err)
+	}
+
+	var out []Suggestion
+	out = append(out, evalUnusedMetrics(in, metrics)...)
+	out = append(out, evalUnviewedLogs(in, streams)...)
+	out = append(out, evalSpanAttributes(in, attrs)...)
+	out = append(out, evalPIIAttributes(ctx, in, attrs)...)
 	out = append(out, evalInternalSpans(in, names)...)
 
 	return out, nil
@@ -241,10 +250,20 @@ func EvaluateTelemetry(ctx context.Context, in TelemetryInput) ([]Suggestion, er
 //   - the usual quarantine and volume floor.
 //
 // The filter keeps error spans of the name whatever the rest says.
+// droppable reports whether a span name is one T7 could suggest at all,
+// before any demand: internal spans inside the service with no children
+// and no links, heavy enough to clear the floor. The first-seen register
+// records only these, since span names can carry IDs or file names and
+// would otherwise grow without bound.
+func (n SpanNameSupply) droppable() bool {
+	return n.Spans > 0 && n.NotInternal == 0 && n.Foreign == 0 && n.Parents == 0 && n.Linked == 0 &&
+		n.EstBytesPerDay >= minAttrBytesPerDay
+}
+
 func evalInternalSpans(in TelemetryInput, names []SpanNameSupply) []Suggestion {
 	out := []Suggestion{}
 	for _, n := range names {
-		if n.Spans == 0 || n.NotInternal > 0 || n.Foreign > 0 || n.Parents > 0 || n.Linked > 0 {
+		if !n.droppable() {
 			continue
 		}
 		if in.quarantined(n.FirstSeen) {
@@ -263,7 +282,7 @@ func evalInternalSpans(in TelemetryInput, names []SpanNameSupply) []Suggestion {
 				break
 			}
 		}
-		if read || n.EstBytesPerDay < minAttrBytesPerDay {
+		if read {
 			continue
 		}
 		out = append(out, in.withSnippet(Suggestion{
