@@ -17,6 +17,7 @@ import type {
   CollectorConfigResponse,
   CollectorDetailResponse,
   CollectorHealth,
+  CollectorValidation,
 } from "../api/types";
 import { formatDateTime, formatRelative } from "../lib/format";
 import { usePageTitle } from "../lib/usePageTitle";
@@ -29,6 +30,10 @@ import TabStrip from "../components/primitives/TabStrip";
 import SendConfigDrawer from "../components/collectors/SendConfigDrawer";
 import DeploymentsPanel from "../components/collectors/DeploymentsPanel";
 import DiffExport from "../components/collectors/DiffExport";
+import ConfigCheckResult, {
+  configErrors,
+} from "../components/collectors/ConfigCheckResult";
+import { checkCollectorConfig } from "../lib/collectorCheck";
 import { EditDrawer } from "../components/primitives";
 import { driftSummary, isDrifted } from "../lib/collectorDrift";
 import { plainSecretsSummary } from "../lib/plainSecrets";
@@ -36,6 +41,7 @@ import { useFeature } from "../lib/useLicense";
 import { useCurrentUser } from "../lib/useCurrentUser";
 import {
   otelflowConfigHeight,
+  otelflowFrameHeight,
   otelflowEmbedUrl,
   otelflowFallbackVersion,
   otelflowMeta,
@@ -106,13 +112,19 @@ function healthRows(
 // like OTelFlow. The configuration travels in the URL fragment of the
 // iframe, so it reaches neither OTelFlow's server nor anything outside
 // the cell.
+//
+// OTelFlow marks an error only on its component (Flow) or line (YAML) and
+// counts them in its bar at the frame's foot, so the errors are listed
+// above the frame as well, where they are read without scrolling.
 function OtelflowEmbed({
+  collectorId,
   base,
   yaml,
   version,
   view,
   written,
 }: {
+  collectorId: string;
   base: string;
   yaml: string;
   version: string;
@@ -121,6 +133,25 @@ function OtelflowEmbed({
 }) {
   const [payload, setPayload] = useState<string | null>(null);
   const [fallback, setFallback] = useState<string | null>(null);
+  const [validation, setValidation] = useState<CollectorValidation | null>(
+    null,
+  );
+  // Measured once, like the Logs view: the frame fits the window it opens in.
+  const [viewport] = useState(() =>
+    typeof window !== "undefined" ? window.innerHeight : 900,
+  );
+  useEffect(() => {
+    let cancelled = false;
+    setValidation(null);
+    // Only to list the errors; when OTelFlow cannot check, the frame says
+    // so itself and there is nothing to add here.
+    checkCollectorConfig(collectorId, yaml)
+      .then((r) => !cancelled && setValidation(r.validation ?? null))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [collectorId, yaml]);
   useEffect(() => {
     let cancelled = false;
     otelflowPayload(yaml, version).then((p) => !cancelled && setPayload(p));
@@ -153,7 +184,7 @@ function OtelflowEmbed({
         <span>
           {written
             ? "The configuration as written, checked by OTelFlow. Secrets are masked."
-            : "The effective configuration, checked by OTelFlow. The collector reports it with defaults filled in, some fields in another shape and some left out (a receiver's scrapers, for example), so OTelFlow can flag errors the running collector does not have."}
+            : "The effective configuration, checked by OTelFlow. The collector fills in defaults and leaves some fields out (a receiver's scrapers, for example), so OTelFlow can flag errors the running collector does not have."}
         </span>
         <a
           href={`${root}#share=${payload}`}
@@ -164,6 +195,12 @@ function OtelflowEmbed({
           Open in OTelFlow
         </a>
       </div>
+      {validation && configErrors(validation).length > 0 && (
+        <ConfigCheckResult
+          validation={validation}
+          detailsHref={`${root}#share=${payload}`}
+        />
+      )}
       {fallback && (
         <div
           className="alert alert--warn"
@@ -183,7 +220,10 @@ function OtelflowEmbed({
         src={otelflowEmbedUrl(base, payload, view)}
         style={{
           width: "100%",
-          height: view === "canvas" ? 480 : otelflowConfigHeight(yaml),
+          height: otelflowFrameHeight(
+            view === "canvas" ? 480 : otelflowConfigHeight(yaml),
+            viewport,
+          ),
           border: "1px solid var(--border)",
           borderRadius: 8,
           background: "var(--surface)",
@@ -772,6 +812,7 @@ export default function CollectorDetail() {
                 {canFlow && mainFile && (
                   <OtelflowEmbed
                     key={`${configView}-${rep}`}
+                    collectorId={c.id}
                     written={rep === "written" && !!rawFile}
                     base={otelflowUrl}
                     yaml={mainFile.body}

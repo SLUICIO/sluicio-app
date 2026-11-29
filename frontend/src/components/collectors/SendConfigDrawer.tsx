@@ -15,6 +15,7 @@ import type { CollectorValidation } from "../../api/types";
 import { useFeature } from "../../lib/useLicense";
 import { EditDrawer } from "../primitives";
 import ConfigDiff from "./ConfigDiff";
+import ConfigCheckResult, { configErrors } from "./ConfigCheckResult";
 import { plainSecretsSummary } from "../../lib/plainSecrets";
 import { checkCollectorConfig } from "../../lib/collectorCheck";
 
@@ -85,10 +86,7 @@ export default function SendConfigDrawer({
   const [minutes, setMinutes] = useState(0);
   const durationLabel = DURATIONS.find((d) => d.minutes === minutes)?.label;
   const dirty = text !== current;
-  const errors = useMemo(
-    () => (validation?.diagnostics ?? []).filter((d) => d.severity === "error"),
-    [validation],
-  );
+  const errors = useMemo(() => configErrors(validation), [validation]);
 
   const check = async () => {
     setChecking(true);
@@ -219,29 +217,7 @@ export default function SendConfigDrawer({
             </div>
           )}
           {checked && validation && (
-            <div
-              className={`alert ${errors.length ? "alert--error" : "alert--info"}`}
-              style={{ margin: 0 }}
-            >
-              {errors.length
-                ? `OTelFlow found ${errors.length} error${errors.length === 1 ? "" : "s"}`
-                : "OTelFlow found no errors"}
-              {validation.checked_version
-                ? ` (collector v${validation.checked_version})`
-                : " (against OTelFlow's default version)"}
-              .
-              {errors.length > 0 && (
-                <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>
-                  {errors.map((d, i) => (
-                    <li key={i}>
-                      {d.line ? `Line ${d.line}: ` : ""}
-                      {d.message}
-                      {d.hint ? ` ${d.hint}` : ""}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+            <ConfigCheckResult validation={validation} />
           )}
           {keptByLocal.length > 0 && (
             <div className="alert alert--warn" style={{ margin: 0 }}>

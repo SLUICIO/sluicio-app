@@ -61,6 +61,17 @@ export function otelflowConfigHeight(yaml: string): number {
   return Math.ceil((content + 40 + 2) / 10) * 10;
 }
 
+/**
+ * Caps an embed at what fits in the window below the app's top bar, so
+ * once it is scrolled to, the whole frame is on screen, OTelFlow's bar
+ * with its error count included, and a long configuration scrolls inside
+ * the frame instead of the page. Never below 320, where the canvas stops
+ * being readable.
+ */
+export function otelflowFrameHeight(content: number, viewport: number): number {
+  return Math.max(320, Math.min(content, viewport - 120));
+}
+
 export interface OtelflowMeta {
   versions: string[];
   defaultVersion: string;

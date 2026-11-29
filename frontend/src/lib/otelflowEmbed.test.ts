@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 import {
   otelflowConfigHeight,
+  otelflowFrameHeight,
   otelflowEmbedUrl,
   otelflowFallbackVersion,
   otelflowPayload,
@@ -68,5 +69,17 @@ describe("otelflowConfigHeight", () => {
     expect(otelflowConfigHeight("a: 1")).toBe(190);
     expect(otelflowConfigHeight("x\n".repeat(20))).toBe(460); // 21 lines
     expect(otelflowConfigHeight("x\n".repeat(500))).toBe(750);
+  });
+});
+
+describe("otelflowFrameHeight", () => {
+  it("keeps a frame that fits as it is", () => {
+    expect(otelflowFrameHeight(480, 1200)).toBe(480);
+  });
+  it("caps a tall frame at the window, below the top bar", () => {
+    expect(otelflowFrameHeight(750, 768)).toBe(648);
+  });
+  it("never goes below a readable height", () => {
+    expect(otelflowFrameHeight(750, 400)).toBe(320);
   });
 });
