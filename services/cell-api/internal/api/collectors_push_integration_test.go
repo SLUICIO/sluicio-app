@@ -465,6 +465,12 @@ func TestCollectorPushEnterprise(t *testing.T) {
 		t.Fatal(err)
 	}
 	pipeline := "bearer:" + saTok.Plaintext
+	// The pipeline owns the configuration: its own change, waiting for
+	// approval, is still approved in Sluicio.
+	all := collectors.Scope{OrgID: org.ID, All: true}
+	if err := store.SetConfigOwner(ctx, all, sup, collectors.OwnerPipeline, "test"); err != nil {
+		t.Fatal(err)
+	}
 	code, out = do(pipeline, "POST", base+"/deployments", map[string]any{"config": edit("processes")})
 	if code != http.StatusAccepted {
 		t.Fatalf("a service account proposes: %d %v", code, out)
@@ -479,6 +485,9 @@ func TestCollectorPushEnterprise(t *testing.T) {
 	}
 	if st, _ := statusOf(saDep); st != "pending" {
 		t.Fatalf("approved pipeline change: %s, want pending", st)
+	}
+	if err := store.SetConfigOwner(ctx, all, sup, collectors.OwnerSluicio, "test"); err != nil {
+		t.Fatal(err)
 	}
 	if d, _, _ := store.NextToDeliver(ctx, sup); d != nil {
 		if err := store.ReportStatus(ctx, sup, d.Hash, collectors.DeploymentApplied, ""); err != nil {

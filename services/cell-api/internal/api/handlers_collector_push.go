@@ -747,7 +747,11 @@ func init() {
 			if d.ProposalID == nil || *d.ProposalID != p.ID {
 				return errors.New("this is not the proposal the change waits on")
 			}
-			if c.ConfigOwner == collectors.OwnerPipeline {
+			// The pipeline owns the configuration: a change it sent through
+			// the API to a team that requires approval is its own and is
+			// approved here; one started anywhere else is refused, as a
+			// send would be.
+			if c.ConfigOwner == collectors.OwnerPipeline && d.Via != "api" {
 				return errors.New(errPipelineOwned)
 			}
 			if err := h.Collectors.Release(r.Context(), c.ID, d.ID); err != nil {
