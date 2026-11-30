@@ -67,13 +67,15 @@ func (h *Handlers) collectorScope(r *http.Request) collectors.Scope {
 }
 
 // canManageCollectorTokens: the team's admins and org admins. A token
-// scoped to read cannot mint, whatever its owner's team role: a minted
-// collector token is a write into the team.
+// scoped below admin cannot, whatever its owner's team role: minting a
+// collector token, the configuration owner and the approval setting are
+// a team admin's, and a scope caps an org admin to the same (its Role is
+// capped), so it caps a team admin too.
 //
 // roles is the caller's team roles when the caller already has them.
 func (h *Handlers) canManageCollectorTokens(r *http.Request, groupID uuid.UUID, roles map[uuid.UUID]identity.Role) bool {
 	p := middleware.Principal(r)
-	if p.TokenScope.IsValid() && !p.TokenScope.CanWrite() {
+	if p.TokenScope.IsValid() && !p.TokenScope.CanAdmin() {
 		return false
 	}
 	if p.Role.CanAdmin() {
@@ -279,6 +281,12 @@ func (h *Handlers) teamForTokens(w http.ResponseWriter, r *http.Request) (uuid.U
 		return uuid.Nil, false
 	}
 	if !h.canManageCollectorTokens(r, id, nil) {
+		httpserver.WriteError(w, http.StatusNotFound, "team not found")
+		return uuid.Nil, false
+	}
+	// An org admin passes the check for any id: the team must be this
+	// organization's, or another organization's settings answer.
+	if _, err := h.Identity.GetGroup(r.Context(), middleware.OrgID(r), id); err != nil {
 		httpserver.WriteError(w, http.StatusNotFound, "team not found")
 		return uuid.Nil, false
 	}
