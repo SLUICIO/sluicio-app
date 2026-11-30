@@ -137,6 +137,38 @@ func TestWarningsAndErrorsAreNeverProposedForDropping(t *testing.T) {
 	}
 }
 
+func TestUnfilteredLogBrowsingIsNotDemandForEveryStream(t *testing.T) {
+	// The Logs page without a filter records (log, "", ""). Counting that
+	// as demand for each service's stream let one look at the page clear
+	// every log finding in the org.
+	from, to := testWindow()
+	old := from.Add(-90 * 24 * time.Hour)
+	debug := []LogStreamSupply{{
+		Service: "orders-api", SeverityNumber: 5, Rows: 5_000_000,
+		FirstSeen: old, EstBytesPerDay: 900_000_000,
+	}}
+	seen := to.Add(-24 * time.Hour)
+
+	in := TelemetryInput{From: from, To: to, Demand: demandWith(map[string]time.Time{
+		demandKey("log", "", ""): seen,
+	}, nil)}
+	if got := evalUnviewedLogs(in, debug); len(got) != 1 {
+		t.Fatalf("browsing all logs vetoed the orders-api DEBUG finding; got %d", len(got))
+	}
+
+	// Opening the service's own logs is still reading them.
+	in.Demand = demandWith(map[string]time.Time{demandKey("log", "orders-api", ""): seen}, nil)
+	if got := evalUnviewedLogs(in, debug); len(got) != 0 {
+		t.Fatalf("logs read on the service were suggested anyway: %s", got[0].Title)
+	}
+
+	// A metric charted without a service is still demand for it everywhere.
+	in.Demand = demandWith(map[string]time.Time{demandKey("metric", "", "queue.depth"): seen}, nil)
+	if !in.Demand.ConsumedSince("metric", "orders-api", "queue.depth", from) {
+		t.Fatal("an org-wide chart of a metric stopped counting for its services")
+	}
+}
+
 func TestReservedAttributesAreNeverSuggested(t *testing.T) {
 	// These are read by CODE, not by queries, so the demand ledger is
 	// silent about them — and deleting one breaks the product rather

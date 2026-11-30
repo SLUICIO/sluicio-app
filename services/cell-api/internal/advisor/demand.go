@@ -149,9 +149,13 @@ func (d *DemandSet) LastConsumed(signal, service, key string) time.Time {
 // that count as demand for it.
 func lookupKeys(signal, service, key string) []string {
 	out := []string{demandKey(signal, service, key)}
-	if service != "" {
+	if service != "" && key != "" {
 		// Org-scoped demand for the same key: charting a metric records
-		// no service, and that is still demand for it everywhere.
+		// no service, and that is still demand for it everywhere. Not for
+		// a whole stream: the Logs page opened without a filter records
+		// no service and no key, and browsing the newest lines of every
+		// service is not reading any one service's DEBUG logs. Counted,
+		// one look at that page vetoed every log finding in the org.
 		out = append(out, demandKey(signal, "", key))
 	}
 	if key != "" {
