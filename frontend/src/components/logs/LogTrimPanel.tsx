@@ -9,18 +9,17 @@
 // into your own collector.
 
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import type { LogEntry } from "../../api/types";
+import type { LogEntry, TrimCondition } from "../../api/types";
+import ApplyTrimButton from "../collectors/ApplyTrimButton";
 import { useProductName } from "../../lib/useProductName";
+import { ottlEscape, regexLiteral } from "../../lib/ottl";
 
 const CodeEditor = lazy(() => import("../CodeEditor"));
 
-function escapeStr(s: string): string {
-  return s.replace(/"/g, '\\"');
-}
-// Escape regex metacharacters so a literal body snippet is a safe IsMatch arg.
-function escapeRe(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/"/g, '\\"');
-}
+// escapeStr makes a value safe inside an OTTL string; escapeRe makes a
+// literal body snippet a safe IsMatch argument.
+const escapeStr = ottlEscape;
+const escapeRe = (s: string) => ottlEscape(regexLiteral(s));
 
 // product names the deployment in the generated YAML's comments: whoever
 // pastes it is reading about the product they use, not the one that
@@ -93,6 +92,12 @@ export default function LogTrimPanel({ log, onClose }: { log: LogEntry; onClose:
 
   const productName = useProductName();
   const yaml = useMemo(() => buildLogsConfig(conditions, productName), [conditions, productName]);
+  // The same rule, for a collector Sluicio manages: one AND-combined
+  // log_record condition, as in the config above.
+  const trim = useMemo<TrimCondition[]>(
+    () => (conditions.length ? [{ context: "log_record", condition: conditions.join(" and ") }] : []),
+    [conditions],
+  );
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -214,9 +219,15 @@ export default function LogTrimPanel({ log, onClose }: { log: LogEntry; onClose:
           <div style={{ display: "flex", flexDirection: "column", minHeight: 0 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
               <span className="m-field-label">OTel Collector config</span>
-              <button className="btn btn--sm btn--primary" type="button" onClick={copy} disabled={conditions.length === 0}>
-                {copied ? "Copied ✓" : "Copy"}
-              </button>
+              <div style={{ display: "flex", gap: 6 }}>
+                <ApplyTrimButton
+                  title={`Drop logs like this one${log.service_name ? ` from ${log.service_name}` : ""}`}
+                  conditions={trim}
+                />
+                <button className="btn btn--sm btn--primary" type="button" onClick={copy} disabled={conditions.length === 0}>
+                  {copied ? "Copied ✓" : "Copy"}
+                </button>
+              </div>
             </div>
             <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
               <Suspense fallback={<pre className="drawer__raw" style={{ flex: 1, margin: 0 }}>{yaml}</pre>}>

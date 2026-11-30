@@ -10,10 +10,12 @@
 
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api/client";
-import type { MetricCatalogEntry, UsageReportResponse, UsageServiceRow } from "../../api/types";
+import type { MetricCatalogEntry, TrimCondition, UsageReportResponse, UsageServiceRow } from "../../api/types";
+import ApplyTrimButton from "../collectors/ApplyTrimButton";
 import { formatBytes } from "../../lib/format";
 import MetricAttributesInline from "./MetricAttributesInline";
 import { useProductName } from "../../lib/useProductName";
+import { ottlEscape, regexLiteral } from "../../lib/ottl";
 
 // AttrRule drops only the DATAPOINTS of a metric where one attribute
 // carries one value — the scalpel next to the whole-metric axe. A
@@ -51,9 +53,10 @@ const RENDER_PAGE = 120;
 const CodeEditor = lazy(() => import("../CodeEditor"));
 
 // escapeRe escapes regex metacharacters so a literal prefix (which may
-// contain "." or "-") becomes a safe OTTL IsMatch anchor.
+// contain "." or "-") becomes a safe OTTL IsMatch anchor, written for the
+// inside of an OTTL string.
 function escapeRe(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return ottlEscape(regexLiteral(s));
 }
 
 // PrefixSuggestion: a separator-bounded prefix shared by `count` of the
@@ -93,6 +96,44 @@ function suggestPrefixes(names: string[], active: string[]): PrefixSuggestion[] 
   return cands.slice(0, 3);
 }
 
+// trimConditions are the filter conditions the config below writes, for a
+// collector Sluicio manages: the same strings, with the context each is
+// written in. Sampling is not among them: tail sampling is a processor of
+// its own, which only the copied config carries.
+export function trimConditions(
+  names: string[],
+  prefixes: string[],
+  attrRules: AttrRule[],
+  logRules: LogTrimRule[],
+  traceRules: TraceTrimRule[],
+): TrimCondition[] {
+  const pfx = [...prefixes].sort();
+  const covered = (nm: string) => pfx.some((p) => nm.startsWith(p));
+  const esc = ottlEscape;
+  const whole = new Set(names);
+  const out: TrimCondition[] = [];
+  for (const p of pfx) out.push({ context: "metric", condition: `IsMatch(name, "^${escapeRe(p)}")` });
+  for (const nm of names.filter((n) => !covered(n)).sort()) {
+    out.push({ context: "metric", condition: `name == "${esc(nm)}"` });
+  }
+  for (const r of attrRules) {
+    if (whole.has(r.metric) || covered(r.metric)) continue;
+    out.push({
+      context: "datapoint",
+      condition: `metric.name == "${esc(r.metric)}" and attributes["${esc(r.key)}"] == "${esc(r.value)}"`,
+    });
+  }
+  for (const r of [...logRules].sort((a, b) => a.service.localeCompare(b.service))) {
+    const svc = `resource.attributes["service.name"] == "${esc(r.service)}"`;
+    const floor = r.floor === "warn" ? " and severity_number < SEVERITY_NUMBER_WARN" : r.floor === "error" ? " and severity_number < SEVERITY_NUMBER_ERROR" : "";
+    out.push({ context: "log_record", condition: svc + floor });
+  }
+  for (const r of traceRules.filter((t) => t.mode === "drop").sort((a, b) => a.service.localeCompare(b.service))) {
+    out.push({ context: "span", condition: `resource.attributes["service.name"] == "${esc(r.service)}"` });
+  }
+  return out;
+}
+
 // buildCollectorConfig renders the OTel Collector processors: a filter
 // processor with per-signal sections (metric name/prefix + datapoint
 // conditions, per-service log_record conditions with optional severity
@@ -113,7 +154,7 @@ function buildCollectorConfig(
   const pfx = [...prefixes].sort();
   const covered = (nm: string) => pfx.some((p) => nm.startsWith(p));
   const exact = names.filter((nm) => !covered(nm)).sort();
-  const esc = (s: string) => s.replace(/"/g, '\\"');
+  const esc = ottlEscape;
   // Attribute rules for a metric that's ALREADY dropped wholesale are
   // redundant — skip them so the generated config says what it means.
   const whole = new Set(names);
@@ -170,7 +211,8 @@ function buildCollectorConfig(
 ${signalSections.join("\n")}`);
   }
   if (sampled.length > 0) {
-    const values = sampled.map((r) => esc(r.service)).join(", ");
+    // A YAML flow list, not OTTL: only a quote needs escaping.
+    const values = sampled.map((r) => r.service.replace(/"/g, '\\"')).join(", ");
     blocks.push(`  # Keep ${samplePct}% of these services' traces; every other
   # service passes through untouched.
   tail_sampling/sluicio-trim:
@@ -400,6 +442,11 @@ export default function TrimIngestionPanel({ window: win, onClose }: { window: s
     () => buildCollectorConfig([...excluded].sort(), [...prefixes], attrRules, logRules, traceRules, samplePct, productName),
     [excluded, prefixes, attrRules, logRules, traceRules, samplePct, productName],
   );
+  const trim = useMemo(
+    () => trimConditions([...excluded].sort(), [...prefixes], attrRules, logRules, traceRules),
+    [excluded, prefixes, attrRules, logRules, traceRules],
+  );
+  const sampling = traceRules.some((r) => r.mode === "sample");
   const suggestions = useMemo(() => suggestPrefixes([...excluded], [...prefixes]), [excluded, prefixes]);
   const prefixList = useMemo(() => [...prefixes].sort(), [prefixes]);
   const coveredByPrefix = (name: string) => prefixList.some((p) => name.startsWith(p));
@@ -767,9 +814,16 @@ export default function TrimIngestionPanel({ window: win, onClose }: { window: s
           <div style={{ display: "flex", flexDirection: "column", minHeight: 0 }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
               <span className="m-field-label">OTel Collector config</span>
-              <button className="btn btn--sm btn--primary" type="button" onClick={copy} disabled={excluded.size === 0 && prefixes.size === 0 && attrRules.length === 0 && logRules.length === 0 && traceRules.length === 0}>
-                {copied ? "Copied ✓" : "Copy"}
-              </button>
+              <div style={{ display: "flex", gap: 6 }}>
+                <ApplyTrimButton
+                  title={`Drop ${trim.length} kind${trim.length === 1 ? "" : "s"} of telemetry`}
+                  conditions={trim}
+                  note={sampling ? "Sampling is not part of it: copy the config for the tail_sampling processor." : undefined}
+                />
+                <button className="btn btn--sm btn--primary" type="button" onClick={copy} disabled={excluded.size === 0 && prefixes.size === 0 && attrRules.length === 0 && logRules.length === 0 && traceRules.length === 0}>
+                  {copied ? "Copied ✓" : "Copy"}
+                </button>
+              </div>
             </div>
             {/* Read-only CodeMirror: YAML highlighting + line numbers, and
                 line wrapping so long metric names wrap onto the next row

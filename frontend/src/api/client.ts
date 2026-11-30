@@ -24,6 +24,7 @@ import type {
   ErrorBreakdownResponse,
   AdvisorCollectorChange,
   AdvisorCollectorRow,
+  TrimCondition,
   AdvisorSuggestion,
   AdvisorSuggestionsResponse,
   Announcement,
@@ -300,6 +301,12 @@ export const api = {
     get<AdvisorCollectorChange>(
       `/advisor/suggestions/${encodeURIComponent(id)}/collectors/${encodeURIComponent(collectorId)}${hash ? "?hash=true" : ""}`,
     ),
+  // A trim from the Trim ingestion panels as a change to collectors the
+  // caller may change: where it would go, and one collector's change.
+  listTrimCollectors: (conditions: TrimCondition[]) =>
+    post<{ collectors: AdvisorCollectorRow[] }>(`/collectors/trim`, { conditions }),
+  previewTrimCollectorChange: (collectorId: string, conditions: TrimCondition[]) =>
+    post<AdvisorCollectorChange>(`/collectors/${encodeURIComponent(collectorId)}/trim`, { conditions }),
   runAdvisor: () =>
     post<{ open_suggestions: number; ledger: AdvisorLedger }>(`/advisor/run`, {}),
   // Records that somebody followed a notification's deep link. Fire and

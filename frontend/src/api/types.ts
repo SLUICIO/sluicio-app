@@ -3651,6 +3651,12 @@ export interface AdvisorCollectorRow {
   stamped?: boolean;
   carried?: number;
 }
+// One OTTL condition of a trim and the context it is written in: a whole
+// metric, one series of it (datapoint), a log record or a span.
+export interface TrimCondition {
+  context: "metric" | "datapoint" | "log_record" | "span";
+  condition: string;
+}
 export interface AdvisorCollectorChange {
   before: string;
   config: string;
