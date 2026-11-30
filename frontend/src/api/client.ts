@@ -1159,14 +1159,14 @@ export const api = {
   getCollectorConfig: (id: string, version = "latest") =>
     get<CollectorConfigResponse>(`/collectors/${encodeURIComponent(id)}/configs/${encodeURIComponent(version)}`),
   deleteCollector: (id: string) => del(`/collectors/${encodeURIComponent(id)}`),
-  validateCollectorConfig: (id: string, config: string) =>
+  validateCollectorConfig: (id: string, config: string, effective = false) =>
     // kept_by_local: settings the change removes that the collector's
     // local files set, so they stay in effect.
     // plain_secrets: where the text writes a secret in plain text instead
     // of an ${env:...} reference.
     post<{ checked: boolean; validation?: CollectorValidation; kept_by_local?: string[]; plain_secrets?: string[] }>(
       `/collectors/${encodeURIComponent(id)}/validate`,
-      { config },
+      effective ? { config, effective } : { config },
     ),
   listCollectorDeployments: (id: string) =>
     get<{ deployments: CollectorDeployment[] }>(`/collectors/${encodeURIComponent(id)}/deployments`),

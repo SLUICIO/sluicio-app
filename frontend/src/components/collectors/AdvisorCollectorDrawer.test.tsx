@@ -106,7 +106,12 @@ describe("applying an Advisor suggestion to a collector", () => {
     expect(
       await screen.findByText(/OTelFlow found no errors/),
     ).toBeInTheDocument();
-    expect(api.validateCollectorConfig).toHaveBeenCalledWith("c1", after);
+    // A change to send is checked as written, not as an effective config.
+    expect(api.validateCollectorConfig).toHaveBeenCalledWith(
+      "c1",
+      after,
+      false,
+    );
     expect(
       screen.getAllByText(/filter\/sluicio-advisor/).length,
     ).toBeGreaterThan(0);

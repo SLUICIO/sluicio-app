@@ -52,12 +52,16 @@ func (v Validation) Errors() int {
 }
 
 // Validate checks config against version (contrib), falling back to
-// OTelFlow's default version when it does not know that one.
-func (v *Validator) Validate(ctx context.Context, config, version string) (Validation, error) {
+// OTelFlow's default version when it does not know that one. effective
+// says config is the effective configuration the collector reported: it
+// leaves out fields it fills in itself (a receiver's scrapers) and writes
+// some back in its own form, which OTelFlow then does not count as errors.
+// An OTelFlow before 0.11.0 ignores it.
+func (v *Validator) Validate(ctx context.Context, config, version string, effective bool) (Validation, error) {
 	version = strings.TrimPrefix(version, "v")
-	res, status, err := v.call(ctx, config, version)
+	res, status, err := v.call(ctx, config, version, effective)
 	if err == nil && status == http.StatusBadRequest && version != "" {
-		res, status, err = v.call(ctx, config, "")
+		res, status, err = v.call(ctx, config, "", effective)
 		version = ""
 	}
 	if err != nil {
@@ -70,20 +74,24 @@ func (v *Validator) Validate(ctx context.Context, config, version string) (Valid
 	return res, nil
 }
 
-func (v *Validator) call(ctx context.Context, config, version string) (Validation, int, error) {
-	body, _ := json.Marshal(map[string]string{"config": config, "version": version, "distribution": "contrib"})
+func (v *Validator) call(ctx context.Context, config, version string, effective bool) (Validation, int, error) {
+	req := map[string]any{"config": config, "version": version, "distribution": "contrib"}
+	if effective {
+		req["effective"] = true
+	}
+	body, _ := json.Marshal(req)
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(v.BaseURL, "/")+"/api/validate", bytes.NewReader(body))
+	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(v.BaseURL, "/")+"/api/validate", bytes.NewReader(body))
 	if err != nil {
 		return Validation{}, 0, err
 	}
-	req.Header.Set("Content-Type", "application/json")
+	hr.Header.Set("Content-Type", "application/json")
 	c := v.Client
 	if c == nil {
 		c = http.DefaultClient
 	}
-	resp, err := c.Do(req)
+	resp, err := c.Do(hr)
 	if err != nil {
 		return Validation{}, 0, fmt.Errorf("otelflow: %w", err)
 	}

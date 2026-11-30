@@ -145,20 +145,22 @@ function OtelflowEmbed({
     setValidation(null);
     // Only to list the errors; when OTelFlow cannot check, the frame says
     // so itself and there is nothing to add here.
-    checkCollectorConfig(collectorId, yaml)
+    checkCollectorConfig(collectorId, yaml, !written)
       .then((r) => !cancelled && setValidation(r.validation ?? null))
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [collectorId, yaml]);
+  }, [collectorId, yaml, written]);
   useEffect(() => {
     let cancelled = false;
-    otelflowPayload(yaml, version).then((p) => !cancelled && setPayload(p));
+    otelflowPayload(yaml, version, !written).then(
+      (p) => !cancelled && setPayload(p),
+    );
     return () => {
       cancelled = true;
     };
-  }, [yaml, version]);
+  }, [yaml, version, written]);
   useEffect(() => {
     let cancelled = false;
     otelflowMeta(base).then(
@@ -184,7 +186,7 @@ function OtelflowEmbed({
         <span>
           {written
             ? "The configuration as written, checked by OTelFlow. Secrets are masked."
-            : "The effective configuration, checked by OTelFlow. The collector fills in defaults and leaves some fields out (a receiver's scrapers, for example), so OTelFlow can flag errors the running collector does not have."}
+            : "The effective configuration, checked by OTelFlow as the collector reported it: with its defaults filled in and some fields left out (a receiver's scrapers, for example)."}
         </span>
         <a
           href={`${root}#share=${payload}`}

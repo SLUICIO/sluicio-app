@@ -15,7 +15,9 @@ function fromB64Url(s: string): Uint8Array {
 }
 
 // Decodes the way OTelFlow's own share.ts does, so the payload is what it reads.
-async function decode(payload: string): Promise<{ v: string; c: string }> {
+async function decode(
+  payload: string,
+): Promise<{ v: string; c: string; e?: boolean }> {
   const [kind, data] = [
     payload.slice(0, payload.indexOf(".")),
     payload.slice(payload.indexOf(".") + 1),
@@ -38,6 +40,14 @@ describe("otelflowPayload", () => {
     const payload = await otelflowPayload(yaml, "0.166.0");
     expect(payload).toMatch(/^[01]\.[A-Za-z0-9_-]+$/);
     expect(await decode(payload)).toEqual({ v: "0.166.0", c: yaml });
+  });
+  it("says when the configuration is the one the collector reported", async () => {
+    const payload = await otelflowPayload("receivers: {}", "0.166.0", true);
+    expect(await decode(payload)).toEqual({
+      v: "0.166.0",
+      c: "receivers: {}",
+      e: true,
+    });
   });
 });
 

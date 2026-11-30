@@ -111,11 +111,19 @@ func plainSecretsOf(config string) []string {
 	return []string{}
 }
 
-func (h *Handlers) validateWithOtelflow(ctx context.Context, c collectors.Collector, config string) (*collectors.Validation, error) {
+// validateConfigBody is what the check takes: a configuration to send, or
+// with Effective the effective configuration the collector reported, which
+// the Configuration tab checks as it shows it.
+type validateConfigBody struct {
+	collectorConfigBody
+	Effective bool `json:"effective"`
+}
+
+func (h *Handlers) validateWithOtelflow(ctx context.Context, c collectors.Collector, config string, effective bool) (*collectors.Validation, error) {
 	if h.OtelflowValidator == nil {
 		return nil, nil
 	}
-	v, err := h.OtelflowValidator.Validate(ctx, config, c.Description["service.version"])
+	v, err := h.OtelflowValidator.Validate(ctx, config, c.Description["service.version"], effective)
 	if err != nil {
 		return nil, err
 	}
@@ -128,13 +136,13 @@ func (h *Handlers) validateCollectorConfig(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	var body collectorConfigBody
+	var body validateConfigBody
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&body); err != nil {
 		httpserver.WriteError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
 	out := map[string]any{"kept_by_local": h.keptByLocal(r, c, body.Config), "plain_secrets": plainSecretsOf(body.Config)}
-	v, err := h.validateWithOtelflow(r.Context(), c, body.Config)
+	v, err := h.validateWithOtelflow(r.Context(), c, body.Config, body.Effective)
 	if err != nil {
 		// Still a gateway error, so a pipeline step fails rather than
 		// passing unchecked; the rest of the answer lets the UI review the
@@ -281,7 +289,7 @@ func (h *Handlers) createCollectorDeployment(w http.ResponseWriter, r *http.Requ
 		httpserver.WriteError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	v, err := h.validateWithOtelflow(r.Context(), c, body.Config)
+	v, err := h.validateWithOtelflow(r.Context(), c, body.Config, false)
 	if err != nil && !body.Force {
 		h.Logger.Warn("otelflow check failed", "err", err, "collector", c.ID)
 		httpserver.WriteError(w, http.StatusBadGateway, "OTelFlow could not check the configuration; send with force to rely on the collector's own check")

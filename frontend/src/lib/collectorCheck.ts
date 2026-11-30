@@ -40,12 +40,15 @@ export function uncheckedAnswer(e: unknown): CollectorCheck | null {
   };
 }
 
+// effective: config is the effective configuration the collector reported
+// (the Configuration tab), not a change to send.
 export async function checkCollectorConfig(
   id: string,
   config: string,
+  effective = false,
 ): Promise<CollectorCheck> {
   try {
-    return await api.validateCollectorConfig(id, config);
+    return await api.validateCollectorConfig(id, config, effective);
   } catch (e) {
     const unchecked = uncheckedAnswer(e);
     if (unchecked) return unchecked;

@@ -29,8 +29,16 @@ async function deflateRaw(bytes: Uint8Array): Promise<Uint8Array> {
 export async function otelflowPayload(
   yaml: string,
   version: string,
+  // The collector's effective configuration rather than one as written:
+  // OTelFlow then accepts the fields the collector leaves out of it and
+  // labels the view.
+  effective = false,
 ): Promise<string> {
-  const raw = new TextEncoder().encode(JSON.stringify({ v: version, c: yaml }));
+  const raw = new TextEncoder().encode(
+    JSON.stringify(
+      effective ? { v: version, c: yaml, e: true } : { v: version, c: yaml },
+    ),
+  );
   if (typeof CompressionStream !== "undefined") {
     return "1." + toB64Url(await deflateRaw(raw));
   }
