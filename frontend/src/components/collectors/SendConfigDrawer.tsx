@@ -4,7 +4,9 @@
 // is the masked configuration: a secret that stays masked is restored by
 // the server from the stored value, so nobody reads one to change
 // something next to it. OTelFlow checks the text first; the review step
-// shows the change line by line before anything is sent. In Enterprise a
+// shows the change line by line before anything is sent. Where the cell's
+// OTelFlow can edit, the change is made in it (canvas, component dialogs,
+// checked YAML), with the plain text editor one click away. In Enterprise a
 // change can be sent for a limited time, after which the server sends the
 // collector its base again.
 
@@ -18,6 +20,8 @@ import ConfigDiff from "./ConfigDiff";
 import ConfigCheckResult, { configErrors } from "./ConfigCheckResult";
 import { plainSecretsSummary } from "../../lib/plainSecrets";
 import { checkCollectorConfig } from "../../lib/collectorCheck";
+import { otelflowCanEdit, otelflowMeta } from "../../lib/otelflowEmbed";
+import OtelflowEditor from "./OtelflowEditor";
 
 const CodeEditor = lazy(() => import("../CodeEditor"));
 
@@ -41,6 +45,8 @@ export default function SendConfigDrawer({
   suggestionId,
   suggestionHash,
   stamp,
+  otelflowBase,
+  version,
   onClose,
   onSent,
 }: {
@@ -59,6 +65,10 @@ export default function SendConfigDrawer({
   suggestionHash?: boolean;
   // The collector stamp: always proposed to the collector's team.
   stamp?: boolean;
+  // The cell's OTelFlow and the collector's version: edit in OTelFlow
+  // when it can, else in the text editor.
+  otelflowBase?: string;
+  version?: string;
   onClose: () => void;
   onSent: () => void;
 }) {
@@ -87,6 +97,23 @@ export default function SendConfigDrawer({
   const durationLabel = DURATIONS.find((d) => d.minutes === minutes)?.label;
   const dirty = text !== current;
   const errors = useMemo(() => configErrors(validation), [validation]);
+  const [canFlow, setCanFlow] = useState(false);
+  const [editor, setEditor] = useState<"otelflow" | "yaml">("otelflow");
+  // Measured once: the editor fills the drawer below its header.
+  const [viewport] = useState(() =>
+    typeof window !== "undefined" ? window.innerHeight : 900,
+  );
+  useEffect(() => {
+    if (!otelflowBase) return;
+    let cancelled = false;
+    otelflowMeta(otelflowBase).then(
+      (m) => !cancelled && setCanFlow(otelflowCanEdit(m)),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [otelflowBase]);
+  const inFlow = canFlow && editor === "otelflow" && !!otelflowBase;
 
   const check = async () => {
     setChecking(true);
@@ -144,7 +171,7 @@ export default function SendConfigDrawer({
   return (
     <EditDrawer
       title={`Change configuration: ${collectorName}`}
-      width="wide"
+      width={canFlow ? "full" : "wide"}
       onClose={onClose}
       dirty={dirty && !done}
     >
@@ -176,23 +203,56 @@ export default function SendConfigDrawer({
         </div>
       ) : step === "edit" ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <p className="muted" style={{ margin: 0, fontSize: 13 }}>
-            Masked values (<code>********</code>) keep the collector&apos;s
-            current secret. Type a new value to replace one. Settings from the
-            supervisor&apos;s local configuration files stay in effect whatever
-            is sent.
-          </p>
-          <Suspense
-            fallback={<div className="placeholder">Loading editor…</div>}
-          >
-            <CodeEditor
-              value={text}
-              onChange={setText}
-              format="yaml"
-              height={460}
-              showToolbar={false}
+          <div style={{ display: "flex", gap: 12, alignItems: "baseline" }}>
+            <p className="muted" style={{ margin: 0, fontSize: 13, flex: 1 }}>
+              Masked values (<code>********</code>) keep the collector&apos;s
+              current secret. Type a new value to replace one. Settings from the
+              supervisor&apos;s local configuration files stay in effect
+              whatever is sent.
+            </p>
+            {canFlow && (
+              <div className="m-seg" role="radiogroup" aria-label="Editor">
+                {(
+                  [
+                    ["otelflow", "Flow"],
+                    ["yaml", "YAML"],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    role="radio"
+                    aria-checked={editor === k}
+                    className={`m-seg-b ${editor === k ? "on" : ""}`}
+                    onClick={() => setEditor(k)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          {inFlow ? (
+            <OtelflowEditor
+              base={otelflowBase!}
+              initial={text}
+              version={version ?? ""}
+              height={Math.max(420, viewport - 230)}
+              onChange={(c) => setText(c.yaml)}
             />
-          </Suspense>
+          ) : (
+            <Suspense
+              fallback={<div className="placeholder">Loading editor…</div>}
+            >
+              <CodeEditor
+                value={text}
+                onChange={setText}
+                format="yaml"
+                height={canFlow ? Math.max(420, viewport - 230) : 460}
+                showToolbar={false}
+              />
+            </Suspense>
+          )}
           {error && <div className="alert alert--error">{error}</div>}
           <div style={{ display: "flex", gap: 8 }}>
             <button

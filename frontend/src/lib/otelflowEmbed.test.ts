@@ -7,6 +7,9 @@ import {
   otelflowEmbedUrl,
   otelflowFallbackVersion,
   otelflowPayload,
+  otelflowCanEdit,
+  otelflowChange,
+  otelflowEditUrl,
 } from "./otelflowEmbed";
 
 function fromB64Url(s: string): Uint8Array {
@@ -91,5 +94,60 @@ describe("otelflowFrameHeight", () => {
   });
   it("never goes below a readable height", () => {
     expect(otelflowFrameHeight(750, 400)).toBe(320);
+  });
+});
+
+describe("editing in OTelFlow", () => {
+  const frame = {} as Window;
+  const origin = "http://cell.example";
+  const change = {
+    type: "otelflow:change",
+    yaml: "a: 1",
+    errors: 2,
+    valid: false,
+  };
+
+  it("reads a change only from its own frame on its own origin", () => {
+    expect(
+      otelflowChange({ origin, source: frame, data: change }, frame, origin),
+    ).toEqual({
+      yaml: "a: 1",
+      validating: false,
+      valid: false,
+      errors: 2,
+      warnings: undefined,
+    });
+    // Another window, another origin, or no frame yet: never read.
+    expect(
+      otelflowChange({ origin, source: {}, data: change }, frame, origin),
+    ).toBeNull();
+    expect(
+      otelflowChange(
+        { origin: "http://evil.example", source: frame, data: change },
+        frame,
+        origin,
+      ),
+    ).toBeNull();
+    expect(
+      otelflowChange({ origin, source: frame, data: change }, null, origin),
+    ).toBeNull();
+    expect(
+      otelflowChange(
+        { origin, source: frame, data: { type: "otelflow:ready" } },
+        frame,
+        origin,
+      ),
+    ).toBeNull();
+  });
+
+  it("edits only with an OTelFlow that says it can", () => {
+    expect(otelflowCanEdit(null)).toBe(false);
+    expect(otelflowCanEdit({ versions: [], defaultVersion: "" })).toBe(false);
+    expect(
+      otelflowCanEdit({ versions: [], defaultVersion: "", features: ["edit"] }),
+    ).toBe(true);
+    expect(otelflowEditUrl("/otelflow", "1.abc")).toBe(
+      "/otelflow/#edit=1.abc&theme=light",
+    );
   });
 });

@@ -899,6 +899,8 @@ export default function CollectorDetail() {
             collectorName={collectorName(c)}
             current={rawFile.body}
             requireApproval={detail.require_approval}
+            otelflowBase={otelflowUrl || undefined}
+            version={c.description["service.version"] ?? ""}
             onClose={() => setSending(false)}
             onSent={() => setSentKey((k) => k + 1)}
           />
