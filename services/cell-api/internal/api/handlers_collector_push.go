@@ -520,8 +520,8 @@ func (h *Handlers) proposeCollectorConfig(r *http.Request, c collectors.Collecto
 		return proposals.Proposal{}, http.StatusInternalServerError, errors.New("could not file the proposal")
 	}
 	if err := h.Collectors.LinkProposal(r.Context(), d.ID, out.ID); err != nil {
-		// The proposal still names the deployment and approving it works;
-		// only the Deployments tab loses which proposal the row waits on.
+		// Approving checks this link, so the proposal cannot be approved
+		// without it: it fails closed, and the change is sent again.
 		h.Logger.Warn("link collector proposal failed", "err", err, "deployment", d.ID, "proposal", out.ID)
 	}
 	return out, 0, nil
@@ -661,8 +661,11 @@ func init() {
 		// Approval means a second person, checked against who filed the
 		// proposal so a service account counts as itself.
 		secondPerson: true,
-		fields:       map[string]bool{"deployment": true},
-		needsTarget:  true,
+		// Filed only by sending to a team that requires approval
+		// (proposeCollectorConfig), so its author is the change's author.
+		internal:    true,
+		fields:      map[string]bool{"deployment": true},
+		needsTarget: true,
 		check: func(h *Handlers, r *http.Request, id *uuid.UUID, changes []proposals.Change) (string, string, error) {
 			if h.Collectors == nil {
 				return "", "", errors.New("collector management is off")
@@ -711,13 +714,16 @@ func init() {
 		// Deciding is the owner team's: its editors and admins, and org
 		// admins, exactly who could send the change directly.
 		mayDecide: func(h *Handlers, r *http.Request, p proposals.Proposal) bool {
-			if h.Collectors == nil || p.TargetID == nil {
+			// Approving sends a configuration, which a demo account cannot
+			// do directly either.
+			if h.Collectors == nil || p.TargetID == nil || middleware.Principal(r).IsDemo {
 				return false
 			}
 			c, err := h.Collectors.Get(r.Context(), h.collectorScope(r), *p.TargetID)
 			return err == nil && h.canPushCollector(r, c.GroupID)
 		},
-		apply: func(h *Handlers, r *http.Request, id *uuid.UUID, changes []proposals.Change) error {
+		applyFor: func(h *Handlers, r *http.Request, p proposals.Proposal) error {
+			id, changes := p.TargetID, p.Changes
 			c, err := h.Collectors.Get(r.Context(), h.collectorScope(r), *id)
 			if err != nil {
 				return errors.New("collector not found")
@@ -734,6 +740,12 @@ func init() {
 			d, _, err := h.Collectors.DeploymentBody(r.Context(), c.ID, ref.DeploymentID)
 			if err != nil {
 				return errors.New("deployment not found")
+			}
+			// The change waits on one proposal, the one filed with it.
+			// Approving any other (one that replaced it, or a stale one)
+			// would send a change its reviewer never saw decided.
+			if d.ProposalID == nil || *d.ProposalID != p.ID {
+				return errors.New("this is not the proposal the change waits on")
 			}
 			if c.ConfigOwner == collectors.OwnerPipeline {
 				return errors.New(errPipelineOwned)

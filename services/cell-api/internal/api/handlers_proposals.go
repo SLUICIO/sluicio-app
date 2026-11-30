@@ -78,6 +78,31 @@ type proposalTarget struct {
 	// because a team requires approval (a collector change), approving
 	// your own would make the requirement nothing.
 	secondPerson bool
+	// internal: only the feature that owns the kind files its proposals
+	// (sending a collector configuration to a team that requires
+	// approval). The proposal routes and their batch refuse it, or anyone
+	// who could see the target could file one, replace the waiting one,
+	// and be the "other person" its author needs.
+	internal bool
+	// applyFor, when set, replaces apply and is given the proposal itself,
+	// for a kind that must check it is deciding the proposal its target
+	// waits on.
+	applyFor func(h *Handlers, r *http.Request, p proposals.Proposal) error
+}
+
+// applyProposal writes an approved proposal, as the reviewer whose
+// request r is.
+func (h *Handlers) applyProposal(r *http.Request, p proposals.Proposal) error {
+	t := proposalTargets[p.TargetKind]
+	if t.applyFor != nil {
+		return t.applyFor(h, r, p)
+	}
+	return t.apply(h, r, p.TargetID, p.Changes)
+}
+
+// errInternalKind refuses filing a kind only its feature files.
+func errInternalKind(kind string) error {
+	return errors.New(kind + " proposals are filed by the feature itself: send the configuration to the collector, and a team that requires approval gets the proposal")
 }
 
 // filedBy reports whether the request's principal filed the proposal.
@@ -329,6 +354,10 @@ func (h *Handlers) createProposal(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(body.Rationale) == "" {
 		httpserver.WriteError(w, http.StatusBadRequest, "rationale is required — a proposal without a reason cannot be reviewed")
+		return
+	}
+	if t, ok := proposalTargets[body.TargetKind]; ok && t.internal {
+		httpserver.WriteError(w, http.StatusBadRequest, errInternalKind(body.TargetKind).Error())
 		return
 	}
 	p, status, err := h.buildProposal(r, body.TargetKind, body.TargetID, body.Changes, body.Rationale)
@@ -608,7 +637,7 @@ func (h *Handlers) decideProposal(w http.ResponseWriter, r *http.Request, decisi
 				return
 			}
 		}
-		if aErr := proposalTargets[p.TargetKind].apply(h, r, p.TargetID, p.Changes); aErr != nil {
+		if aErr := h.applyProposal(r, p); aErr != nil {
 			h.Logger.Error("apply proposal failed", "err", aErr, "proposal", id)
 			httpserver.WriteError(w, http.StatusBadRequest, "could not apply: "+aErr.Error())
 			return

@@ -420,6 +420,34 @@ func TestCollectorPushEnterprise(t *testing.T) {
 		t.Fatalf("rejected proposal: %s/%s", st, ps)
 	}
 
+	// A collector proposal is filed only by sending the configuration. If
+	// the proposal routes took one, a team viewer could file a proposal for
+	// the rejected change (or replace a waiting one) and the change's own
+	// author would be "someone else" to approve it.
+	refile := map[string]any{
+		"target_kind": "collector_config", "target_id": sup.String(), "rationale": "again",
+		"changes": []map[string]any{{"field": "deployment", "after": map[string]string{"deployment_id": rejDep}}},
+	}
+	if code, out := do(teamViewer, "POST", "/api/v1/proposals", refile); code != http.StatusBadRequest {
+		t.Fatalf("a team viewer filed a collector proposal: %d %v", code, out)
+	}
+	if code, out := do(colleague, "POST", "/api/v1/proposals/batch", map[string]any{
+		"rationale": "again", "items": []map[string]any{{"target_kind": "collector_config", "target_id": sup.String(), "changes": refile["changes"]}},
+	}); code != http.StatusBadRequest {
+		t.Fatalf("a collector proposal was filed in a batch: %d %v", code, out)
+	}
+	// The change waits on its own proposal: one filed later for another
+	// change replaces it, and approving the old one sends nothing.
+	_, out = do(author, "POST", base+"/deployments", map[string]any{"config": edit("filesystem")})
+	firstProp := out["proposal"].(map[string]any)["id"].(string)
+	_, out = do(author, "POST", base+"/deployments", map[string]any{"config": edit("network")})
+	if code, _ := do(colleague, "POST", "/api/v1/proposals/"+firstProp+"/approve", map[string]any{}); code == 200 {
+		t.Fatal("a replaced proposal was approved")
+	}
+	if code, out := do(colleague, "POST", "/api/v1/proposals/"+out["proposal"].(map[string]any)["id"].(string)+"/reject", map[string]any{}); code != 200 {
+		t.Fatalf("reject the newer one: %d %v", code, out)
+	}
+
 	// A service account is its own author: its requests carry no user, and
 	// a pipeline token still cannot approve what it proposed.
 	sa, err := idStore.CreateServiceAccount(ctx, org.ID, "ci", "", identity.RoleViewer, identity.SAScopeScoped, nil)

@@ -105,7 +105,7 @@ func TestProposalTargetsAreComplete(t *testing.T) {
 		if target.snapshot == nil {
 			t.Errorf("%s: no snapshot func — the drift check has nothing to compare against", kind)
 		}
-		if target.apply == nil {
+		if target.apply == nil && target.applyFor == nil {
 			t.Errorf("%s: no apply func — proposals could be filed but never honoured", kind)
 		}
 	}
