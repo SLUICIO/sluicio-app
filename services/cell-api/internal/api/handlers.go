@@ -1539,6 +1539,10 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 		mux.HandleFunc("GET /api/v1/collectors/{id}/deployments", h.listCollectorDeployments)
 		mux.HandleFunc("POST /api/v1/collectors/{id}/deployments", h.blockDemo(h.createCollectorDeployment))
 		mux.HandleFunc("GET /api/v1/collectors/{id}/deployments/{dep}/diff", h.collectorDeploymentDiff)
+		// A trim from the Trim ingestion panels as a change to collectors
+		// the caller may change. See handlers_collector_trim.go.
+		mux.HandleFunc("POST /api/v1/collectors/trim", h.listTrimCollectors)
+		mux.HandleFunc("POST /api/v1/collectors/{id}/trim", h.previewTrimCollectorChange)
 		mux.HandleFunc("GET /api/v1/collectors/{id}/volume", h.requireFeature(license.FeatureAdvisor, h.collectorVolume))
 		mux.HandleFunc("GET /api/v1/collectors/{id}/stamp", h.requireFeature(license.FeatureAdvisor, h.previewCollectorStamp))
 		mux.HandleFunc("PUT /api/v1/collectors/{id}/owner", h.blockDemo(h.setCollectorOwner))

@@ -166,29 +166,38 @@ type advisorChange struct {
 	Unavailable string `json:"unavailable,omitempty"`
 }
 
-func (h *Handlers) adviseCollector(r *http.Request, s advisor.Suggestion, c collectors.Collector, hash bool) advisorChange {
-	out := advisorChange{FilterChange: collectors.FilterChange{Changed: []string{}, Skipped: []collectors.PipelineSkip{}}}
+// changeBase is what every change Sluicio writes into a collector's
+// configuration starts from: the configuration as written, masked, and
+// the collector's version for naming components. unavailable says why
+// there is none.
+func (h *Handlers) changeBase(r *http.Request, c collectors.Collector) (masked string, target collectorversion.Target, unavailable string) {
 	if c.Kind != collectors.KindSupervisor {
-		out.Unavailable = "read only: it does not accept a configuration"
-		return out
+		return "", target, "read only: it does not accept a configuration"
 	}
 	raw, err := h.Collectors.LatestRawOnly(r.Context(), c.ID)
 	if errors.Is(err, collectors.ErrNotFound) {
-		out.Unavailable = "it does not report its configuration as written (reports_raw_config)"
-		return out
+		return "", target, "it does not report its configuration as written (reports_raw_config)"
 	}
 	if err != nil {
-		out.Unavailable = "its configuration could not be read"
-		return out
+		return "", target, "its configuration could not be read"
 	}
 	masked, ok := collectors.MaskConfig(raw)
 	if !ok {
-		out.Unavailable = "its configuration is not YAML"
-		return out
+		return "", target, "its configuration is not YAML"
 	}
-	target := collectorversion.Default()
+	target = collectorversion.Default()
 	if v := strings.TrimPrefix(c.Description["service.version"], "v"); collectorversion.Valid(v) {
 		target.Version = v
+	}
+	return masked, target, ""
+}
+
+func (h *Handlers) adviseCollector(r *http.Request, s advisor.Suggestion, c collectors.Collector, hash bool) advisorChange {
+	out := advisorChange{FilterChange: collectors.FilterChange{Changed: []string{}, Skipped: []collectors.PipelineSkip{}}}
+	masked, target, unavailable := h.changeBase(r, c)
+	if unavailable != "" {
+		out.Unavailable = unavailable
+		return out
 	}
 	t, _ := adviceFor(s)
 	t = withHash(s, t, hash)
