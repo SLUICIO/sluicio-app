@@ -300,6 +300,26 @@ export default function SendConfigDrawer({
               and refer to it as <code>{"${env:NAME}"}</code> instead.
             </div>
           )}
+          {/* The change can be taken further before it is sent: back to
+              the editor (OTelFlow where it can) on this text, then checked
+              and reviewed again. */}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "baseline",
+              justifyContent: "space-between",
+              gap: 8,
+            }}
+          >
+            <span className="m-field-label">The change</span>
+            <button
+              className="btn btn--sm"
+              onClick={() => setStep("edit")}
+              disabled={busy}
+            >
+              Edit the change
+            </button>
+          </div>
           <ConfigDiff before={current} after={text} />
           <label
             style={{
@@ -378,7 +398,7 @@ export default function SendConfigDrawer({
               onClick={() => setStep("edit")}
               disabled={busy}
             >
-              Back to editing
+              Edit the change
             </button>
           </div>
         </div>

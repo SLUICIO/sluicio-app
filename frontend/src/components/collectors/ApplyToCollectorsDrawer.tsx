@@ -10,7 +10,14 @@
 // to the team that owns that collector. An Advisor change is always
 // proposed for approval; any other follows the team's own setting.
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import type {
@@ -25,6 +32,10 @@ import DiffExport from "./DiffExport";
 import SendConfigDrawer from "./SendConfigDrawer";
 import { checkCollectorConfig } from "../../lib/collectorCheck";
 import { useCurrentUser } from "../../lib/useCurrentUser";
+import { otelflowCanEdit, otelflowMeta } from "../../lib/otelflowEmbed";
+import OtelflowEditor from "./OtelflowEditor";
+
+const CodeEditor = lazy(() => import("../CodeEditor"));
 
 // ApplySource is what is applied and how: the Advisor's suggestion, or a
 // trim.
@@ -105,6 +116,58 @@ export default function ApplyToCollectorsDrawer({
   } | null>(null);
   const [prepared, setPrepared] = useState<Prepared[] | null>(null);
   const [open, setOpen] = useState<string | null>(null);
+  // A prepared change taken further before it is sent: its collector and
+  // the text being edited.
+  const [editing, setEditing] = useState<{ id: string; draft: string } | null>(
+    null,
+  );
+  const [canFlow, setCanFlow] = useState(false);
+  useEffect(() => {
+    if (!otelflowUrl) return;
+    let cancelled = false;
+    otelflowMeta(otelflowUrl).then(
+      (m) => !cancelled && setCanFlow(otelflowCanEdit(m)),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [otelflowUrl]);
+  const [viewport] = useState(() =>
+    typeof window !== "undefined" ? window.innerHeight : 900,
+  );
+
+  // keepEdit checks the edited text again and puts it in place of the
+  // prepared change, so what is reviewed and sent is what was edited.
+  const keepEdit = async () => {
+    if (!editing || !prepared) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const v = await checkCollectorConfig(editing.id, editing.draft);
+      setPrepared(
+        prepared.map((p) =>
+          p.row.collector.id !== editing.id
+            ? p
+            : {
+                ...p,
+                change: { ...p.change, config: editing.draft },
+                validation: v.validation ?? null,
+                checked: v.checked,
+                checkError: v.check_error,
+                errors: (v.validation?.diagnostics ?? []).filter(
+                  (d) => d.severity === "error",
+                ).length,
+              },
+        ),
+      );
+      setOpen(editing.id);
+      setEditing(null);
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      setBusy(false);
+    }
+  };
   const [message, setMessage] = useState("");
   const [outcomes, setOutcomes] = useState<Outcome[] | null>(null);
   const [diffFor, setDiffFor] = useState<{
@@ -272,12 +335,69 @@ export default function ApplyToCollectorsDrawer({
 
   return (
     <EditDrawer
-      title={prepared ? "Review the changes" : "Apply to collectors"}
-      width={prepared ? "wide" : "medium"}
+      title={
+        editing
+          ? `Edit the change: ${nameOf(prepared!.find((p) => p.row.collector.id === editing.id)!.row)}`
+          : prepared
+            ? "Review the changes"
+            : "Apply to collectors"
+      }
+      width={
+        editing ? (canFlow ? "full" : "wide") : prepared ? "wide" : "medium"
+      }
       onClose={onClose}
+      dirty={!!editing}
     >
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        {outcomes ? (
+        {editing ? (
+          <>
+            {canFlow && otelflowUrl ? (
+              <OtelflowEditor
+                base={otelflowUrl}
+                initial={editing.draft}
+                version={
+                  prepared!.find((p) => p.row.collector.id === editing.id)!.row
+                    .collector.description["service.version"] ?? ""
+                }
+                height={Math.max(420, viewport - 230)}
+                onChange={(c) =>
+                  setEditing((e) => (e ? { ...e, draft: c.yaml } : e))
+                }
+              />
+            ) : (
+              <Suspense
+                fallback={<div className="placeholder">Loading editor…</div>}
+              >
+                <CodeEditor
+                  value={editing.draft}
+                  onChange={(v) =>
+                    setEditing((e) => (e ? { ...e, draft: v } : e))
+                  }
+                  format="yaml"
+                  height={460}
+                  showToolbar={false}
+                />
+              </Suspense>
+            )}
+            {error && <div className="alert alert--error">{error}</div>}
+            <div style={{ display: "flex", gap: 8 }}>
+              <button
+                className="btn primary"
+                disabled={busy}
+                onClick={keepEdit}
+              >
+                {busy ? "Checking…" : "Check and keep"}
+              </button>
+              <button
+                className="btn"
+                disabled={busy}
+                onClick={() => setEditing(null)}
+              >
+                Cancel
+              </button>
+            </div>
+          </>
+        ) : outcomes ? (
           <>
             <div className="mtbl">
               <div className="mtbl-body">
@@ -368,20 +488,34 @@ export default function ApplyToCollectorsDrawer({
                           </span>
                         )}
                       </div>
-                      <button
-                        className="btn btn--sm"
-                        onClick={() =>
-                          setOpen(
-                            open === p.row.collector.id
-                              ? null
-                              : p.row.collector.id,
-                          )
-                        }
-                      >
-                        {open === p.row.collector.id
-                          ? "Hide change"
-                          : "Show change"}
-                      </button>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <button
+                          className="btn btn--sm"
+                          onClick={() =>
+                            setOpen(
+                              open === p.row.collector.id
+                                ? null
+                                : p.row.collector.id,
+                            )
+                          }
+                        >
+                          {open === p.row.collector.id
+                            ? "Hide change"
+                            : "Show change"}
+                        </button>
+                        <button
+                          className="btn btn--sm"
+                          disabled={busy}
+                          onClick={() =>
+                            setEditing({
+                              id: p.row.collector.id,
+                              draft: p.change.config,
+                            })
+                          }
+                        >
+                          Edit
+                        </button>
+                      </div>
                     </div>
                     {open === p.row.collector.id && (
                       <div style={{ padding: "8px 12px 14px" }}>
