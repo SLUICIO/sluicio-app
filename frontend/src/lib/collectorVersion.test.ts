@@ -6,7 +6,7 @@
 // way to tell which of us is wrong.
 
 import { describe, expect, it } from "vitest";
-import { isValidVersion, versionAtLeast } from "./collectorVersion";
+import { isValidVersion, reportedVersions, versionAtLeast } from "./collectorVersion";
 
 describe("versionAtLeast", () => {
   it("compares numerically, not as strings", () => {
@@ -59,5 +59,25 @@ describe("isValidVersion", () => {
   it("rejects words", () => {
     expect(isValidVersion("latest")).toBe(false);
     expect(isValidVersion("newest supported")).toBe(false);
+  });
+});
+
+describe("reportedVersions", () => {
+  const c = (v?: string): { description: Record<string, string> } => ({
+    description: v === undefined ? {} : { "service.version": v },
+  });
+
+  it("counts versions newest first and names the oldest", () => {
+    const got = reportedVersions([c("0.157.0"), c("0.166.0"), c("v0.166.0"), c("0.9.0")]);
+    expect(got.versions).toEqual([
+      { version: "0.166.0", count: 2 },
+      { version: "0.157.0", count: 1 },
+      { version: "0.9.0", count: 1 },
+    ]);
+    expect(got.oldest).toBe("0.9.0");
+  });
+
+  it("leaves out collectors that report no readable version", () => {
+    expect(reportedVersions([c(), c("dev"), c("")])).toEqual({ versions: [], oldest: null });
   });
 });
