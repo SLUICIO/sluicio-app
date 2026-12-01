@@ -36,6 +36,17 @@ type Store struct {
 	// OnPlainSecrets, when set, is told when a collector's configuration
 	// gains a secret written in plain text (see checkPlainSecrets).
 	OnPlainSecrets func(context.Context, PlainSecretsNotice)
+	// OnTokenMoved, when set, is told when a collector moved to another
+	// of its team's tokens (see Observe), for the audit log.
+	OnTokenMoved func(context.Context, TokenMove)
+}
+
+// TokenMove is a collector that connected with another of its team's
+// tokens than the one it was registered with.
+type TokenMove struct {
+	OrgID, GroupID, CollectorID uuid.UUID
+	InstanceUID                 string
+	From, To                    uuid.UUID
 }
 
 // New returns a store. keys may be nil: collectors still register, but no

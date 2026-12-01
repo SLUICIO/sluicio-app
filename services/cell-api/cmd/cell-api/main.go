@@ -959,6 +959,13 @@ func main() {
 				eventsubs.Audience{GroupID: &group},
 				map[string]any{"collector_id": n.CollectorID.String(), "collector": n.Name, "group_id": n.GroupID.String(), "added": n.Added, "paths": n.All})
 		}
+		// A collector that moved to a newer token of its team: expected
+		// when rotating tokens, worth a trace when it was not.
+		store.OnTokenMoved = func(ctx context.Context, m collectors.TokenMove) {
+			logger.Info("collector moved to another token", "collector", m.CollectorID, "from", m.From, "to", m.To)
+			handlers.RecordCellAudit(ctx, m.OrgID, "OpAMP", "collector.token_moved", "collector", m.CollectorID.String(),
+				map[string]any{"instance_uid": m.InstanceUID, "group_id": m.GroupID.String(), "from_token": m.From.String(), "to_token": m.To.String()})
+		}
 		if err := store.ResetConnections(ctx); err != nil {
 			logger.Warn("could not reset collector connection state", "err", err)
 		}

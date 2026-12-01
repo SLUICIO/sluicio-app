@@ -432,6 +432,17 @@ func (s *Server) onMessage(ctx context.Context, st *connState, msg *protobufs.Ag
 		obs.Health = &h
 	}
 	id, _, err := s.reg.Observe(ctx, obs)
+	if errors.Is(err, collectors.ErrClaimedByAnotherToken) {
+		// Not retried: this token is refused until the newer one is
+		// revoked. Logged, since it is a copied instance_uid or a host
+		// trying to pass for another collector.
+		s.logger.Warn("opamp: instance_uid registered with a newer token", "instance_uid", uid, "group", st.ref.GroupID, "token", st.ref.TokenID)
+		resp.ErrorResponse = &protobufs.ServerErrorResponse{
+			Type:         protobufs.ServerErrorResponseType_ServerErrorResponseType_BadRequest,
+			ErrorMessage: "this instance_uid is registered with a newer collector token of the team; use that token, revoke it to move the collector back, or give this collector its own instance_uid",
+		}
+		return resp
+	}
 	if err != nil {
 		s.logger.Error("opamp: register agent failed", "err", err)
 		resp.ErrorResponse = &protobufs.ServerErrorResponse{

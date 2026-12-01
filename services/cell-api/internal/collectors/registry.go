@@ -98,9 +98,21 @@ func (s *Store) SetConfigOwner(ctx context.Context, scope Scope, id uuid.UUID, o
 	return s.CheckDrift(ctx, id)
 }
 
+// ErrClaimedByAnotherToken: the instance_uid is registered in the team
+// with another, newer, valid token.
+var ErrClaimedByAnotherToken = errors.New("collectors: this instance_uid is registered with a newer token of the team")
+
 // Observe records a message and returns the collector's id. created says
 // whether this was the first message from this agent in this team, which
 // is when the server asks for the full state.
+//
+// A collector moves to another of its team's tokens only when that token
+// is newer than the one it is registered with, or that one is revoked.
+// Any holder of a team token could otherwise connect with another
+// collector's instance_uid and be sent its next configuration, real
+// secrets restored; an older token cannot now. Rotating (create a token,
+// move the collectors to it, revoke the old one) still works without an
+// outage, and every move is reported to OnTokenMoved.
 func (s *Store) Observe(ctx context.Context, o Observation) (uuid.UUID, bool, error) {
 	var caps *int64
 	var kind *string
@@ -120,7 +132,9 @@ func (s *Store) Observe(ctx context.Context, o Observation) (uuid.UUID, bool, er
 	}
 	var id uuid.UUID
 	var created bool
+	var prevToken *uuid.UUID
 	err := s.pool.QueryRow(ctx, `
+		WITH prev AS (SELECT last_token_id FROM collectors WHERE group_id = $2 AND instance_uid = $3)
 		INSERT INTO collectors (organization_id, group_id, instance_uid, capabilities, kind, description,
 		                        healthy, health, connected, transport, remote_addr, last_token_id)
 		VALUES ($1, $2, $3, COALESCE($4, 0), COALESCE($5, 'extension'), COALESCE($6::jsonb, '{}'::jsonb),
@@ -136,11 +150,22 @@ func (s *Store) Observe(ctx context.Context, o Observation) (uuid.UUID, bool, er
 		    remote_addr   = $10,
 		    last_token_id = $11,
 		    last_seen_at  = now()
-		RETURNING id, (xmax = 0)`,
+		WHERE collectors.last_token_id IS NULL
+		   OR collectors.last_token_id = $11
+		   OR NOT EXISTS (SELECT 1 FROM collector_tokens old
+		                  WHERE old.id = collectors.last_token_id AND old.revoked_at IS NULL
+		                    AND old.created_at >= (SELECT created_at FROM collector_tokens WHERE id = $11))
+		RETURNING id, (xmax = 0), (SELECT last_token_id FROM prev)`,
 		o.OrgID, o.GroupID, o.InstanceUID, caps, kind, nullJSON(desc), healthy, nullJSON(health),
-		o.Transport, o.RemoteAddr, o.TokenID).Scan(&id, &created)
+		o.Transport, o.RemoteAddr, o.TokenID).Scan(&id, &created, &prevToken)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, false, ErrClaimedByAnotherToken
+	}
 	if err != nil {
 		return uuid.Nil, false, fmt.Errorf("collectors: observe: %w", err)
+	}
+	if prevToken != nil && *prevToken != o.TokenID && s.OnTokenMoved != nil {
+		s.OnTokenMoved(ctx, TokenMove{OrgID: o.OrgID, GroupID: o.GroupID, CollectorID: id, InstanceUID: o.InstanceUID, From: *prevToken, To: o.TokenID})
 	}
 	return id, created, nil
 }
