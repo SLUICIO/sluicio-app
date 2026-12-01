@@ -1,11 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# Example OpenTelemetry Collector configuration that forwards traces,
-# logs, and metrics to an Integration Monitor cell over OTLP/gRPC. The
-# cell authenticates the batch using the bearer token in the
-# `authorization` header.
+# Example OpenTelemetry Collector configuration that forwards traces, logs
+# and metrics to a Sluicio cell. The cell takes OTLP over HTTP only, so the
+# exporter is otlp_http, and it authenticates each batch by the ingest key
+# in the Authorization header (Settings, Ingestion).
 #
-# Replace `${CELL_ENDPOINT}` and `${TENANT_TOKEN}` for your environment.
+# Written for collector v0.146.0 or later. Before v0.146.0 the exporter's
+# type is `otlphttp` instead of `otlp_http`; nothing else changes.
+#
+# Set for your environment:
+#   SLUICIO_INGEST_URL      the cell's ingest address, e.g. https://ingest.example.com
+#                           (no /v1/... path: the exporter adds it per signal)
+#   SLUICIO_INGEST_KEY      an ingest key from Settings, Ingestion
+#   DEPLOYMENT_ENVIRONMENT  the environment this collector runs in, e.g. production
 
 receivers:
   otlp:
@@ -16,7 +23,6 @@ receivers:
         endpoint: 0.0.0.0:4318
 
 processors:
-  batch: {}
   memory_limiter:
     check_interval: 1s
     limit_mib: 512
@@ -25,26 +31,26 @@ processors:
       - key: deployment.environment.name
         value: ${env:DEPLOYMENT_ENVIRONMENT}
         action: upsert
+  batch: {}
 
 exporters:
-  otlp:
-    endpoint: ${env:CELL_ENDPOINT}
+  otlp_http/sluicio:
+    endpoint: ${env:SLUICIO_INGEST_URL}
     headers:
-      authorization: "Bearer ${env:TENANT_TOKEN}"
-    tls:
-      insecure: false
+      Authorization: "Bearer ${env:SLUICIO_INGEST_KEY}"
+    compression: gzip
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
       processors: [memory_limiter, resource, batch]
-      exporters: [otlp]
+      exporters: [otlp_http/sluicio]
     metrics:
       receivers: [otlp]
       processors: [memory_limiter, resource, batch]
-      exporters: [otlp]
+      exporters: [otlp_http/sluicio]
     logs:
       receivers: [otlp]
       processors: [memory_limiter, resource, batch]
-      exporters: [otlp]
+      exporters: [otlp_http/sluicio]
