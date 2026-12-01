@@ -23,6 +23,8 @@ import (
 // window, newest first. Optional filters:
 //   - `q`            case-insensitive substring of the log body.
 //   - `min_severity` OTLP SeverityNumber floor (e.g. 9 = WARN, 17 = ERROR).
+//   - `level`        named level to keep, repeatable and OR-ed (debug, info,
+//     warn, error, fatal).
 //   - `trace_id`     restrict to logs correlated to one trace.
 //   - `limit`        cap on rows (default 100, max 1000).
 func (h *Handlers) listServiceLogs(w http.ResponseWriter, r *http.Request) {
@@ -63,6 +65,11 @@ func (h *Handlers) listServiceLogs(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusBadRequest, attrErr.Error())
 		return
 	}
+	levels, levelErr := parseLogLevels(r)
+	if levelErr != nil {
+		httpserver.WriteError(w, http.StatusBadRequest, levelErr.Error())
+		return
+	}
 
 	rows, err := h.Store.SearchLogs(r.Context(), store.LogQueryParams{
 		Service:      name,
@@ -70,6 +77,7 @@ func (h *Handlers) listServiceLogs(w http.ResponseWriter, r *http.Request) {
 		To:           tr.To,
 		Limit:        limit,
 		MinSeverity:  minSeverity,
+		Levels:       levels,
 		BodyContains: body,
 		TraceID:      traceID,
 		Attrs:        attrs,
@@ -123,6 +131,11 @@ func (h *Handlers) listLogs(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusBadRequest, attrErr.Error())
 		return
 	}
+	levels, levelErr := parseLogLevels(r)
+	if levelErr != nil {
+		httpserver.WriteError(w, http.StatusBadRequest, levelErr.Error())
+		return
+	}
 
 	// `integration=<name>` scopes to that integration's services (a
 	// ServiceName IN filter); used by group expansion + ad-hoc filtering.
@@ -155,6 +168,7 @@ func (h *Handlers) listLogs(w http.ResponseWriter, r *http.Request) {
 		To:           tr.To,
 		Limit:        limit,
 		MinSeverity:  minSeverity,
+		Levels:       levels,
 		BodyContains: body,
 		TraceID:      traceID,
 		Attrs:        attrs,
@@ -387,6 +401,11 @@ func (h *Handlers) logVolume(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusBadRequest, attrErr.Error())
 		return
 	}
+	levels, levelErr := parseLogLevels(r)
+	if levelErr != nil {
+		httpserver.WriteError(w, http.StatusBadRequest, levelErr.Error())
+		return
+	}
 
 	buckets := 60
 	if v := r.URL.Query().Get("buckets"); v != "" {
@@ -424,6 +443,7 @@ func (h *Handlers) logVolume(w http.ResponseWriter, r *http.Request) {
 		From:         tr.From,
 		To:           tr.To,
 		MinSeverity:  minSeverity,
+		Levels:       levels,
 		BodyContains: body,
 		Attrs:        attrs,
 		AttrGroups:   integGroups,

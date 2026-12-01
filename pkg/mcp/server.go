@@ -563,13 +563,15 @@ func buildTools(s *Server) []tool {
 				}
 				return string(out), nil
 			}},
-		{Name: "sluicio_search_logs", Output: searchLogsOut, Description: "Search log events within a time window: free-text body match, OTLP severity floor (info≈9, warn≈13, error≈17, fatal≈21), scope to a service or an integration's member services, and attribute predicates. Results are RBAC-filtered to what the token may see. Returns up to `limit` logs plus a next_cursor when more match.", Schema: objSchema(map[string]any{
+		{Name: "sluicio_search_logs", Output: searchLogsOut, Description: "Search log events within a time window: free-text body match, OTLP severity floor (info≈9, warn≈13, error≈17, fatal≈21) or named levels, scope to a service or an integration's member services, and attribute predicates. Results are RBAC-filtered to what the token may see. Returns up to `limit` logs plus a next_cursor when more match.", Schema: objSchema(map[string]any{
 			"query":        strProp("Case-insensitive substring of the log body."),
 			"min_severity": map[string]any{"type": "integer", "description": "OTLP SeverityNumber floor; 17 = errors and worse. Omit for any severity."},
-			"service":      strProp("Scope to one service name."),
-			"integration":  strProp("Scope to an integration name — its member services."),
-			"environment":  envProp,
-			"window":       strProp("Time window, e.g. 1h, 24h, 7d. Default 24h."),
+			"levels": map[string]any{"type": "array", "description": "Named levels to keep, OR-ed: any of debug, info, warn, error, fatal. Unlike min_severity it can skip a level, e.g. [\"warn\", \"fatal\"]. Omit for any level.",
+				"items": map[string]any{"type": "string", "enum": []string{"debug", "info", "warn", "error", "fatal"}}},
+			"service":     strProp("Scope to one service name."),
+			"integration": strProp("Scope to an integration name — its member services."),
+			"environment": envProp,
+			"window":      strProp("Time window, e.g. 1h, 24h, 7d. Default 24h."),
 			"attrs": map[string]any{"type": "array", "description": "Attribute predicates, AND-ed. Each: {key, op, value} with op one of eq, neq, contains, not_contains, starts_with, ends_with, gt, gte, lt, lte, exists.",
 				"items": map[string]any{"type": "object"}},
 			"limit": map[string]any{"type": "integer", "description": "Max logs to return (1-500). Default 100."},
@@ -581,6 +583,13 @@ func buildTools(s *Server) []tool {
 				}
 				if v := argInt(a, "min_severity", 0); v > 0 {
 					q.Set("min_severity", fmt.Sprintf("%d", v))
+				}
+				if raw, ok := a["levels"].([]any); ok {
+					for _, item := range raw {
+						if lv, ok := item.(string); ok && lv != "" {
+							q.Add("level", lv)
+						}
+					}
 				}
 				if v := argStr(a, "service"); v != "" {
 					q.Set("service", v)
