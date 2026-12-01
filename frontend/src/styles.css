@@ -888,21 +888,18 @@ code, .mono {
   font: 500 12px 'Inter', sans-serif; color: var(--ink-2);
 }
 .level-seg__btn:hover { color: var(--ink); }
-.level-seg__btn[aria-selected="true"] {
-  background: var(--surface-2); color: var(--ink); font-weight: 600; box-shadow: var(--shadow-sm);
-}
-.level-seg__btn[aria-selected="true"].is-warn  { color: var(--warn-ink); }
-.level-seg__btn[aria-selected="true"].is-err   { color: var(--err-ink); }
-.level-seg__btn[aria-selected="true"].is-fatal { background: var(--err); color: #fff; box-shadow: none; }
-/* Tab variant. A segmented radio group marks its choice with
+/* A segmented radio group (the level threshold) marks its choice with
    aria-checked; a tablist uses aria-selected. Both are correct ARIA for
-   their own widget, so the selected LOOK is shared here rather than
-   forcing tabs to lie about what they are — without this a tablist
-   built on .level-seg renders with no active state at all. */
+   their own widget, so the selected look is shared: styling only one of
+   them left the other with no visible choice at all. */
 .level-seg__btn.is-active,
+.level-seg__btn[aria-checked="true"],
 .level-seg__btn[aria-selected="true"] {
   background: var(--surface-2); color: var(--ink); font-weight: 600; box-shadow: var(--shadow-sm);
 }
+.level-seg__btn[aria-checked="true"].is-warn  { color: var(--warn-ink); }
+.level-seg__btn[aria-checked="true"].is-err   { color: var(--err-ink); }
+.level-seg__btn[aria-checked="true"].is-fatal { background: var(--err); color: #fff; box-shadow: none; }
 
 /* composite filter chip — key · op · value · × */
 .fchip {
