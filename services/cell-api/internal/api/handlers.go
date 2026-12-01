@@ -2778,6 +2778,25 @@ func memberFiring(members []string, scopes map[string]alerting.ServiceFiring) al
 	return out
 }
 
+// unhealthyMembers counts the members whose firing check speaks for the
+// integration, by the rule integrationRollupStatus applies: any check for
+// a service-only integration, a process-level one for a slice.
+//
+// It counted only the members that emitted in the window, while the
+// status read every member. A stopped Airflow scheduler is both silent
+// and firing, so an integration on it read "unhealthy" beside "0
+// unhealthy services".
+func unhealthyMembers(members []string, scopes map[string]alerting.ServiceFiring, slice bool) int {
+	n := 0
+	for _, m := range members {
+		f := scopes[m]
+		if (slice && f.Process) || (!slice && f.Any) {
+			n++
+		}
+	}
+	return n
+}
+
 // integrationSlice builds the store's view of one integration's
 // selection. Groups come from the same AttrGroupsFromMatchers every
 // other integration-scoped query uses.

@@ -54,7 +54,7 @@ import { DASHBOARD_WIDGET_LABELS, DASHBOARD_WIDGET_PICKER } from "../api/types";
 import SearchableSelect from "../components/SearchableSelect";
 import OnboardingGuide from "../components/OnboardingGuide";
 import { formatNumber, statusLabel } from "../lib/format";
-import { pickAttentionTarget } from "../lib/needsAttention";
+import { attentionReasons, pickAttentionTarget } from "../lib/needsAttention";
 import { usePageTitle } from "../lib/usePageTitle";
 import { useTimeWindow } from "../lib/useTimeWindow";
 import { useSystemKindLabel } from "../lib/useSystemTypes";
@@ -866,14 +866,7 @@ export default function Health() {
               needsAttention ? (
                 <>
                   <div style={{ color: "var(--ink)" }}>
-                    {needsAttention.kind === "system" ? (
-                      <>system · a bound health check is firing</>
-                    ) : (
-                      <>
-                        {needsAttention.errorTraceCount} error traces ·{" "}
-                        {needsAttention.unhealthyCount} unhealthy services
-                      </>
-                    )}
+                    {attentionReasons(needsAttention).join(" · ")}
                   </div>
                   <Link
                     to={needsAttention.href}

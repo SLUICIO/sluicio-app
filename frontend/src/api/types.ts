@@ -816,7 +816,12 @@ export interface Integration {
   // Member service names (persisted catalog membership) — present on the list
   // endpoint, independent of window traffic.
   services?: string[];
+  // Members whose firing check speaks for the integration, whether or
+  // not they emitted in the window.
   unhealthy_count?: number;
+  // A check bound to the integration itself is firing. Not a service, so
+  // unhealthy_count cannot say it.
+  check_firing?: boolean;
   trace_count?: number;
   error_trace_count?: number;
   // Distinct traces that breached a trace-completion SLA in the window.
@@ -1048,6 +1053,7 @@ export interface IntegrationStats {
   service_count?: number;
   services?: string[];
   unhealthy_count?: number;
+  check_firing?: boolean;
   trace_count?: number;
   error_trace_count?: number;
   delayed_trace_count?: number;

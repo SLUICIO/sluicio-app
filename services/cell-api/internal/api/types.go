@@ -34,8 +34,14 @@ type IntegrationSummary struct {
 	// catalog membership, so members are always reported even with no traffic
 	// in the window (a "quiet" integration still lists its services).
 	// ServiceCount == len(Services).
-	Services       []string `json:"services"`
-	UnhealthyCount int      `json:"unhealthy_count"`
+	Services []string `json:"services"`
+	// UnhealthyCount is the members whose firing check speaks for the
+	// integration (unhealthyMembers), whether or not they emitted.
+	UnhealthyCount int `json:"unhealthy_count"`
+	// CheckFiring: a check bound to the integration itself fires. Not a
+	// service, so UnhealthyCount cannot say it; without it an integration
+	// can read "unhealthy" with nothing to show why.
+	CheckFiring bool `json:"check_firing"`
 	// TraceCount is the total number of distinct traces seen across
 	// every matched service in the listed window — i.e. the number
 	// of messages / units of work that flowed through the
