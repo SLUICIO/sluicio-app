@@ -96,6 +96,13 @@ export default {
           "monospace",
         ],
       },
+      // A bare `border` (and Preflight's default on every element) takes
+      // this colour. Tailwind's own default is a fixed light gray, which
+      // looks right in the light theme only and draws a bright outline
+      // around every `rounded-lg border` card in the dark one.
+      borderColor: {
+        DEFAULT: "var(--border)",
+      },
       boxShadow: {
         sm: "var(--shadow-sm)",
         DEFAULT: "var(--shadow)",
