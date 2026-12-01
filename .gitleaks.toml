@@ -2,12 +2,14 @@
 #
 # Secret-scanning config. The e2e suite provisions throwaway users with
 # hard-coded fixture passwords (e2e-demo-pw1, hijacked-pw-123, …) against a
-# disposable local cell — they are test data, not credentials. Everything
+# disposable local cell — they are test data, not credentials. The
+# collector configuration tests feed fake secrets (a PEM block reading
+# "m-pem-body", passwords in URLs) through the masking they test. Everything
 # else in the repository is scanned with the default rules.
 
 [extend]
 useDefault = true
 
 [allowlist]
-description = "e2e fixture credentials are deliberate test data"
-paths = ['''e2e/tests/.*''']
+description = "fixture credentials in tests are deliberate test data"
+paths = ['''e2e/tests/.*''', '''services/cell-api/internal/collectors/.*_test\.go''']
