@@ -18,6 +18,7 @@ import ServicesTable from "../components/ServicesTable";
 import type { IntegrationDetail } from "../api/types";
 import { usePageTitle } from "../lib/usePageTitle";
 import { useTimeWindow } from "../lib/useTimeWindow";
+import { useAutoRefresh } from "../lib/autoRefresh";
 
 export default function IntegrationServices() {
   const { id = "" } = useParams();
@@ -41,6 +42,14 @@ export default function IntegrationServices() {
       .catch((e) => setError(String((e as Error).message ?? e)))
       .finally(() => setLoading(false));
   }, [id, windowVal]);
+  // Live state: member statuses change while the tab is open. Quiet: a
+  // failed re-read keeps what is on screen.
+  const tick = useAutoRefresh();
+  useEffect(() => {
+    if (!id || tick === 0) return;
+    api.getIntegration(id, windowVal).then(setData).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tick]);
 
   return (
     <div className="flex flex-col gap-6">

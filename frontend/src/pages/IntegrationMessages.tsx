@@ -63,6 +63,7 @@ import {
   messageRowsToCsv,
 } from "../lib/messagesCsv";
 import { uid } from "../lib/uid";
+import { useAutoRefresh } from "../lib/autoRefresh";
 
 // The add-field options offered in the filter editor on this page.
 // "integration" is intentionally omitted — the page is already scoped to one
@@ -415,15 +416,15 @@ export default function IntegrationMessagesPage() {
         /* network blip — silent; next tick retries */
       });
   }, [id, windowVal]);
+  // Open firings are live state: re-read on the shared cadence.
+  const tick = useAutoRefresh();
   useEffect(() => {
     if (!id) return;
     reloadFirings();
-    const t = window.setInterval(reloadFirings, 30000);
-    return () => window.clearInterval(t);
-  }, [id, reloadFirings]);
+  }, [id, reloadFirings, tick]);
 
   // Mark every open firing on a trace handled, then re-poll so the badge
-  // and the Overview count update without waiting for the 30s tick.
+  // and the Overview count update without waiting for the next refresh.
   const markTraceHandled = useCallback(
     async (traceId: string) => {
       const ids = delayedInstances.get(traceId) ?? [];

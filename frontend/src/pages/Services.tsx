@@ -22,6 +22,7 @@ import { formatNumber } from "../lib/format";
 import { usePageTitle } from "../lib/usePageTitle";
 import { useTimeWindow } from "../lib/useTimeWindow";
 import { otlpEndpoint, useIngestBaseUrl } from "../lib/useIngestBaseUrl";
+import { useAutoRefresh } from "../lib/autoRefresh";
 
 // Static (non-metadata) filter fields for services — name, namespace, status.
 // (No slug/description like integrations have.)
@@ -181,9 +182,13 @@ export default function Services() {
     );
   };
 
-  const refresh = () => {
-    setLoading(true);
-    setError(null);
+  // quiet: an auto-refresh of the list on screen. No loading state, a
+  // failed read keeps the rows, and tags and fields are not re-read.
+  const refresh = (quiet = false) => {
+    if (!quiet) {
+      setLoading(true);
+      setError(null);
+    }
     const wantDeps = dep !== "";
     api
       // Only pay for dependency degrees when the filter that reads them
@@ -193,8 +198,9 @@ export default function Services() {
         setData(d);
         setDepsLoaded(wantDeps);
       })
-      .catch((e) => setError(String(e.message ?? e)))
-      .finally(() => setLoading(false));
+      .catch((e) => !quiet && setError(String(e.message ?? e)))
+      .finally(() => !quiet && setLoading(false));
+    if (quiet) return;
     api
       .listTags()
       .then((d) => setAllTags(d.tags ?? []))
@@ -214,6 +220,13 @@ export default function Services() {
     // downstream" needs no new data.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [windowVal, dep !== "", listEnv]);
+
+  // Live state: service statuses change while the list is open.
+  const tick = useAutoRefresh();
+  useEffect(() => {
+    if (tick > 0) refresh(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tick]);
 
   const services: ServiceSummary[] = useMemo(
     () => data?.services ?? [],
@@ -371,7 +384,7 @@ export default function Services() {
         </div>
         <div className="toolbar">
           <ListEnvironmentPicker env={listEnv} setEnv={setListEnv} window={windowVal} />
-          <button className="btn" onClick={refresh} disabled={loading}>
+          <button className="btn" onClick={() => refresh()} disabled={loading}>
             {loading ? "Loading…" : "Refresh"}
           </button>
         </div>
