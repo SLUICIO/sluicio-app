@@ -35,6 +35,7 @@ import { useCurrentUser } from "../lib/useCurrentUser";
 import { useAccess } from "../lib/useAccess";
 import { useInstanceHighlight } from "../lib/useInstanceHighlight";
 import { useSystemKindLabel } from "../lib/useSystemTypes";
+import { useAutoRefresh } from "../lib/autoRefresh";
 
 interface IntegrationGroup {
   ref: IntegrationRef;
@@ -62,15 +63,19 @@ export default function StuckMessages() {
   // whether they had missed something.
   const [resolved, setResolved] = useState<AlertInstance[]>([]);
 
-  const refresh = useCallback(() => {
-    setLoading(true);
-    setError(null);
+  // quiet: an auto-refresh. No loading state, and a failed read keeps
+  // what is on screen.
+  const refresh = useCallback((quiet = false) => {
+    if (!quiet) {
+      setLoading(true);
+      setError(null);
+    }
     api
       .listAlertInstances(200)
       .then((r) => setResolved(recentlyResolved(r.instances ?? [], windowVal)))
       // Best-effort: this is context, not the page's job. A failure here
       // must not stop what IS failing from rendering.
-      .catch(() => setResolved([]));
+      .catch(() => !quiet && setResolved([]));
     api
       .errorsFeed(windowVal)
       .then((r) => {
@@ -80,13 +85,18 @@ export default function StuckMessages() {
         // poll. Free: this is the same response the pill would fetch.
         errorCountsChanged(r.counts?.failing_checks ?? 0);
       })
-      .catch((e) => setError(String(e.message ?? e)))
-      .finally(() => setLoading(false));
+      .catch((e) => !quiet && setError(String(e.message ?? e)))
+      .finally(() => !quiet && setLoading(false));
   }, [windowVal]);
 
   useEffect(() => {
     refresh();
   }, [refresh]);
+  // What is failing right now changes while the page is open.
+  const tick = useAutoRefresh();
+  useEffect(() => {
+    if (tick > 0) refresh(true);
+  }, [tick, refresh]);
 
   const checks = useMemo(() => data?.failing_checks ?? [], [data]);
   const openErrors = useMemo(() => data?.open_errors ?? [], [data]);
@@ -210,7 +220,7 @@ export default function StuckMessages() {
       checks={checksByService.get(name) ?? []}
       openErr={openByService.get(name)}
       canWrite={canWriteService(name)}
-      onChanged={refresh}
+      onChanged={() => refresh()}
       onError={setError}
     />
   );
@@ -227,7 +237,7 @@ export default function StuckMessages() {
           </p>
         </div>
         <div className="toolbar">
-          <button className="btn" onClick={refresh} disabled={loading}>
+          <button className="btn" onClick={() => refresh()} disabled={loading}>
             {loading ? "Loading…" : "Refresh"}
           </button>
         </div>
@@ -275,7 +285,7 @@ export default function StuckMessages() {
                 group={g}
                 first={i === 0}
                 canWrite={orgWrite || access.writeAnywhere}
-                onChanged={refresh}
+                onChanged={() => refresh()}
                 onError={setError}
                 renderBlock={renderBlock}
               />
@@ -314,7 +324,7 @@ export default function StuckMessages() {
                     key={c.id}
                     check={c}
                     canWrite={orgWrite}
-                    onChanged={refresh}
+                    onChanged={() => refresh()}
                     onError={setError}
                     showTarget={false}
                   />
@@ -330,7 +340,7 @@ export default function StuckMessages() {
           <div className="card__header">Org-wide checks · {grouped.globalChecks.length}</div>
           <div className="m-existing" style={{ padding: "8px 12px 12px" }}>
             {grouped.globalChecks.map((c) => (
-              <CheckRow key={c.id} check={c} canWrite={orgWrite} onChanged={refresh} onError={setError} />
+              <CheckRow key={c.id} check={c} canWrite={orgWrite} onChanged={() => refresh()} onError={setError} />
             ))}
           </div>
         </div>

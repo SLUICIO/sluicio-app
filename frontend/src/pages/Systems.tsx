@@ -17,6 +17,7 @@ import { EditDrawer } from "../components/primitives";
 import SystemTypePicker from "../components/SystemTypePicker";
 import { pipForStatus } from "../components/primitives/pipForStatus";
 import { useProductName } from "../lib/useProductName";
+import { useAutoRefresh } from "../lib/autoRefresh";
 
 export default function Systems() {
   const productName = useProductName();
@@ -45,14 +46,18 @@ export default function Systems() {
     );
   };
 
-  const refresh = useCallback(() => {
-    setLoading(true);
-    setError(null);
+  // quiet: an auto-refresh. No loading state, and a failed read keeps
+  // the rows on screen.
+  const refresh = useCallback((quiet = false) => {
+    if (!quiet) {
+      setLoading(true);
+      setError(null);
+    }
     api
       .listSystems()
       .then((r) => setSystems(r.systems ?? []))
-      .catch((e) => setError(String(e.message ?? e)))
-      .finally(() => setLoading(false));
+      .catch((e) => !quiet && setError(String(e.message ?? e)))
+      .finally(() => !quiet && setLoading(false));
   }, []);
   useEffect(() => {
     refresh();
@@ -61,6 +66,11 @@ export default function Systems() {
       .then((r) => setTypes(r.system_types ?? []))
       .catch(() => {});
   }, [refresh]);
+  // Live state: a system's health follows its members.
+  const tick = useAutoRefresh();
+  useEffect(() => {
+    if (tick > 0) refresh(true);
+  }, [tick, refresh]);
 
   const typeLabel = useMemo(() => {
     const m = new Map(types.map((t) => [t.key, t.label]));
@@ -133,7 +143,7 @@ export default function Systems() {
               New system
             </button>
           )}
-          <button className="btn" onClick={refresh} disabled={loading}>
+          <button className="btn" onClick={() => refresh()} disabled={loading}>
             {loading ? "Loading…" : "Refresh"}
           </button>
         </div>

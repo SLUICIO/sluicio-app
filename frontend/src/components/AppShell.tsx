@@ -40,6 +40,7 @@ import ForcePasswordChange from "./ForcePasswordChange";
 import { IntegrationLimitBanner } from "./IntegrationLimitBanner";
 import { DeploymentLimitsBanner } from "./DeploymentLimitsBanner";
 import { useProductName } from "../lib/useProductName";
+import { AUTO_REFRESH_MS, AutoRefreshProvider, useAutoRefreshActive } from "../lib/autoRefresh";
 
 interface NavItem {
   to: string;
@@ -162,23 +163,25 @@ export default function AppShell() {
     return <ForcePasswordChange />;
   }
   return (
-    <BreadcrumbProvider>
-      <div className="flex h-screen flex-col bg-background text-foreground">
-        <TopBar navHidden={navHidden} onToggleNav={toggleNav} />
-        <div className="flex min-h-0 flex-1">
-          {!navHidden && <SideNav />}
-          <main className="flex min-w-0 flex-1 flex-col overflow-auto">
-            <div className="flex-1 px-8 py-6">
-              <AnnouncementsBanner />
-              <MFAEnrollmentBanner />
-              <DeploymentLimitsBanner />
-              <IntegrationLimitBanner />
-              <Outlet />
-            </div>
-          </main>
+    <AutoRefreshProvider>
+      <BreadcrumbProvider>
+        <div className="flex h-screen flex-col bg-background text-foreground">
+          <TopBar navHidden={navHidden} onToggleNav={toggleNav} />
+          <div className="flex min-h-0 flex-1">
+            {!navHidden && <SideNav />}
+            <main className="flex min-w-0 flex-1 flex-col overflow-auto">
+              <div className="flex-1 px-8 py-6">
+                <AnnouncementsBanner />
+                <MFAEnrollmentBanner />
+                <DeploymentLimitsBanner />
+                <IntegrationLimitBanner />
+                <Outlet />
+              </div>
+            </main>
+          </div>
         </div>
-      </div>
-    </BreadcrumbProvider>
+      </BreadcrumbProvider>
+    </AutoRefreshProvider>
   );
 }
 
@@ -211,6 +214,7 @@ function TopBar({ navHidden, onToggleNav }: { navHidden: boolean; onToggleNav: (
       <Breadcrumb />
       <TopSearch />
       <div className="flex-1" />
+      {/* Only while the open page re-reads on its own (lib/autoRefresh). */}
       <LivePulse />
       <TimeWindowPicker />
       <DigestBell />
@@ -745,18 +749,21 @@ function TopSearch() {
 }
 
 function LivePulse() {
-  // 10s pulse — visual proxy for the polling cycle the design
-  // handoff calls for. Dot with an --ok-soft halo, per the spec.
+  // A pulse on the shared refresh cadence, shown only while the open page
+  // refreshes, so "live" is never a claim the page does not keep.
+  const live = useAutoRefreshActive();
   const [active, setActive] = useState(true);
   useEffect(() => {
-    const t = window.setInterval(() => setActive((a) => !a), 10000);
+    if (!live) return;
+    const t = window.setInterval(() => setActive((a) => !a), AUTO_REFRESH_MS);
     return () => window.clearInterval(t);
-  }, []);
+  }, [live]);
+  if (!live) return null;
   return (
     <span
       className="inline-flex items-center gap-1.5 text-xs"
       style={{ color: "var(--muted)" }}
-      title="Auto-refresh every 10s"
+      title={`Auto-refresh every ${AUTO_REFRESH_MS / 1000}s`}
     >
       <span
         aria-hidden

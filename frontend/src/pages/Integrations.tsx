@@ -27,6 +27,7 @@ import { useTimeWindow } from "../lib/useTimeWindow";
 import { envQuery, useEnvironmentParam } from "../lib/activeEnvironment";
 import { fillStatsInBatches, mergeStats } from "../lib/integrationStats";
 import { EnvironmentChips, ListEnvironmentPicker } from "../components/EnvironmentListControls";
+import { useAutoRefresh } from "../lib/autoRefresh";
 
 const INTEGRATION_STATUS_RANK: Record<string, number> = {
   unhealthy: 4,
@@ -206,6 +207,19 @@ export default function Integrations() {
   // writing its numbers over a newer one.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(refresh, [windowVal]);
+
+  // Live state: re-read the numbers and statuses of the rows on screen,
+  // quietly (no pending placeholders), as the dashboard does. The list of
+  // names itself changes by someone's hand, not by the clock.
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const tick = useAutoRefresh();
+  useEffect(() => {
+    if (tick === 0) return;
+    const ids = (itemsRef.current ?? []).map((r) => r.id);
+    if (ids.length > 0) void fillStats(ids, ++statsRun.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tick]);
 
   // Resolve the active slugs against the loaded vocabulary. Unknown
   // slugs (e.g. a tag that was deleted after a link was copied) are

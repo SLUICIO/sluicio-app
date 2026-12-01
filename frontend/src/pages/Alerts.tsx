@@ -32,6 +32,7 @@ import WebhookBodyEditor from "../components/alerts/WebhookBodyEditor";
 import VirtualInfiniteList from "../components/VirtualInfiniteList";
 import AlertInstanceContext from "../components/AlertInstanceContext";
 import { useProductName } from "../lib/useProductName";
+import { useAutoRefresh } from "../lib/autoRefresh";
 
 const KINDS = ["slack", "webhook", "pagerduty", "email"];
 
@@ -89,6 +90,21 @@ export default function Alerts() {
     api.listMaintenanceWindows().then((r) => setMWindows(r.windows ?? [])).catch(() => setMWindows([]));
   }, []);
   useEffect(() => { load(); }, [load]);
+  // Live state: which checks are firing changes while the page is open.
+  // Only those reads repeat, and a failed one keeps what is on screen.
+  const tick = useAutoRefresh();
+  useEffect(() => {
+    if (tick === 0) return;
+    api.listAlertInstances(200).then((r) => setInstances(r.instances ?? [])).catch(() => {});
+    api
+      .listAlertRules()
+      .then((r) => {
+        setRules(r.rules ?? []);
+        setRuleDelivery(r.delivery ?? {});
+        setRuleStates(r.states ?? {});
+      })
+      .catch(() => {});
+  }, [tick]);
 
   // Deliveries reload on window / filter change (debounced so typing in the
   // name field doesn't fire a request per keystroke).

@@ -18,7 +18,7 @@
 // service; a trace → the trace blade), and an all-clear empty state.
 // When all three are clear the page says so plainly.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import ServiceRef from "../components/ServiceRef";
 import { checkEditHref } from "../lib/checkEditHref";
 import { Link, useParams } from "react-router-dom";
@@ -43,6 +43,7 @@ import { formatDateTime, formatNumber, formatRelative } from "../lib/format";
 import { usePageTitle } from "../lib/usePageTitle";
 import { useTimeWindow } from "../lib/useTimeWindow";
 import { useInstanceHighlight } from "../lib/useInstanceHighlight";
+import { useAutoRefresh } from "../lib/autoRefresh";
 
 // How many trace rows to preview per section. The headline counts come
 // from the server (window-accurate); these lists are a recent sample
@@ -75,6 +76,11 @@ export default function IntegrationErrors() {
   // integration header (its status may flip back to healthy on resolve)
   // re-fetch.
   const [bump, setBump] = useState(0);
+  // Live state: an alert that fires while this tab is open has to show
+  // without a reload. A re-read of the same view is quiet: no loading
+  // state, and a failed one keeps what is on screen.
+  const tick = useAutoRefresh();
+  const loadedFor = useRef("");
 
   usePageTitle(detail ? `${detail.integration.name} · Errors` : "Integration errors");
 
@@ -82,13 +88,21 @@ export default function IntegrationErrors() {
   useEffect(() => {
     if (!id) return;
     let cancelled = false;
-    setLoading(true);
-    setError(null);
+    const view = `${id}|${windowVal}|${bump}`;
+    const quiet = loadedFor.current === view;
+    if (!quiet) {
+      setLoading(true);
+      setError(null);
+    }
     api
       .getIntegration(id, windowVal)
-      .then((d) => !cancelled && setDetail(d))
-      .catch((e) => !cancelled && setError(String(e.message ?? e)))
-      .finally(() => !cancelled && setLoading(false));
+      .then((d) => {
+        if (cancelled) return;
+        setDetail(d);
+        loadedFor.current = view;
+      })
+      .catch((e) => !cancelled && !quiet && setError(String(e.message ?? e)))
+      .finally(() => !cancelled && !quiet && setLoading(false));
     api
       .listOpenCompletionFirings(id)
       .then((r) => !cancelled && setFirings(r.firings ?? []))
@@ -98,7 +112,7 @@ export default function IntegrationErrors() {
     return () => {
       cancelled = true;
     };
-  }, [id, windowVal, bump]);
+  }, [id, windowVal, bump, tick]);
 
   // Failing checks (scoped to this integration) + a recent error-trace
   // sample need the integration's name + service set, so they wait for

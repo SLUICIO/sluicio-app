@@ -47,6 +47,7 @@ import { useCurrentUser } from "../lib/useCurrentUser";
 import { usePageTitle } from "../lib/usePageTitle";
 import { traceStatesByService, traceSummaryLine } from "../lib/traceNodeVisual";
 import { useTimeWindow } from "../lib/useTimeWindow";
+import { useAutoRefresh } from "../lib/autoRefresh";
 
 export default function IntegrationDetailPage() {
   const { id = "" } = useParams();
@@ -105,14 +106,18 @@ export default function IntegrationDetailPage() {
     [flow?.trace?.nodes],
   );
 
-  const refresh = () => {
-    setLoading(true);
-    setError(null);
+  // quiet: an auto-refresh of the same view. No loading state, and a
+  // failed read keeps what is on screen rather than blanking it.
+  const refresh = (quiet = false) => {
+    if (!quiet) {
+      setLoading(true);
+      setError(null);
+    }
     api
       .getIntegration(id, windowVal)
       .then(setData)
-      .catch((e) => setError(String(e.message ?? e)))
-      .finally(() => setLoading(false));
+      .catch((e) => !quiet && setError(String(e.message ?? e)))
+      .finally(() => !quiet && setLoading(false));
     api
       // ?trace= projects one message onto the graph (issue #15). Read
       // from the URL so the view is linkable straight into a ticket.
@@ -122,7 +127,8 @@ export default function IntegrationDetailPage() {
       // turns out to be empty.
       .integrationFlow(id, windowVal, traceParam || undefined, showHistorical)
       .then(setFlow)
-      .catch(() => setFlow(null));
+      .catch(() => !quiet && setFlow(null));
+    if (quiet) return;
     api
       .listTags()
       .then((d) => setAllTags(d.tags ?? []))
@@ -166,11 +172,19 @@ export default function IntegrationDetailPage() {
   // showHistorical belongs here: the flag is read inside refresh, so
   // without it the button set state and nothing refetched - a control
   // that looked live and did nothing.
-  useEffect(refresh, [id, windowVal, traceParam, showHistorical]);
+  // refresh is redefined on every render; listing it would refetch on
+  // every render.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => refresh(), [id, windowVal, traceParam, showHistorical]);
+  // Live state: re-read the integration and its flow on the shared cadence.
+  const tick = useAutoRefresh();
+  useEffect(() => {
+    if (tick > 0) refresh(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tick]);
 
   // Delayed-count tile: counts currently-firing trace-completion
-  // alert instances on this integration. 30s cadence matches the
-  // evaluator tick so the number can change by at most one cycle.
+  // alert instances on this integration, on the shared refresh cadence.
   useEffect(() => {
     if (!id) return;
     let cancelled = false;
@@ -188,12 +202,10 @@ export default function IntegrationDetailPage() {
           if (!cancelled) setDelayedCount(null);
         });
     load();
-    const t = window.setInterval(load, 30000);
     return () => {
       cancelled = true;
-      window.clearInterval(t);
     };
-  }, [id]);
+  }, [id, tick]);
 
   // Preselect the highest-error service so the inspector opens with
   // something useful on first load — that mirrors the handoff which
