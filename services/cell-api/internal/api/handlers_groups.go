@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
@@ -49,6 +50,24 @@ func parseMinSeverity(r *http.Request) int32 {
 		}
 	}
 	return 0
+}
+
+// parseLogLevels reads the repeatable `level` param: named levels
+// (debug, info, warn, error, fatal) a log read keeps, OR-ed. Unlike the
+// `min_severity` floor it can skip a level in between.
+func parseLogLevels(r *http.Request) ([]string, error) {
+	var out []string
+	for _, v := range r.URL.Query()["level"] {
+		v = strings.ToLower(strings.TrimSpace(v))
+		if v == "" {
+			continue
+		}
+		if !store.IsLogLevel(v) {
+			return nil, fmt.Errorf("level %q is not one of debug, info, warn, error, fatal", v)
+		}
+		out = append(out, v)
+	}
+	return out, nil
 }
 
 // integrationFilter resolves the `integration` query param to a
@@ -292,6 +311,11 @@ func (h *Handlers) logGroups(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	levels, err := parseLogLevels(r)
+	if err != nil {
+		httpserver.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	rawService := strings.TrimSpace(r.URL.Query().Get("service"))
 	// `integration=<name>` narrows group counts to one integration's
 	// services. Catalog-sourced candidates (P0-5).
@@ -316,6 +340,7 @@ func (h *Handlers) logGroups(w http.ResponseWriter, r *http.Request) {
 		From:         tr.From,
 		To:           tr.To,
 		MinSeverity:  parseMinSeverity(r),
+		Levels:       levels,
 		BodyContains: strings.TrimSpace(r.URL.Query().Get("q")),
 		Attrs:        attrs,
 		AttrGroups:   integGroups,

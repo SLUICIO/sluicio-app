@@ -261,6 +261,15 @@ func TestSearchLogsRequestShape(t *testing.T) {
 	}
 }
 
+// Named levels pass through as repeated `level` params, so an agent can
+// ask for warnings and fatals without the errors in between.
+func TestSearchLogsLevels(t *testing.T) {
+	r := callTool(t, "sluicio_search_logs", map[string]any{"levels": []any{"warn", "fatal"}})
+	if got := r.URL.Query()["level"]; len(got) != 2 || got[0] != "warn" || got[1] != "fatal" {
+		t.Errorf("level params = %v", got)
+	}
+}
+
 func TestMetricSeriesRequestShape(t *testing.T) {
 	r := callTool(t, "sluicio_metric_series", map[string]any{
 		"metric": "servicebus.queue.deadletter_messages", "service": "asb-namespace",

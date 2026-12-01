@@ -45,7 +45,7 @@ import LogDetailsDrawer from "./LogDetailsDrawer";
 import TraceDrawer from "../TraceDrawer";
 import VolumeHistogram from "./VolumeHistogram";
 import VirtualInfiniteList from "../VirtualInfiniteList";
-import { severityBand } from "../../lib/severity";
+import { severityBand, normalizeLevels, levelsFromFloor, floorForLevels, type LogLevel } from "../../lib/severity";
 
 // Shared style for the non-removable scope chips (integration / service),
 // which double as links to the entity when its id is known.
@@ -75,10 +75,9 @@ const ALL_LOG_GROUP_DIMS = [
   { value: "attribute", label: "Attribute" },
 ];
 
-// Severity band → OTLP floor for expanding a band group. The rollup
-// counts are exact; the expanded preview shows that band and above
-// (the list endpoint takes a floor, not a range).
-const BAND_FLOOR: Record<string, number> = { info: 0, warn: 13, error: 17, fatal: 21 };
+// Severity group → the levels it counts, for expanding it. The server's
+// severity groups fold debug into info.
+const GROUP_LEVELS: Record<string, LogLevel[]> = { info: ["debug", "info"], warn: ["warn"], error: ["error"], fatal: ["fatal"] };
 
 function fmtTime(iso: string): string {
   const d = new Date(iso);
@@ -139,15 +138,20 @@ export default function LogsView({ forcedIntegration, forcedIntegrationId, force
   const [error, setError] = useState<string | null>(null);
   const loadingRef = useRef(false);
 
-  // Filter state. Free text debounces; severity + attribute chips
+  // Filter state. Free text debounces; levels + attribute chips
   // re-query immediately. Initial values hydrate from the URL (?logq body,
-  // ?logmin severity floor) so a deep link — e.g. a log health-check's
-  // "open in logs" — lands pre-filtered. Dedicated param names avoid
+  // repeated ?loglvl levels) so a deep link — e.g. a log health-check's
+  // "open in logs" — lands pre-filtered. A ?logmin severity floor, as
+  // links from before levels could be picked one by one carry, is read as
+  // the levels it covers. Dedicated param names avoid
   // colliding with the Traces tab's ?q / ?s.
   const initialLogFilters = useRef(new URLSearchParams(window.location.search)).current;
   const [qInput, setQInput] = useState(() => initialLogFilters.get("logq") ?? "");
   const [appliedQ, setAppliedQ] = useState(() => initialLogFilters.get("logq") ?? "");
-  const [minSeverity, setMinSeverity] = useState(() => Number(initialLogFilters.get("logmin")) || 0);
+  const [levels, setLevels] = useState<LogLevel[]>(() => {
+    const picked = normalizeLevels(initialLogFilters.getAll("loglvl"));
+    return picked.length ? picked : levelsFromFloor(Number(initialLogFilters.get("logmin")) || 0);
+  });
   const [attrs, setAttrs] = useState<LogAttrFilter[]>(() =>
     initialLogFilters
       .getAll("logattr")
@@ -222,7 +226,7 @@ export default function LogsView({ forcedIntegration, forcedIntegrationId, force
   const grouped = group.by !== "none" && (group.by !== "attribute" || group.key !== "");
 
   // Mirror the page state into the URL — the SINGLE writer for this
-  // page's params (?logq body text, ?logmin severity floor, repeated
+  // page's params (?logq body text, repeated ?loglvl levels, repeated
   // ?logattr JSON chips, ?loggroup, ?log open drawer) so a filtered
   // view is shareable by copying the address bar; the same params the
   // mount-time hydration consumes. replace: true keeps keystrokes out
@@ -235,8 +239,9 @@ export default function LogsView({ forcedIntegration, forcedIntegrationId, force
         const next = new URLSearchParams(prev);
         if (appliedQ) next.set("logq", appliedQ);
         else next.delete("logq");
-        if (minSeverity) next.set("logmin", String(minSeverity));
-        else next.delete("logmin");
+        next.delete("logmin");
+        next.delete("loglvl");
+        for (const l of levels) next.append("loglvl", l);
         next.delete("logattr");
         for (const a of attrs) next.append("logattr", JSON.stringify(a));
         if (group.by !== "none") next.set("loggroup", group.key ? `${group.by}:${group.key}` : group.by);
@@ -247,7 +252,7 @@ export default function LogsView({ forcedIntegration, forcedIntegrationId, force
       },
       { replace: true },
     );
-  }, [appliedQ, minSeverity, attrs, group, selected]);
+  }, [appliedQ, levels, attrs, group, selected]);
 
 
   // Dropping "integration" from the dimension list when we're already
@@ -289,7 +294,7 @@ export default function LogsView({ forcedIntegration, forcedIntegrationId, force
       .logGroups(windowVal, group.by, {
         key: group.key,
         q: appliedQ || undefined,
-        minSeverity: minSeverity || undefined,
+        levels,
         attrs,
         integration: forcedIntegration,
         service: forcedService,
@@ -297,7 +302,7 @@ export default function LogsView({ forcedIntegration, forcedIntegrationId, force
       .then((r) => setGroups(r.groups ?? []))
       .catch(() => setGroups([]))
       .finally(() => setGroupsLoading(false));
-  }, [grouped, group.by, group.key, windowVal, appliedQ, minSeverity, attrs, forcedIntegration, forcedService]);
+  }, [grouped, group.by, group.key, windowVal, appliedQ, levels, attrs, forcedIntegration, forcedService]);
 
   const attrKeys = useMemo(() => fields.map((f) => f.key), [fields]);
 
@@ -310,7 +315,7 @@ export default function LogsView({ forcedIntegration, forcedIntegrationId, force
     () =>
       JSON.stringify({
         q: appliedQ,
-        minSeverity,
+        levels,
         attrs,
         groupBy: group.by,
         groupKey: group.key,
@@ -318,14 +323,14 @@ export default function LogsView({ forcedIntegration, forcedIntegrationId, force
         forcedIntegration,
         forcedService,
       }),
-    [appliedQ, minSeverity, attrs, group.by, group.key, windowVal, forcedIntegration, forcedService],
+    [appliedQ, levels, attrs, group.by, group.key, windowVal, forcedIntegration, forcedService],
   );
 
   // Load a group's logs on expand: the page filters + the group scope.
   const loadGroupLogs = (g: LogGroup): Promise<LogEntry[]> => {
-    const opts: { q?: string; minSeverity?: number; service?: string; integration?: string; attrs?: LogAttrFilter[]; limit?: number } = {
+    const opts: { q?: string; levels?: LogLevel[]; service?: string; integration?: string; attrs?: LogAttrFilter[]; limit?: number } = {
       q: appliedQ || undefined,
-      minSeverity: minSeverity || undefined,
+      levels,
       attrs,
       limit: 100,
       integration: forcedIntegration,
@@ -333,7 +338,12 @@ export default function LogsView({ forcedIntegration, forcedIntegrationId, force
     };
     if (group.by === "service") opts.service = g.key;
     else if (group.by === "integration") opts.integration = g.key;
-    else if (group.by === "severity") opts.minSeverity = BAND_FLOOR[g.key] ?? (minSeverity || undefined);
+    else if (group.by === "severity") {
+      // The group's own levels, within the ones picked on the page.
+      const own = GROUP_LEVELS[g.key] ?? [];
+      opts.levels = levels.length ? own.filter((l) => levels.includes(l)) : own;
+      if (opts.levels.length === 0) return Promise.resolve([]);
+    }
     else if (group.by === "attribute") opts.attrs = [...attrs, { key: group.key, op: "eq", value: g.key }];
     return api.searchLogs(windowVal, opts).then((r) => r.logs ?? []);
   };
@@ -344,7 +354,7 @@ export default function LogsView({ forcedIntegration, forcedIntegrationId, force
     api
       .logVolume(windowVal, {
         q: appliedQ || undefined,
-        minSeverity: minSeverity || undefined,
+        levels,
         attrs,
         integration: forcedIntegration,
         service: forcedService,
@@ -352,7 +362,7 @@ export default function LogsView({ forcedIntegration, forcedIntegrationId, force
       .then(setVolume)
       .catch(() => setVolume(null))
       .finally(() => setVolumeLoading(false));
-  }, [windowVal, appliedQ, minSeverity, attrs, forcedIntegration, forcedService, reloadKey]);
+  }, [windowVal, appliedQ, levels, attrs, forcedIntegration, forcedService, reloadKey]);
 
   // First page on any filter/window change; clears selection (the URL
   // mirror drops the `?log=` param with it).
@@ -364,7 +374,7 @@ export default function LogsView({ forcedIntegration, forcedIntegrationId, force
     api
       .searchLogs(windowVal, {
         q: appliedQ || undefined,
-        minSeverity: minSeverity || undefined,
+        levels,
         attrs,
         limit: PAGE,
         integration: forcedIntegration,
@@ -381,7 +391,7 @@ export default function LogsView({ forcedIntegration, forcedIntegrationId, force
     return () => {
       cancelled = true;
     };
-  }, [windowVal, appliedQ, minSeverity, attrs, forcedIntegration, forcedService, reloadKey]);
+  }, [windowVal, appliedQ, levels, attrs, forcedIntegration, forcedService, reloadKey]);
 
   // Deep link: `?log=<LogId>` opens that exact log in the drawer on load,
   // regardless of the current window / filters / keyset page. Fetched by
@@ -414,7 +424,7 @@ export default function LogsView({ forcedIntegration, forcedIntegrationId, force
     api
       .searchLogs(windowVal, {
         q: appliedQ || undefined,
-        minSeverity: minSeverity || undefined,
+        levels,
         attrs,
         limit: PAGE,
         cursor,
@@ -431,7 +441,7 @@ export default function LogsView({ forcedIntegration, forcedIntegrationId, force
         loadingRef.current = false;
         setLoadingMore(false);
       });
-  }, [cursor, windowVal, appliedQ, minSeverity, attrs, forcedIntegration, forcedService]);
+  }, [cursor, windowVal, appliedQ, levels, attrs, forcedIntegration, forcedService]);
 
   const addFilter = (f: LogAttrFilter) => {
     setAttrs((prev) => [...prev.filter((x) => !sameFilter(x, f)), f]);
@@ -517,7 +527,7 @@ export default function LogsView({ forcedIntegration, forcedIntegrationId, force
               onChange={(e) => setQInput(e.target.value)}
             />
           </div>
-          <LevelToggle value={minSeverity} onChange={setMinSeverity} />
+          <LevelToggle value={levels} onChange={setLevels} />
           <GroupByControl value={group} onChange={setGroup} dims={logGroupDims} attrKeys={attrKeys} />
           {canWrite && (
             <button
@@ -763,7 +773,7 @@ export default function LogsView({ forcedIntegration, forcedIntegrationId, force
 
       {alertOpen && (
         <CreateLogAlertDialog
-          minSeverity={minSeverity}
+          levels={levels}
           bodyContains={appliedQ}
           attrs={attrs}
           forcedIntegration={forcedIntegration}
@@ -789,7 +799,7 @@ const SEVERITIES: { v: AlertSeverity; label: string }[] = [
 ];
 
 function CreateLogAlertDialog({
-  minSeverity,
+  levels,
   bodyContains,
   attrs,
   forcedIntegration,
@@ -797,7 +807,7 @@ function CreateLogAlertDialog({
   forcedService,
   onClose,
 }: {
-  minSeverity: number;
+  levels: LogLevel[];
   bodyContains: string;
   attrs: LogAttrFilter[];
   forcedIntegration?: string;
@@ -806,6 +816,8 @@ function CreateLogAlertDialog({
   onClose: () => void;
 }) {
   const svcAttr = attrs.find((a) => a.key === "service.name" && a.op === "eq");
+  // A log check matches a severity floor: the lowest picked level and up.
+  const { floor: minSeverity, exact: levelsExact } = floorForLevels(levels);
   // Inside an integration's Logs tab the rule is integration-bound
   // (integration_id): while it fires, THIS integration reads unhealthy —
   // other integrations sharing the same services stay green. Marking a
@@ -892,8 +904,8 @@ function CreateLogAlertDialog({
   };
 
 
-  const sevLabel =
-    minSeverity >= 21 ? "fatal" : minSeverity >= 17 ? "error" : minSeverity >= 13 ? "warn" : minSeverity > 0 ? `≥${minSeverity}` : "any";
+  const lowest = levels[0];
+  const sevLabel = !lowest ? "any" : lowest === "fatal" ? "fatal" : `${lowest} and above`;
   const criteria = [
     `severity: ${sevLabel}`,
     bodyContains ? `contains "${bodyContains}"` : null,
@@ -918,6 +930,12 @@ function CreateLogAlertDialog({
               <span className="badge mono" style={{ fontSize: 11 }}>service: {forcedService}</span>
             )}
           </div>
+          {!levelsExact && (
+            <div style={{ marginTop: 6 }}>
+              A log check matches a minimum level, so this one counts every level from{" "}
+              {lowest} up, not only the ones picked.
+            </div>
+          )}
         </div>
 
         <div className="m-field">
