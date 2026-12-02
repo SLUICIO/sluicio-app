@@ -32,6 +32,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sluicio/sluicio-app/pkg/httpserver"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/identity"
 )
@@ -139,7 +140,7 @@ func (h *Handlers) getNavigation(w http.ResponseWriter, r *http.Request) {
 		// Messages follows the span scope rather than the service set,
 		// because an integration-only grant reaches its own slice even
 		// with no service of its own (#28 phase 2).
-		Messages: !h.visibleSpanScope(r, identity.SignalMessages, time.Time{}, time.Time{}).Empty,
+		Messages: !h.visibleSpanScope(r, identity.SignalMessages, uuid.Nil, time.Time{}, time.Time{}).Empty,
 		Metrics:  signalReaches(identity.SignalMetrics),
 		Logs:     signalReaches(identity.SignalLogs),
 		// Errors is attributed per service today, so it follows the

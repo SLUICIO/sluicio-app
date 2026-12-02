@@ -786,7 +786,7 @@ func (h *Handlers) searchMessages(w http.ResponseWriter, r *http.Request) {
 	// integration's slice of their traffic and nothing else, so
 	// widening the service list alone would hand back every sibling
 	// flow on the same runtime.
-	scope := h.visibleSpanScope(r, identity.SignalMessages, tr.From, tr.To)
+	scope := h.visibleSpanScope(r, identity.SignalMessages, integID, tr.From, tr.To)
 	if scope.Empty {
 		httpserver.WriteJSON(w, http.StatusOK, SearchResponse{
 			Window:         tr.Window(),

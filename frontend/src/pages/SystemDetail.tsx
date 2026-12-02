@@ -20,6 +20,7 @@ import { systemDeleteConfirm } from "../lib/deleteConfirm";
 import StatusPip from "../components/primitives/StatusPip";
 import { pipForStatus } from "../components/primitives/pipForStatus";
 import SystemEditDrawer from "../components/SystemEditDrawer";
+import { useAutoRefresh } from "../lib/autoRefresh";
 
 export default function SystemDetail() {
   const { id = "" } = useParams();
@@ -46,8 +47,10 @@ export default function SystemDetail() {
 
   usePageTitle(system ? `System · ${system.name}` : "System");
 
-  const reload = useCallback(() => {
-    setLoading(true);
+  // quiet: an auto-refresh. No loading state, and a failed read keeps
+  // what is on screen.
+  const reload = useCallback((quiet = false) => {
+    if (!quiet) setLoading(true);
     api
       .getSystem(id, windowVal)
       .then((r) => {
@@ -55,8 +58,8 @@ export default function SystemDetail() {
         setMembers(r.members ?? []);
         setServerCanManage(r.can_manage ?? null);
       })
-      .catch((e) => setError(String(e.message ?? e)))
-      .finally(() => setLoading(false));
+      .catch((e) => !quiet && setError(String(e.message ?? e)))
+      .finally(() => !quiet && setLoading(false));
   }, [id, windowVal]);
   useEffect(() => {
     reload();
@@ -69,6 +72,13 @@ export default function SystemDetail() {
     api.listAlertRules({}).then((r) => setRules(r.rules ?? [])).catch(() => {});
     api.listAlertInstances(500).then((r) => setInstances(r.instances ?? [])).catch(() => {});
   }, [reload, windowVal]);
+  // Live state: member health and failing checks change while it is open.
+  const tick = useAutoRefresh();
+  useEffect(() => {
+    if (tick === 0) return;
+    reload(true);
+    api.listAlertInstances(500).then((r) => setInstances(r.instances ?? [])).catch(() => {});
+  }, [tick, reload]);
 
   const loadMeta = useCallback(() => {
     api
@@ -340,7 +350,7 @@ export default function SystemDetail() {
             // A check change moves the system's rollup, and the status
             // shown here comes from the server. Without this the page
             // kept its load-time status until a browser refresh.
-            onChanged={reload}
+            onChanged={() => reload()}
           />
           {/* A memberless system evaluates its checks differently, and
               that has to be said rather than discovered. It is a normal
@@ -364,7 +374,7 @@ export default function SystemDetail() {
           attachable={attachable}
           canWrite={canWrite}
           onClose={() => setEditing(false)}
-          onSaved={reload}
+          onSaved={() => reload()}
         />
       )}
     </div>

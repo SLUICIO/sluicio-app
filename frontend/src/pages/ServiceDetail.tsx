@@ -324,6 +324,8 @@ export default function ServiceDetail() {
   const goToLogs = (minSeverity: number, body: string) => {
     const params = new URLSearchParams(window.location.search);
     params.set("tab", "logs");
+    // Picked levels win over a floor on load; drop any left from before.
+    params.delete("loglvl");
     if (minSeverity > 0) params.set("logmin", String(minSeverity));
     else params.delete("logmin");
     if (body) params.set("logq", body);

@@ -64,6 +64,7 @@ import type { AuditEntry, AuditVerifyResult, LicenseStatus, SMTPSettingsResponse
 import { useProductName } from "../lib/useProductName";
 import SearchableSelect from "../components/SearchableSelect";
 import { useSystemTypes } from "../lib/useSystemTypes";
+import { copyText } from "../lib/clipboard";
 
 type TabKey =
   | "organization"
@@ -1451,9 +1452,163 @@ function IngestKeysTab() {
 
   return (
     <div>
-      {/* The target belongs beside the keys, because this is where a
-          user meets generated YAML for the first time and the snippet
-          below is written for whatever this says. */}
+      {/* The keys come first: they are what this tab is for, and what a
+          new organization needs before any telemetry arrives. */}
+      <div className="card" style={{ marginBottom: 16 }}>
+        <div className="card__header">
+          Ingest keys
+          <span className="muted" style={{ marginLeft: 8, fontWeight: 400, fontSize: 13 }}>
+            · how collectors and SDKs send telemetry here
+          </span>
+        </div>
+        <div style={{ padding: "12px 16px" }}>
+          <div className="muted" style={{ fontSize: 13, marginBottom: 12 }}>
+            Ingest keys authenticate your OpenTelemetry collectors. Send the key as{" "}
+            <code>Authorization: Bearer &lt;key&gt;</code> to the cell's OTLP/HTTP endpoint;
+            telemetry without a valid key is rejected. Keep keys secret: anyone with one
+            can write telemetry as this organization.
+          </div>
+
+          {ingestSource === "unset" && (
+            <div className="alert alert--warn" style={{ marginBottom: 12, fontSize: 13 }}>
+              Exporter snippets currently point at <code>{ingestBase}</code>, this UI's own
+              host. If OTLP ingest is served on its own hostname (e.g.{" "}
+              <code>demo-ingest.example.com</code>), set the <strong>Ingest URL</strong>{" "}
+              under{" "}
+              <Link to="/settings?tab=system" style={{ color: "inherit", fontWeight: 600, textDecoration: "underline" }}>
+                Settings → System settings
+              </Link>{" "}
+              so keys ship with the correct endpoint.
+            </div>
+          )}
+
+          {created && (
+            <div className="card" style={{ padding: 14, marginBottom: 16, borderColor: "var(--primary)" }}>
+              <div style={{ fontWeight: 600, marginBottom: 4 }}>New key “{created.name}”: copy it now</div>
+              <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
+                This is the only time the full key is shown. Store it securely.
+              </div>
+              <div
+                className="mono"
+                style={{ wordBreak: "break-all", background: "var(--surface)", padding: "8px 10px", borderRadius: 6, border: "1px solid var(--border)" }}
+              >
+                {created.key}
+              </div>
+              <div style={{ display: "flex", gap: 8, marginTop: 8, alignItems: "center" }}>
+                <button type="button" className="btn" onClick={() => void copyText(created.key)}>
+                  Copy key
+                </button>
+                <button type="button" className="btn btn--link" style={{ marginLeft: "auto" }} onClick={() => setCreated(null)}>
+                  Dismiss
+                </button>
+              </div>
+
+              <div className="muted" style={{ fontSize: 12, marginTop: 14 }}>
+                Ready-to-paste exporter config with this key already filled in. Pick whichever
+                matches how your app ships telemetry. The endpoint is{" "}
+                <code>{ingestBase}</code>
+                {ingestSource === "unset" ? (
+                  <>
+                    {" "}, derived from this page's host. If your collector reaches
+                    cell-ingest at a different address, set the{" "}
+                    <strong>ingest base URL</strong> under the System tab.
+                  </>
+                ) : (
+                  <>, the configured ingest base URL (System tab).</>
+                )}
+              </div>
+
+              <KeySnippet
+                title="OpenTelemetry SDK (env vars)"
+                code={sdkSnippet(created.key)}
+                hint={
+                  <>
+                    For apps instrumented directly with an OpenTelemetry SDK, no Collector needed.
+                  </>
+                }
+              />
+
+              <KeySnippet
+                title="OpenTelemetry Collector (otel-collector.yaml)"
+                code={collectorSnippet(created.key)}
+                hint={
+                  <>
+                    For a Collector pipeline fanning traces, metrics and logs to {productName}.{" "}
+                    {/* Which collector this is written FOR. The exporter's
+                        type name changed in v0.146.0, so the snippet is only
+                        interpretable alongside its target — and an assumed
+                        target needs a different sentence than a stated one. */}
+                    {collectorTarget?.configured ? (
+                      <>Written for collector {collectorTarget.version}.</>
+                    ) : (
+                      <>
+                        Written for collector {collectorTarget?.version ?? "the newest known version"},
+                        assumed because no version is set for this organisation.
+                      </>
+                    )}
+                  </>
+                }
+              />
+            </div>
+          )}
+
+          {isAdmin && (
+            <div style={{ display: "flex", gap: 8, alignItems: "flex-end", marginBottom: 16 }}>
+              <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
+                <span className="muted">New key name</span>
+                <input
+                  className="search__input"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="prod collector"
+                />
+              </label>
+              <button type="button" className="btn btn--primary" disabled={busy || !name.trim()} onClick={create}>
+                {busy ? "Generating…" : "Generate key"}
+              </button>
+            </div>
+          )}
+
+          {keys.length === 0 ? (
+            <div className="placeholder">
+              No ingest keys yet.{" "}
+              {isAdmin ? "Generate one to start sending telemetry." : "Ask an org admin to create one."}
+            </div>
+          ) : (
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Key</th>
+                  <th>Created</th>
+                  <th>Last used</th>
+                  {isAdmin && <th></th>}
+                </tr>
+              </thead>
+              <tbody>
+                {keys.map((k) => (
+                  <tr key={k.id}>
+                    <td>{k.name}</td>
+                    <td className="mono muted">{k.prefix}…</td>
+                    <td className="muted">{new Date(k.created_at).toLocaleString()}</td>
+                    <td className="muted">{k.last_used_at ? new Date(k.last_used_at).toLocaleString() : "—"}</td>
+                    {isAdmin && (
+                      <td>
+                        <button type="button" className="btn btn--sm btn--danger" onClick={() => revoke(k)}>
+                          Revoke
+                        </button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+
+      {/* The target sits beside the keys because the snippets above are
+          written for whatever this says. */}
       <div className="card" style={{ marginBottom: 16 }}>
         <div className="card__header">
           Collector version
@@ -1465,149 +1620,6 @@ function IngestKeysTab() {
           <CollectorTargetEditor onChanged={(t) => setCollectorTarget(t)} />
         </div>
       </div>
-
-      <div className="muted" style={{ fontSize: 13, marginBottom: 12 }}>
-        Ingest keys authenticate your OpenTelemetry collectors. Send the key as{" "}
-        <code>Authorization: Bearer &lt;key&gt;</code> to the cell's OTLP/HTTP endpoint;
-        telemetry without a valid key is rejected. Keep keys secret — anyone with one
-        can write telemetry as this organization.
-      </div>
-
-      {ingestSource === "unset" && (
-        <div className="alert alert--warn" style={{ marginBottom: 12, fontSize: 13 }}>
-          Exporter snippets currently point at <code>{ingestBase}</code> — this UI's own
-          host. If OTLP ingest is served on its own hostname (e.g.{" "}
-          <code>demo-ingest.example.com</code>), set the <strong>Ingest URL</strong>{" "}
-          under{" "}
-          <Link to="/settings?tab=system" style={{ color: "inherit", fontWeight: 600, textDecoration: "underline" }}>
-            Settings → System settings
-          </Link>{" "}
-          so keys ship with the correct endpoint.
-        </div>
-      )}
-
-      {created && (
-        <div className="card" style={{ padding: 14, marginBottom: 16, borderColor: "var(--primary)" }}>
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>New key “{created.name}” — copy it now</div>
-          <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
-            This is the only time the full key is shown. Store it securely.
-          </div>
-          <div
-            className="mono"
-            style={{ wordBreak: "break-all", background: "var(--surface)", padding: "8px 10px", borderRadius: 6, border: "1px solid var(--border)" }}
-          >
-            {created.key}
-          </div>
-          <div style={{ display: "flex", gap: 8, marginTop: 8, alignItems: "center" }}>
-            <button type="button" className="btn" onClick={() => navigator.clipboard?.writeText(created.key)}>
-              Copy key
-            </button>
-            <button type="button" className="btn btn--link" style={{ marginLeft: "auto" }} onClick={() => setCreated(null)}>
-              Dismiss
-            </button>
-          </div>
-
-          <div className="muted" style={{ fontSize: 12, marginTop: 14 }}>
-            Ready-to-paste exporter config with this key already filled in. Pick whichever
-            matches how your app ships telemetry. The endpoint is{" "}
-            <code>{ingestBase}</code>
-            {ingestSource === "unset" ? (
-              <>
-                {" "}— derived from this page's host. If your collector reaches
-                cell-ingest at a different address, set the{" "}
-                <strong>ingest base URL</strong> under the System tab.
-              </>
-            ) : (
-              <> — the configured ingest base URL (System tab).</>
-            )}
-          </div>
-
-          <KeySnippet
-            title="OpenTelemetry SDK (env vars)"
-            code={sdkSnippet(created.key)}
-            hint={
-              <>
-                For apps instrumented directly with an OpenTelemetry SDK — no Collector needed.
-              </>
-            }
-          />
-
-          <KeySnippet
-            title="OpenTelemetry Collector (otel-collector.yaml)"
-            code={collectorSnippet(created.key)}
-            hint={
-              <>
-                For a Collector pipeline fanning traces, metrics and logs to {productName}.{" "}
-                {/* Which collector this is written FOR. The exporter's
-                    type name changed in v0.146.0, so the snippet is only
-                    interpretable alongside its target — and an assumed
-                    target needs a different sentence than a stated one. */}
-                {collectorTarget?.configured ? (
-                  <>Written for collector {collectorTarget.version}.</>
-                ) : (
-                  <>
-                    Written for collector {collectorTarget?.version ?? "the newest known version"},
-                    assumed because no version is set for this organisation.
-                  </>
-                )}
-              </>
-            }
-          />
-        </div>
-      )}
-
-      {isAdmin && (
-        <div style={{ display: "flex", gap: 8, alignItems: "flex-end", marginBottom: 16 }}>
-          <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12 }}>
-            <span className="muted">New key name</span>
-            <input
-              className="search__input"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="prod collector"
-            />
-          </label>
-          <button type="button" className="btn btn--primary" disabled={busy || !name.trim()} onClick={create}>
-            {busy ? "Generating…" : "Generate key"}
-          </button>
-        </div>
-      )}
-
-      {keys.length === 0 ? (
-        <div className="placeholder">
-          No ingest keys yet.{" "}
-          {isAdmin ? "Generate one to start sending telemetry." : "Ask an org admin to create one."}
-        </div>
-      ) : (
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Key</th>
-              <th>Created</th>
-              <th>Last used</th>
-              {isAdmin && <th></th>}
-            </tr>
-          </thead>
-          <tbody>
-            {keys.map((k) => (
-              <tr key={k.id}>
-                <td>{k.name}</td>
-                <td className="mono muted">{k.prefix}…</td>
-                <td className="muted">{new Date(k.created_at).toLocaleString()}</td>
-                <td className="muted">{k.last_used_at ? new Date(k.last_used_at).toLocaleString() : "—"}</td>
-                {isAdmin && (
-                  <td>
-                    <button type="button" className="btn btn--sm btn--danger" onClick={() => revoke(k)}>
-                      Revoke
-                    </button>
-                  </td>
-                )}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
     </div>
   );
 }

@@ -19,6 +19,8 @@ package api
 import (
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 func TestPlaceholdersMatchTheBindCount(t *testing.T) {
@@ -70,5 +72,27 @@ func TestNoRequestedFilterFallsBackToTheScopePrefilter(t *testing.T) {
 	got, ok := intersectServiceIn(nil, scope)
 	if !ok || len(got) != 2 {
 		t.Errorf("empty request did not fall back to the scope prefilter: %v", got)
+	}
+}
+
+// Inside an integration the caller was granted, the other grants add a
+// condition each and no rows; with many of them the statement outgrew
+// what ClickHouse parses and the Messages tab answered 500. The result is
+// only ever a subset of the grants: an integration the caller was not
+// granted must never enter the predicate by being asked for.
+func TestGrantsWithinOnlyEverNarrows(t *testing.T) {
+	a, b, other := uuid.New(), uuid.New(), uuid.New()
+	granted := map[uuid.UUID]struct{}{a: {}, b: {}}
+	if got := grantsWithin(granted, a); len(got) != 1 {
+		t.Errorf("inside a granted integration: %d grants, want 1", len(got))
+	} else if _, ok := got[a]; !ok {
+		t.Error("the integration asked for is missing")
+	}
+	if got := grantsWithin(granted, uuid.Nil); len(got) != 2 {
+		t.Errorf("across the cell: %d grants, want both", len(got))
+	}
+	got := grantsWithin(granted, other)
+	if _, ok := got[other]; ok || len(got) != 2 {
+		t.Errorf("an integration that was not granted: %v, want the two grants and not it", got)
 	}
 }

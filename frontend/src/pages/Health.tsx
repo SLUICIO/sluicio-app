@@ -58,11 +58,14 @@ import { attentionReasons, pickAttentionTarget } from "../lib/needsAttention";
 import { usePageTitle } from "../lib/usePageTitle";
 import { useTimeWindow } from "../lib/useTimeWindow";
 import { useSystemKindLabel } from "../lib/useSystemTypes";
+import { AUTO_REFRESH_MS, useAutoRefreshIndicator } from "../lib/autoRefresh";
 
 // How long after one read of the numbers finishes the next one starts.
 // Counted from the end of a pass rather than on a fixed interval, so a
 // cell whose pass takes longer than this is never asked twice at once.
-const REFRESH_MS = 10_000;
+// The shared cadence (lib/autoRefresh); the dashboard keeps its own loop
+// because it reads its numbers in batches.
+const REFRESH_MS = AUTO_REFRESH_MS;
 
 // Remembers the last-active dashboard between sessions. Server stores
 // is_default; this is purely a per-browser nicety so a power user with
@@ -125,6 +128,7 @@ export default function Health() {
   // Bumped at every auto-refresh, so the smaller reads beside the
   // integrations (systems, system services) refresh with them.
   const [refreshTick, setRefreshTick] = useState(0);
+  useAutoRefreshIndicator();
 
   // Dashboards: the user's saved layouts. Editing happens locally
   // (`draft`) and is committed via Save.

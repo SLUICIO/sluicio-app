@@ -3062,12 +3062,16 @@ const (
 // an optional filter (empty Service, MinSeverity 0, empty BodyContains /
 // TraceID, nil Before, no Attrs) means "don't filter on it".
 type LogQueryParams struct {
-	Service      string   // exact match; "" = all services (global Logs page)
-	ServiceIn    []string // ServiceName IN (...); used to scope to an integration's services
-	From         time.Time
-	To           time.Time
-	Limit        int
-	MinSeverity  int32           // OTLP SeverityNumber floor; 0 = no floor
+	Service     string   // exact match; "" = all services (global Logs page)
+	ServiceIn   []string // ServiceName IN (...); used to scope to an integration's services
+	From        time.Time
+	To          time.Time
+	Limit       int
+	MinSeverity int32 // OTLP SeverityNumber floor; 0 = no floor
+	// Levels picks named levels (debug, info, warn, error, fatal), OR-ed:
+	// the Logs page lets a reader choose warn and fatal without error.
+	// Empty = no filter. AND-ed with MinSeverity when both are set.
+	Levels       []string
 	BodyContains string          // case-insensitive substring of Body; "" = no filter
 	TraceID      string          // exact match; "" = no filter
 	Attrs        []LogAttrFilter // attribute predicates, AND-ed
@@ -3808,6 +3812,50 @@ func (s *Store) TraceAttrValuesScoped(ctx context.Context, serviceNames []string
 	return out, rows.Err()
 }
 
+// LogLevels are the named levels a log read can pick, in order, with
+// their OTLP SeverityNumber ranges. TRACE (1-4) counts as debug, as the
+// level badge reads it.
+var LogLevels = []struct {
+	Name     string
+	From, To int32
+}{
+	{"debug", 1, 8},
+	{"info", 9, 12},
+	{"warn", 13, 16},
+	{"error", 17, 20},
+	{"fatal", 21, 24},
+}
+
+// IsLogLevel reports whether name is one of LogLevels.
+func IsLogLevel(name string) bool {
+	for _, l := range LogLevels {
+		if l.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// logLevelClause ORs the ranges of the picked levels. Unknown names are
+// ignored (handlers reject them first); none known means no clause.
+func logLevelClause(levels []string) (string, []any) {
+	var parts []string
+	var args []any
+	for _, l := range LogLevels {
+		for _, want := range levels {
+			if want == l.Name {
+				parts = append(parts, "SeverityNumber BETWEEN ? AND ?")
+				args = append(args, l.From, l.To)
+				break
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return "", nil
+	}
+	return "(" + strings.Join(parts, " OR ") + ")", args
+}
+
 // logPredicates builds the WHERE clauses + bind args shared by the log
 // search and the volume histogram: time window, service, severity
 // floor, body substring, trace id, and attribute filters. The cursor
@@ -3827,6 +3875,10 @@ func logPredicates(p LogQueryParams) ([]string, []any) {
 	if p.MinSeverity > 0 {
 		where = append(where, "SeverityNumber >= ?")
 		args = append(args, p.MinSeverity)
+	}
+	if clause, largs := logLevelClause(p.Levels); clause != "" {
+		where = append(where, clause)
+		args = append(args, largs...)
 	}
 	if p.BodyContains != "" {
 		// Single-token query (no whitespace): AND a hasTokenCaseInsensitive

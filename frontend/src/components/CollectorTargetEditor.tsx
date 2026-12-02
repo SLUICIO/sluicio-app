@@ -13,9 +13,11 @@
 // running different collector versions on different hosts, because a
 // snippet always targets one service's pipeline.
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import type { CollectorTarget } from "../api/types";
+import { reportedVersions } from "../lib/collectorVersion";
 import { useProductName } from "../lib/useProductName";
 
 interface Props {
@@ -38,6 +40,24 @@ export default function CollectorTargetEditor({ service, onChanged }: Props) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  // What collectors connected over OpAMP say they run. Shown beside the
+  // setting, never applied on its own: the setting is for collectors not
+  // connected yet (a new key's snippet), and an estate can run several
+  // versions. null = not loaded, or this reader cannot list collectors.
+  const [reported, setReported] = useState<ReturnType<typeof reportedVersions> | null>(null);
+  useEffect(() => {
+    if (service) return;
+    let cancelled = false;
+    api
+      .listCollectors()
+      .then((r) => !cancelled && setReported(reportedVersions(r.collectors ?? [])))
+      .catch(() => {
+        /* no collector access: the line is left out */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [service]);
 
   const load = () => {
     const p = service ? api.getServiceCollectorTarget(service) : api.getCollectorTarget();
@@ -56,14 +76,14 @@ export default function CollectorTargetEditor({ service, onChanged }: Props) {
 
   useEffect(load, [service]);
 
-  const save = async (clear = false) => {
+  const save = async (clear = false, pick?: string) => {
     setSaving(true);
     setError(null);
     setSaved(false);
     try {
       const body = clear
         ? { version: null, distribution: null }
-        : { version: version.trim(), distribution };
+        : { version: (pick ?? version).trim(), distribution };
       const t = service
         ? await api.setServiceCollectorTarget(service, body)
         : await api.setCollectorTarget(body as { version?: string; distribution?: string });
@@ -144,6 +164,48 @@ export default function CollectorTargetEditor({ service, onChanged }: Props) {
           </>
         )}
       </div>
+
+      {reported && (
+        <div className="muted" style={{ fontSize: 12.5, marginBottom: 12 }}>
+          {reported.versions.length > 0 ? (
+            <>
+              Collectors connected over OpAMP report{" "}
+              {reported.versions.map((v, i) => (
+                <Fragment key={v.version}>
+                  {i > 0 && (i === reported.versions.length - 1 ? " and " : ", ")}
+                  <strong className="mono">{v.version}</strong> ({v.count})
+                </Fragment>
+              ))}{" "}
+              on the <Link to="/collectors">Collectors</Link> page.
+              {reported.oldest && reported.oldest !== (isSet ? target.version : null) && (
+                <>
+                  {" "}
+                  {reported.versions.length > 1
+                    ? "Write for the oldest so one snippet works on all of them."
+                    : "Snippets can be written for it."}{" "}
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    style={{ marginLeft: 4 }}
+                    disabled={saving}
+                    onClick={() => {
+                      setVersion(reported.oldest!);
+                      void save(false, reported.oldest!);
+                    }}
+                  >
+                    Use {reported.oldest}
+                  </button>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              Collectors connected over OpAMP report their version on the{" "}
+              <Link to="/collectors">Collectors</Link> page (Beta), and it shows here.
+            </>
+          )}
+        </div>
+      )}
 
       <div
         style={{

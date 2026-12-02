@@ -1,38 +1,41 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
-import { LEVEL_SEGMENTS } from "../../lib/severity";
+import { LOG_LEVELS, normalizeLevels, type LogLevel } from "../../lib/severity";
 
-// Six-segment severity threshold control (All·Debug·Info·Warn·Error·
-// Fatal). Single-pick threshold — "Error" means error AND fatal. value
-// is the OTLP severity floor (0 = All); onChange emits the new floor.
+// Level filter for the Logs page: All, then one toggle per level. Levels
+// are picked independently (Warn and Fatal without Error), so they are
+// toggle buttons (aria-pressed) rather than a radio group. All clears the
+// pick and is pressed while nothing is picked.
 export default function LevelToggle({
   value,
   onChange,
 }: {
-  value: number;
-  onChange: (min: number) => void;
+  value: LogLevel[];
+  onChange: (levels: LogLevel[]) => void;
 }) {
+  const toggle = (name: LogLevel) =>
+    onChange(normalizeLevels(value.includes(name) ? value.filter((v) => v !== name) : [...value, name]));
   return (
-    <div className="level-seg" role="radiogroup" aria-label="Severity threshold">
-      {LEVEL_SEGMENTS.map((s) => {
-        const active = value === s.min;
-        const tint =
-          active && s.band === "fatal"
-            ? "is-fatal"
-            : active && s.band === "err"
-              ? "is-err"
-              : active && s.band === "warn"
-                ? "is-warn"
-                : "";
+    <div className="level-seg" role="group" aria-label="Levels">
+      <button
+        type="button"
+        aria-pressed={value.length === 0}
+        className="level-seg__btn"
+        onClick={() => onChange([])}
+      >
+        All
+      </button>
+      {LOG_LEVELS.map((l) => {
+        const on = value.includes(l.name);
+        const tint = !on ? "" : l.band === "fatal" ? "is-fatal" : l.band === "err" ? "is-err" : l.band === "warn" ? "is-warn" : "";
         return (
           <button
-            key={s.label}
+            key={l.name}
             type="button"
-            role="radio"
-            aria-checked={active}
+            aria-pressed={on}
             className={`level-seg__btn ${tint}`}
-            onClick={() => onChange(s.min)}
+            onClick={() => toggle(l.name)}
           >
-            {s.label}
+            {l.label}
           </button>
         );
       })}

@@ -906,11 +906,12 @@ export const api = {
   // Metrics pages (not scoped to one service).
   searchLogs: (
     window: string = "1h",
-    opts: { q?: string; minSeverity?: number; service?: string; integration?: string; traceId?: string; limit?: number; cursor?: LogCursor; attrs?: LogAttrFilter[] } = {}
+    opts: { q?: string; minSeverity?: number; levels?: string[]; service?: string; integration?: string; traceId?: string; limit?: number; cursor?: LogCursor; attrs?: LogAttrFilter[] } = {}
   ) => {
     const params = new URLSearchParams({ range: window });
     if (opts.q) params.set("q", opts.q);
     if (opts.minSeverity) params.set("min_severity", String(opts.minSeverity));
+    (opts.levels ?? []).forEach((l) => params.append("level", l));
     if (opts.service) params.set("service", opts.service);
     if (opts.integration) params.set("integration", opts.integration);
     if (opts.traceId) params.set("trace_id", opts.traceId);
@@ -946,11 +947,12 @@ export const api = {
 
   logVolume: (
     window: string = "1h",
-    opts: { q?: string; minSeverity?: number; service?: string; integration?: string; attrs?: LogAttrFilter[]; buckets?: number } = {},
+    opts: { q?: string; minSeverity?: number; levels?: string[]; service?: string; integration?: string; attrs?: LogAttrFilter[]; buckets?: number } = {},
   ) => {
     const params = new URLSearchParams({ range: window });
     if (opts.q) params.set("q", opts.q);
     if (opts.minSeverity) params.set("min_severity", String(opts.minSeverity));
+    (opts.levels ?? []).forEach((l) => params.append("level", l));
     if (opts.service) params.set("service", opts.service);
     if (opts.integration) params.set("integration", opts.integration);
     if (opts.buckets) params.set("buckets", String(opts.buckets));
@@ -993,12 +995,13 @@ export const api = {
   logGroups: (
     window: string = "1h",
     by: string,
-    opts: { key?: string; q?: string; minSeverity?: number; service?: string; integration?: string; attrs?: LogAttrFilter[] } = {},
+    opts: { key?: string; q?: string; minSeverity?: number; levels?: string[]; service?: string; integration?: string; attrs?: LogAttrFilter[] } = {},
   ) => {
     const params = new URLSearchParams({ range: window, by });
     if (opts.key) params.set("key", opts.key);
     if (opts.q) params.set("q", opts.q);
     if (opts.minSeverity) params.set("min_severity", String(opts.minSeverity));
+    (opts.levels ?? []).forEach((l) => params.append("level", l));
     if (opts.service) params.set("service", opts.service);
     if (opts.integration) params.set("integration", opts.integration);
     (opts.attrs ?? []).forEach((a) => params.append("attr", JSON.stringify(a)));
