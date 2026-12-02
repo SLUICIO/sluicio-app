@@ -16,9 +16,10 @@
 //
 // Scoping: org isolation is automatic on every ClickHouse read (the
 // request context carries the org filter) and explicit for the Postgres
-// integrations list; the G5 service-visibility policy is applied to the
-// service-scoped sources via resolveServiceFilter, exactly like the
-// existing /search endpoint.
+// sources. On top of that a hit may never name something its own page
+// would hide: integrations and services follow the rule of their lists,
+// and messages, logs and metrics each follow the caller's grants for that
+// signal, because a grant can cover one and not another.
 
 package api
 
@@ -157,10 +158,7 @@ func (h *Handlers) globalSearch(w http.ResponseWriter, r *http.Request) {
 	nq := normalizeSearch(q)
 	tr := ParseRange(r, time.Hour)
 
-	// Service-visibility policy (org isolation is automatic on CH reads).
-	pf := h.resolveServiceFilterSignal(r, "", nil, identity.SignalMessages)
-	serviceAllowed := !(pf.Blocked || pf.EmptyAccess)
-	serviceIn := pf.ServiceIn
+	access := h.globalSearchAccess(r, tr)
 
 	add := func(g GlobalSearchGroup, ok bool) {
 		if ok {
@@ -172,6 +170,9 @@ func (h *Handlers) globalSearch(w http.ResponseWriter, r *http.Request) {
 	if ints, err := h.Integrations.List(r.Context(), middleware.OrgID(r)); err == nil {
 		cands := make([]GlobalSearchHit, 0, len(ints))
 		for _, in := range ints {
+			if !access.Integration(in.ID) {
+				continue
+			}
 			cands = append(cands, GlobalSearchHit{
 				Type:     "integration",
 				Label:    in.Name,
@@ -185,15 +186,12 @@ func (h *Handlers) globalSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 2. Services (ClickHouse, org-scoped + policy) — match on name.
-	if serviceAllowed {
+	if access.AnyService {
 		if rows, err := h.Store.ListServices(r.Context(), tr.From, tr.To); err == nil {
-			allow := serviceInSet(serviceIn)
 			cands := make([]GlobalSearchHit, 0, len(rows))
 			for _, s := range rows {
-				if allow != nil {
-					if _, ok := allow[s.ServiceName]; !ok {
-						continue
-					}
+				if !access.Service(s.ServiceName) {
+					continue
 				}
 				cands = append(cands, GlobalSearchHit{
 					Type:  "service",
@@ -207,23 +205,12 @@ func (h *Handlers) globalSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 3. Messages — trace spans containing the query.
-	if serviceAllowed {
-		// Same predicate as the dedicated search surface, so global
-		// search cannot become the back door an integration-only grant
-		// walks through (issue #28).
-		msgScope := h.visibleSpanScope(r, identity.SignalMessages, uuid.Nil, tr.From, tr.To)
-		msgServiceIn := serviceIn
-		msgClause, msgArgs := "", []any(nil)
-		if !msgScope.Unrestricted && !msgScope.Empty {
-			if narrowed, ok := intersectServiceIn(serviceIn, msgScope); ok {
-				msgServiceIn = narrowed
-				msgClause, msgArgs = msgScope.Clause, msgScope.Args
-			} else {
-				msgScope.Empty = true
-			}
-		}
-		if rows, err := h.Store.SearchTraces(r.Context(), q, tr.From, tr.To, globalSearchFetch, msgServiceIn, false, msgClause, msgArgs); err == nil && !msgScope.Empty {
+	// 3. Messages: trace spans containing the query. The same predicate as
+	// the dedicated search surface, so global search cannot become the back
+	// door an integration-only grant walks through (issue #28), and so a
+	// reader with only such a grant finds their integration's messages.
+	if msgScope := access.Messages; !msgScope.Empty {
+		if rows, err := h.Store.SearchTraces(r.Context(), q, tr.From, tr.To, globalSearchFetch, msgScope.ServiceIn, false, msgScope.Clause, msgScope.Args); err == nil {
 			cands := make([]GlobalSearchHit, 0, len(rows))
 			for _, t := range rows {
 				cands = append(cands, GlobalSearchHit{
@@ -239,10 +226,11 @@ func (h *Handlers) globalSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 4. Logs — body free-text contains.
-	if serviceAllowed {
+	// 4. Logs: body free-text contains, through the LOGS grants. Through
+	// the messages ones, a grant that excluded logs read their bodies here.
+	if pf := access.Logs; !pf.EmptyAccess {
 		if rows, err := h.Store.SearchLogs(r.Context(), store.LogQueryParams{
-			ServiceIn:    serviceIn,
+			ServiceIn:    pf.ServiceIn,
 			From:         tr.From,
 			To:           tr.To,
 			Limit:        globalSearchFetch,
@@ -265,10 +253,10 @@ func (h *Handlers) globalSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 5. Metrics — by metric name.
-	if serviceAllowed {
+	// 5. Metrics: by metric name, through the METRICS grants.
+	if pf := access.Metrics; !pf.EmptyAccess {
 		if rows, err := h.Store.MetricCatalog(r.Context(), store.MetricCatalogParams{
-			ServiceIn: serviceIn,
+			ServiceIn: pf.ServiceIn,
 			NameQuery: q,
 			From:      tr.From,
 			To:        tr.To,
@@ -361,12 +349,73 @@ func (h *Handlers) globalSearch(w http.ResponseWriter, r *http.Request) {
 	httpserver.WriteJSON(w, http.StatusOK, resp)
 }
 
-// serviceInSet turns the policy allowlist into a set for O(1) lookup, or
-// nil when there's no restriction (admin / wildcard).
-func serviceInSet(serviceIn []string) map[string]struct{} {
-	if serviceIn == nil {
-		return nil
+// searchAccess is what a caller may find, per source.
+type searchAccess struct {
+	Integration func(uuid.UUID) bool
+	Service     func(string) bool
+	// AnyService is false when no service can be found, which spares the
+	// read.
+	AnyService bool
+	Messages   spanScope
+	Logs       policyResolution
+	Metrics    policyResolution
+}
+
+// globalSearchAccess resolves the caller's reach for every source once,
+// before any of them is read.
+func (h *Handlers) globalSearchAccess(r *http.Request, tr TimeRange) searchAccess {
+	a := searchAccess{
+		Integration: h.integrationVisibility(r),
+		Service:     func(string) bool { return true },
+		AnyService:  true,
+		Messages:    h.visibleSpanScope(r, identity.SignalMessages, uuid.Nil, tr.From, tr.To),
+		Logs:        h.resolveServiceFilterSignal(r, "", nil, identity.SignalLogs),
+		Metrics:     h.resolveServiceFilterSignal(r, "", nil, identity.SignalMetrics),
 	}
+	if visible, restricted := h.visibleServiceFilter(r); restricted {
+		allow := serviceInSet(visible)
+		a.AnyService = len(allow) > 0
+		a.Service = func(n string) bool { _, ok := allow[n]; return ok }
+	}
+	return a
+}
+
+// integrationVisibility is the Integrations list's rule as a predicate:
+// an integration the caller was granted, or one with a member service
+// they may see. The memberships are read once, so a search over many
+// integrations costs one query and not one each.
+//
+// Fails CLOSED on a membership error: a finder that misses a hit for a
+// moment beats one that names an integration the list hides.
+func (h *Handlers) integrationVisibility(r *http.Request) func(uuid.UUID) bool {
+	granted, restricted := h.grantedIntegrations(r)
+	if !restricted {
+		return func(uuid.UUID) bool { return true }
+	}
+	visible, filtered := h.visibleServiceFilter(r)
+	if !filtered {
+		return func(uuid.UUID) bool { return true }
+	}
+	members, err := h.Catalog.IntegrationServicesBulk(r.Context(), middleware.OrgID(r))
+	if err != nil {
+		h.Logger.Warn("integration visibility: memberships failed; granted ones only", "err", err)
+	}
+	allow := serviceInSet(visible)
+	return func(id uuid.UUID) bool {
+		if _, ok := granted[id]; ok {
+			return true
+		}
+		for _, m := range members[id] {
+			if _, ok := allow[m]; ok {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// serviceInSet turns a service list into a set for O(1) lookup.
+func serviceInSet(serviceIn []string) map[string]struct{} {
 	set := make(map[string]struct{}, len(serviceIn))
 	for _, s := range serviceIn {
 		set[s] = struct{}{}
