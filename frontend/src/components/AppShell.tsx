@@ -26,7 +26,7 @@ import { ReactNode, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { onErrorCountsChanged } from "../lib/errorCountsChanged";
-import type { GlobalSearchGroup, NavigationReach, Organization, OrganizationMembership } from "../api/types";
+import type { NavigationReach, Organization, OrganizationMembership } from "../api/types";
 import { switchToOrg } from "../lib/activeOrg";
 import { BreadcrumbProvider, useBreadcrumbLeafValue, useBreadcrumbTrailValue, type Crumb } from "../lib/breadcrumb";
 import { useCurrentUser } from "../lib/useCurrentUser";
@@ -41,6 +41,7 @@ import { IntegrationLimitBanner } from "./IntegrationLimitBanner";
 import { DeploymentLimitsBanner } from "./DeploymentLimitsBanner";
 import { useProductName } from "../lib/useProductName";
 import { AUTO_REFRESH_MS, AutoRefreshProvider, useAutoRefreshActive } from "../lib/autoRefresh";
+import TopSearch from "./TopSearch";
 
 interface NavItem {
   to: string;
@@ -578,174 +579,6 @@ function trailForPath(p: string, leaf: string | null, product: string): Crumb[] 
   if (p.startsWith("/settings")) return [{ label: "Settings" }];
   if (p.startsWith("/account")) return [{ label: "Account" }];
   return [{ label: product }];
-}
-
-// Global-search window: a finder should reach back further than the
-// page's current selector, so it queries a fixed wide window.
-const GLOBAL_SEARCH_WINDOW = "7d";
-
-function TopSearch() {
-  // The top-bar "search everything" command palette (#28): a debounced
-  // query against /global-search, results grouped by source. Click a hit
-  // or press Enter to open the top result. (No ⌘K shortcut — that
-  // collides with the browser's focus-address-bar binding.)
-  const navigate = useNavigate();
-  const [q, setQ] = useState("");
-  const [groups, setGroups] = useState<GlobalSearchGroup[]>([]);
-  const [open, setOpen] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
-
-  // Debounced fetch. A blank query clears results without a round trip.
-  // We open the dropdown as soon as a query is in flight so the loading
-  // and error states are visible — a failed request (e.g. a stale
-  // backend missing the route) must surface, not fail silently.
-  useEffect(() => {
-    const term = q.trim();
-    if (!term) {
-      setGroups([]);
-      setLoading(false);
-      setError(null);
-      setOpen(false);
-      return;
-    }
-    setLoading(true);
-    setError(null);
-    setOpen(true);
-    const t = window.setTimeout(() => {
-      api
-        .globalSearch(term, GLOBAL_SEARCH_WINDOW)
-        .then((r) => {
-          setGroups(r.groups ?? []);
-        })
-        .catch((e) => {
-          setGroups([]);
-          setError(String(e?.message ?? e));
-        })
-        .finally(() => setLoading(false));
-    }, 200);
-    return () => window.clearTimeout(t);
-  }, [q]);
-
-  // Close on outside click.
-  useEffect(() => {
-    if (!open) return;
-    const onClick = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onClick);
-    return () => document.removeEventListener("mousedown", onClick);
-  }, [open]);
-
-  const go = (href: string) => {
-    setOpen(false);
-    setQ("");
-    setGroups([]);
-    setError(null);
-    navigate(href);
-  };
-
-  const firstHref = groups.find((g) => g.hits.length > 0)?.hits[0]?.href;
-  const hasResults = groups.some((g) => g.hits.length > 0);
-
-  return (
-    <div ref={wrapRef} className="relative ml-4 max-w-[320px] flex-1">
-      <div
-        className="flex h-8 items-center gap-2 rounded-lg border px-2.5 text-xs"
-        style={{ background: "var(--surface-3)", borderColor: "var(--border)" }}
-      >
-        <span aria-hidden style={{ color: "var(--muted)" }}>
-          ⌕
-        </span>
-        <input
-          ref={inputRef}
-          type="search"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          onFocus={() => q.trim() && setOpen(true)}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              setOpen(false);
-              inputRef.current?.blur();
-            } else if (e.key === "Enter" && firstHref) {
-              go(firstHref);
-            }
-          }}
-          placeholder="Search integrations, services, messages…"
-          className="min-w-0 flex-1 bg-transparent text-xs outline-none"
-          style={{ color: "var(--ink)" }}
-        />
-        <kbd
-          className="hidden items-center rounded border px-1.5 py-0.5 text-[10px] sm:inline-flex"
-          style={{
-            background: "var(--surface-2)",
-            borderColor: "var(--border)",
-            color: "var(--muted)",
-            fontFamily: "'JetBrains Mono', ui-monospace, monospace",
-          }}
-          title="Press Enter to open the top result"
-        >
-          ⏎
-        </kbd>
-      </div>
-
-      {open && q.trim() && (
-        <div
-          role="listbox"
-          className="absolute left-0 top-full z-40 mt-1 max-h-[70vh] w-[420px] overflow-auto rounded-lg border p-1 text-sm shadow-lg"
-          style={{ background: "var(--surface-2)", borderColor: "var(--border)" }}
-        >
-          {error ? (
-            <div className="px-3 py-3" style={{ color: "var(--err, var(--critical))" }}>
-              <div className="font-medium">Search failed</div>
-              <div className="mt-0.5 text-xs text-muted">{error}</div>
-            </div>
-          ) : loading && groups.length === 0 ? (
-            <div className="px-3 py-3 text-muted">Searching…</div>
-          ) : !hasResults ? (
-            <div className="px-3 py-3 text-muted">No matches for “{q.trim()}”.</div>
-          ) : null}
-          {groups
-            .filter((g) => g.hits.length > 0)
-            .map((g) => (
-              <div key={g.type} className="mb-1">
-                <div className="px-2 py-1 text-[10px] uppercase tracking-wide text-muted">
-                  {g.label}
-                </div>
-                {g.hits.map((hit, i) => (
-                  <button
-                    key={`${g.type}-${i}-${hit.href}`}
-                    type="button"
-                    role="option"
-                    className="block w-full rounded px-2 py-1.5 text-left hover:bg-surface-3"
-                    onClick={() => go(hit.href)}
-                  >
-                    <span className="truncate font-medium">{hit.label || "—"}</span>
-                    {hit.sublabel && (
-                      <span className="ml-2 text-xs text-muted">· {hit.sublabel}</span>
-                    )}
-                  </button>
-                ))}
-                {g.has_more && g.see_all_href && (
-                  <button
-                    type="button"
-                    className="block w-full rounded px-2 py-1 text-left text-xs hover:bg-surface-3"
-                    style={{ color: "var(--primary)" }}
-                    onClick={() => go(g.see_all_href!)}
-                  >
-                    See all {g.label.toLowerCase()} →
-                  </button>
-                )}
-              </div>
-            ))}
-        </div>
-      )}
-    </div>
-  );
 }
 
 function LivePulse() {
