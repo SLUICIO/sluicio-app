@@ -3,8 +3,22 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.224 — 2026-12-02
+
+- chore(deps): react-router 7.18.7 (d2a1ad2)
+- fix(rbac): message search survives a reader with many integrations (74edd87)
+- fix(frontend): one auto-refresh for every page that shows live state (e0612ba)
+- chore(ci): allow the collector masking test fixtures in gitleaks (6b43ab3)
+- fix(frontend): add lib/clipboard on main (89727e0)
+- fix(deploy): example collector config exports over OTLP/HTTP (4b300c0)
+- fix(settings): ingest keys first on the Ingestion tab (3460df4)
+- feat(logs): pick log levels one by one (b90daf8)
+- fix(frontend): show the chosen log level (eda23d5)
+- fix(frontend): default border colour follows the theme (5f157f8)
+
 ## v0.11.223 — 2026-11-27
 
+- release v0.11.223 - refresh internal changelog (014b3ef)
 - feat(seed-traces): payload links on file transfers and invoices (b89dea8)
 - feat(messages): payload link columns, trace links and their settings (d79110b)
 - feat(payload-links): span attributes as links to a message's payload (dada269)
