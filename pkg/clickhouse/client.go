@@ -118,6 +118,15 @@ func Open(ctx context.Context, cfg Config) (driver.Conn, error) {
 			"max_rows_to_read":   2_000_000_000,  // 2B row hard cap
 			"max_bytes_to_read":  50_000_000_000, // 50GB hard cap
 			"read_overflow_mode": "throw",
+			// The text and the parse tree a query may have. A reader who
+			// sees part of the estate carries one condition per granted
+			// integration, repeated in each pass of the message search,
+			// and with many grants that outgrew the server's default of
+			// 256 KB: the statement was cut off and refused as a syntax
+			// error, however little telemetry there was.
+			"max_query_size":            8 << 20,
+			"max_ast_elements":          1_000_000,
+			"max_expanded_ast_elements": 5_000_000,
 			// Per-query ceiling. This is OURS, not the server's: a
 			// customer whose host had memory to spare still met
 			// "Memory limit (for query) exceeded ... maximum: 1.86 GiB"
