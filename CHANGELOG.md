@@ -3,8 +3,15 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.225 — 2026-12-02
+
+- feat(search): the top-bar search answers as you type, with Ctrl+K (2be3dba)
+- perf(search): names answer at once, telemetry beside them (d850076)
+- fix(rbac): the top-bar search finds only what its pages show (4c1caf6)
+
 ## v0.11.224 — 2026-12-02
 
+- release v0.11.224 - refresh internal changelog (f0b002d)
 - chore(deps): react-router 7.18.7 (d2a1ad2)
 - fix(rbac): message search survives a reader with many integrations (74edd87)
 - fix(frontend): one auto-refresh for every page that shows live state (e0612ba)
