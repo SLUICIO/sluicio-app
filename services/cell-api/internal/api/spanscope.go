@@ -51,6 +51,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/identity"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/store"
 )
@@ -87,7 +88,11 @@ type spanScope struct {
 // include child spans. Pass the window of the query the scope will be
 // ANDed into; zero values are for callers that only ask whether the
 // scope is empty.
-func (h *Handlers) visibleSpanScope(r *http.Request, sig identity.Signal, from, to time.Time) spanScope {
+//
+// within is the integration the query is already bounded to, or uuid.Nil.
+// When the caller was granted it, the other grants are left out: see
+// grantsWithin.
+func (h *Handlers) visibleSpanScope(r *http.Request, sig identity.Signal, within uuid.UUID, from, to time.Time) spanScope {
 	allowed, restricted := h.signalServiceFilter(r, sig)
 	if !restricted {
 		return spanScope{Unrestricted: true}
@@ -119,7 +124,7 @@ func (h *Handlers) visibleSpanScope(r *http.Request, sig identity.Signal, from, 
 		}
 	}
 
-	for id := range granted {
+	for id := range grantsWithin(granted, within) {
 		members, err := h.Catalog.IntegrationServices(r.Context(), id)
 		if err != nil {
 			h.Logger.Warn("span scope: integration members failed; allowing", "err", err, "integration", id)
@@ -153,6 +158,23 @@ func (h *Handlers) visibleSpanScope(r *http.Request, sig identity.Signal, from, 
 		Clause:    "(" + strings.Join(parts, " OR ") + ")",
 		Args:      args,
 	}
+}
+
+// grantsWithin is the granted integrations whose slices a query bounded
+// to one integration needs. A query inside an integration the caller was
+// granted reads that integration's slice and nothing else, so the other
+// grants cannot add a row to it. They did add a condition each, though,
+// repeated in every pass of the message search, until a reader with many
+// grants met a 500 where an admin saw the list.
+//
+// Only ever a subset of the grants, so it can narrow what is read and
+// never widen it. An integration reached through its services rather
+// than a grant keeps every grant, as does a query across the cell.
+func grantsWithin(granted map[uuid.UUID]struct{}, within uuid.UUID) map[uuid.UUID]struct{} {
+	if _, ok := granted[within]; !ok || within == uuid.Nil {
+		return granted
+	}
+	return map[uuid.UUID]struct{}{within: {}}
 }
 
 // traceReachedByIntegration reports which member services are in scope
