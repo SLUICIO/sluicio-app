@@ -11,6 +11,7 @@
 package api
 
 import (
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -25,6 +26,11 @@ import (
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/catalog"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/identity"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/integrations"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/maps"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/metadata"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/schemas"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/servicetypes"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/tags"
 )
 
 func TestGlobalSearchFollowsTheGrants(t *testing.T) {
@@ -35,8 +41,11 @@ func TestGlobalSearchFollowsTheGrants(t *testing.T) {
 	h := &Handlers{
 		Identity: idStore, Integrations: ints, Catalog: cat,
 		Resolver: integrations.NewResolver(ints, time.Minute),
-		AuthMW:   &middleware.Resolver{Identity: idStore},
-		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Tags:     tags.NewStore(pool), Metadata: metadata.NewStore(pool),
+		Maps: maps.NewStore(pool), Schemas: schemas.NewStore(pool),
+		ServiceFacets: servicetypes.NewRegistry(),
+		AuthMW:        &middleware.Resolver{Identity: idStore},
+		Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
 	}
 	orgs, err := idStore.ListOrgs(ctx)
 	if err != nil || len(orgs) == 0 {
@@ -66,8 +75,20 @@ func TestGlobalSearchFollowsTheGrants(t *testing.T) {
 		return in.ID
 	}
 	orders := integration("orders", "orders-api")
-	ordersSibling := integration("orders-returns", "orders-api")
-	payroll := integration("payroll", "payroll-api")
+	integration("orders-returns", "orders-api")
+	integration("payroll", "payroll-api")
+	system := func(name, member string) {
+		t.Helper()
+		id := createSystem(t, ctx, pool, org, name)
+		if member == "" {
+			return
+		}
+		if _, err := pool.Exec(ctx, `UPDATE services SET is_system = true, system_id = $1 WHERE organization_id = $2 AND service_name = $3`, id, org, member); err != nil {
+			t.Fatal(err)
+		}
+	}
+	system("orders broker", "orders-api")
+	system("orders empty", "")
 
 	// session is a member whose one team carries the given policy.
 	session := func(name string, role identity.Role, policy *identity.AccessPolicyInput) string {
@@ -97,44 +118,71 @@ func TestGlobalSearchFollowsTheGrants(t *testing.T) {
 		}
 		return s.ID
 	}
-	resolve := func(cookie string) (a searchAccess) {
+	get := func(cookie string, fn http.HandlerFunc, query string) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/global-search?q=x", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/global-search?"+query, nil)
 		req.AddCookie(&http.Cookie{Name: middleware.SessionCookieName, Value: cookie})
 		rec := httptest.NewRecorder()
-		h.AuthMW.Require(func(_ http.ResponseWriter, r *http.Request) {
-			a = h.globalSearchAccess(r, ParseRange(r, time.Hour))
-		})(rec, req)
+		h.AuthMW.Require(fn)(rec, req)
 		if rec.Code != http.StatusOK {
-			t.Fatalf("resolve: %d", rec.Code)
+			t.Fatalf("%s: %d %s", query, rec.Code, rec.Body)
 		}
+		return rec
+	}
+	// found is what the names half returns, as "type:label".
+	found := func(cookie, q string) []string {
+		t.Helper()
+		var resp GlobalSearchResponse
+		if err := json.Unmarshal(get(cookie, h.globalSearch, "part=names&q="+q).Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.Unavailable) > 0 {
+			t.Fatalf("sources failed: %v", resp.Unavailable)
+		}
+		out := []string{}
+		for _, g := range resp.Groups {
+			for _, hit := range g.Hits {
+				out = append(out, hit.Type+":"+hit.Label)
+			}
+		}
+		return out
+	}
+	reach := func(cookie string) (a telemetryAccess) {
+		t.Helper()
+		get(cookie, func(_ http.ResponseWriter, r *http.Request) { a = h.telemetrySearchAccess(r, ParseRange(r, time.Hour)) }, "q=x")
 		return a
+	}
+	want := func(t *testing.T, got []string, want ...string) {
+		t.Helper()
+		if !slices.Equal(got, want) {
+			t.Errorf("found %q, want %q", got, want)
+		}
 	}
 
 	t.Run("an admin finds everything", func(t *testing.T) {
-		a := resolve(session("boss", identity.RoleAdmin, nil))
-		if !a.Integration(orders) || !a.Integration(payroll) || !a.Service("payroll-api") || !a.Messages.Unrestricted {
-			t.Errorf("an admin is restricted: %+v", a.Messages)
+		c := session("boss", identity.RoleAdmin, nil)
+		want(t, found(c, "orders"), "integration:orders", "integration:orders-returns", "service:orders-api", "system:orders broker", "system:orders empty")
+		want(t, found(c, "payroll"), "integration:payroll", "service:payroll-api")
+		if a := reach(c); !a.Messages.Unrestricted || a.Logs.EmptyAccess || a.Metrics.EmptyAccess {
+			t.Errorf("an admin is restricted: %+v", a)
 		}
 	})
 
 	t.Run("a member of no team finds nothing", func(t *testing.T) {
-		a := resolve(session("newcomer", identity.RoleViewer, nil))
-		if a.Integration(orders) || a.AnyService || !a.Messages.Empty || !a.Logs.EmptyAccess || !a.Metrics.EmptyAccess {
-			t.Errorf("a member of no team has reach: services %v messages %v", a.AnyService, !a.Messages.Empty)
+		c := session("newcomer", identity.RoleViewer, nil)
+		want(t, found(c, "orders"))
+		if a := reach(c); !a.Messages.Empty || !a.Logs.EmptyAccess || !a.Metrics.EmptyAccess {
+			t.Errorf("a member of no team has reach: %+v", a)
 		}
 	})
 
 	t.Run("an integration grant reaches that integration and its messages", func(t *testing.T) {
-		a := resolve(session("orders-desk", identity.RoleEditor, &identity.AccessPolicyInput{
+		c := session("orders-desk", identity.RoleEditor, &identity.AccessPolicyInput{
 			Kind: identity.PolicyIntegration, TargetIntegrationID: orders.String(),
-		}))
-		if !a.Integration(orders) {
-			t.Error("the granted integration is not found")
-		}
-		if a.Integration(payroll) || a.Integration(ordersSibling) {
-			t.Error("an integration that was not granted is named")
-		}
+		})
+		want(t, found(c, "orders"), "integration:orders")
+		want(t, found(c, "payroll"))
+		a := reach(c)
 		if a.Messages.Empty || a.Messages.Unrestricted || !slices.Equal(a.Messages.ServiceIn, []string{"orders-api"}) {
 			t.Errorf("messages are not bounded to the granted slice: %+v", a.Messages)
 		}
@@ -144,14 +192,14 @@ func TestGlobalSearchFollowsTheGrants(t *testing.T) {
 	})
 
 	t.Run("a grant of messages reads no logs or metrics", func(t *testing.T) {
-		a := resolve(session("messages-only", identity.RoleViewer, &identity.AccessPolicyInput{
+		c := session("messages-only", identity.RoleViewer, &identity.AccessPolicyInput{
 			Kind: identity.PolicyService, TargetServiceName: "orders-api", Signals: []identity.Signal{identity.SignalMessages},
-		}))
-		if a.Messages.Empty || !a.Service("orders-api") || a.Service("payroll-api") {
-			t.Error("the granted service's messages are not searched, or another service is")
-		}
-		if !a.Integration(orders) || a.Integration(payroll) {
-			t.Error("integrations do not follow their member services")
+		})
+		want(t, found(c, "orders"), "integration:orders", "integration:orders-returns", "service:orders-api", "system:orders broker")
+		want(t, found(c, "payroll"))
+		a := reach(c)
+		if a.Messages.Empty {
+			t.Error("the granted service's messages are not searched")
 		}
 		if !a.Logs.EmptyAccess || !a.Metrics.EmptyAccess {
 			t.Error("a grant without logs and metrics reads them in the search")

@@ -1867,17 +1867,7 @@ func (s *Store) SearchTraces(ctx context.Context, q string, from, to time.Time, 
 		           max(Timestamp)                         AS latest_match
 		    FROM traces
 		    WHERE Timestamp >= ? AND Timestamp <= ?
-		    AND (
-		        positionCaseInsensitive(ServiceName, ?) > 0
-		        OR positionCaseInsensitive(SpanName, ?) > 0
-		        OR positionCaseInsensitive(StatusMessage, ?) > 0
-		        OR positionCaseInsensitive(ExceptionType, ?) > 0
-		        OR positionCaseInsensitive(ExceptionMessage, ?) > 0
-		        OR arrayExists(x -> positionCaseInsensitive(x, ?) > 0, mapKeys(SpanAttributes))
-		        OR arrayExists(x -> positionCaseInsensitive(x, ?) > 0, mapValues(SpanAttributes))
-		        OR arrayExists(x -> positionCaseInsensitive(x, ?) > 0, mapKeys(ResourceAttributes))
-		        OR arrayExists(x -> positionCaseInsensitive(x, ?) > 0, mapValues(ResourceAttributes))
-		    )%s
+		    AND `+spanTextMatch+`%s
 		    GROUP BY TraceId
 		    ORDER BY latest_match DESC
 		    LIMIT ?
