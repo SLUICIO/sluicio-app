@@ -45,3 +45,23 @@ for (const { name, path } of PAGES) {
     expect(results.violations, `${name}:\n  ${detail}`).toEqual([]);
   });
 }
+
+// The results of the top-bar search exist only while it is open, so no
+// page scan above ever sees them.
+test("the open top-bar search has no WCAG 2.1 AA violations", async ({ page }) => {
+  await logIn(page);
+  await page.route("**/api/v1/global-search?*", (route) =>
+    route.fulfill({
+      json: {
+        query: "order",
+        groups: route.request().url().includes("part=names")
+          ? [{ type: "integration", label: "Integrations", has_more: true, see_all_href: "/integrations", hits: Array.from({ length: 10 }, (_, i) => ({ type: "integration", label: `Orders ${i}`, sublabel: `orders-${i}`, href: `/integrations/${i}` })) }]
+          : [{ type: "log", label: "Logs", has_more: false, hits: Array.from({ length: 10 }, (_, i) => ({ type: "log", label: `order ${i} timed out`, sublabel: "orders-api", href: `/logs?log=${i}`, time: new Date().toISOString() })) }],
+      },
+    }),
+  );
+  await page.getByRole("combobox", { name: "Search everything" }).fill("order");
+  await expect(page.getByRole("option", { name: /order 9 timed out/ })).toBeAttached();
+  const results = await new AxeBuilder({ page }).include("header").withTags(TAGS).analyze();
+  expect(results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
+});

@@ -476,9 +476,13 @@ export const api = {
   },
 
   // Global search — the top-navbar "search everything" finder (#28).
-  globalSearch: (q: string, window: string = "1h") =>
-    get<GlobalSearchResponse>(
-      `/global-search?q=${encodeURIComponent(q)}&range=${encodeURIComponent(window)}`,
+  // part: "names" (Postgres, at once) or "telemetry" (messages, logs and
+  // metrics over the window). signal drops a search the next letter made
+  // obsolete, which also stops its ClickHouse reads.
+  globalSearch: (q: string, window: string, part: "names" | "telemetry", signal?: AbortSignal) =>
+    request<GlobalSearchResponse>(
+      `/global-search?q=${encodeURIComponent(q)}&range=${encodeURIComponent(window)}&part=${part}`,
+      { signal },
     ),
 
   // integrationId: opened from inside an integration, the trace is that

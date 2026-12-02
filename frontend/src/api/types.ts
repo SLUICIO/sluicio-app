@@ -1353,6 +1353,7 @@ export interface SearchResponse {
 export type GlobalSearchType =
   | "integration"
   | "service"
+  | "system"
   | "message"
   | "log"
   | "metric"
@@ -1367,6 +1368,8 @@ export interface GlobalSearchHit {
   label: string;
   sublabel?: string;
   href: string;
+  // When a message or log happened.
+  time?: string;
 }
 
 export interface GlobalSearchGroup {
@@ -1380,6 +1383,8 @@ export interface GlobalSearchGroup {
 export interface GlobalSearchResponse {
   query: string;
   groups: GlobalSearchGroup[];
+  // Sources that failed or ran out of time. Not the same as no matches.
+  unavailable?: GlobalSearchType[];
 }
 
 // Messages search & saved views ---------------------------------------
