@@ -55,10 +55,10 @@
 - **Code:** `handlers_metrics_explorer.go:31,135,164` · **Automation:** Partial.
 
 ### Case 8 — Global search
-- **Actor:** any role · **Endpoint:** `GET /api/v1/global-search?q=…`
-- **Steps:** Type in the top-bar search.
-- **Expected:** Results grouped (integrations, services, messages/spans, logs, metrics), prefix-ranked, ≤10 per group with "see more"; each scope policy-filtered to what the caller may see.
-- **Code:** `handlers_global_search.go:71,141` · **Automation:** Manual (interactive).
+- **Actor:** any role · **Endpoint:** `GET /api/v1/global-search?q=…&part=names|telemetry&range=…`
+- **Steps:** Press Ctrl+K (⌘K on a Mac) on any page, type, move with the arrow keys, press Enter.
+- **Expected:** Integrations, services, systems and the catalog at once; messages, logs and metrics of the last 7 days below them when ClickHouse has answered. Names that begin with the query first, telemetry latest first, at most 10 per group. A hit opens what it names: a log opens that log, a metric that metric. Enter opens the marked hit of what was typed, never of the query before it. A source that does not answer is named. Each source shows only what its own page shows the caller; logs and metrics follow the grants for logs and metrics.
+- **Code:** `handlers_global_search.go`, `store/globalsearch.go`, `TopSearch.tsx` · **Automation:** [global-search.spec.ts](../../../e2e/tests/global-search.spec.ts), `TopSearch.test.tsx`, `global_search_test.go`, `global_search_access_integration_test.go` (who finds what), `globalsearch_live_test.go` (ClickHouse reads).
 
 ### Case 9 — Span search
 - **Actor:** any role · **Endpoint:** `GET /api/v1/search?q=…&only_failed=&integration=&service=`

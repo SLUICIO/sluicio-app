@@ -2,38 +2,43 @@
 //
 // Global search — the top-navbar "search everything" finder (#28).
 //
-// Phase 1 covers the five prioritised sources: integrations, services,
-// messages (trace spans), logs (body free-text), and metrics (by name).
-// The remaining catalog sources (service facets, tags, metadata fields,
-// maps, schemas) are a documented follow-up.
+// Two halves, because they cost different things. "names" is what has a
+// name in Postgres (integrations, services, systems, the catalog) and
+// answers in milliseconds. "telemetry" is free text over a wide window of
+// messages, logs and metrics, and takes what ClickHouse takes. The search
+// box asks for both at once and shows each as it arrives: a person
+// looking for an integration should not wait for a scan of every span.
 //
-// Matching is name-oriented and forgiving: the query and each candidate
-// name are normalised (lower-cased, non-alphanumerics stripped) before a
-// substring test, so "kalk" matches "PreKalk", "pre-kalk" and
-// "kalkylator". ClickHouse-backed sources (traces/logs/metrics) use the
-// store's built-in positionCaseInsensitive substring filter and are then
-// re-ranked here for prefix-first ordering.
+// Matching names is forgiving: the query and each candidate are
+// normalised (lower-cased, non-alphanumerics stripped) before a substring
+// test, so "kalk" matches "PreKalk", "pre-kalk" and "kalkylator".
 //
 // Scoping: org isolation is automatic on every ClickHouse read (the
 // request context carries the org filter) and explicit for the Postgres
-// integrations list; the G5 service-visibility policy is applied to the
-// service-scoped sources via resolveServiceFilter, exactly like the
-// existing /search endpoint.
+// sources. On top of that a hit may never name something its own page
+// would hide: integrations and services follow the rule of their lists,
+// and messages, logs and metrics each follow the caller's grants for that
+// signal, because a grant can cover one and not another.
 
 package api
 
 import (
-	"github.com/google/uuid"
-	"github.com/sluicio/sluicio-app/services/cell-api/internal/identity"
+	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
 
 	"github.com/sluicio/sluicio-app/pkg/httpserver"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/api/middleware"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/identity"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/store"
 )
 
@@ -41,18 +46,24 @@ const (
 	// globalSearchPerGroup is how many hits each source returns before
 	// the UI shows a "see all" link.
 	globalSearchPerGroup = 10
-	// globalSearchFetch is how many candidates we pull from each
-	// ClickHouse source so the prefix-first re-rank has room to work
-	// before trimming to globalSearchPerGroup.
-	globalSearchFetch = 25
+	// globalSearchFetch is how many a telemetry source is asked for: one
+	// more than is shown, which is what says there are more.
+	globalSearchFetch = globalSearchPerGroup + 1
+	// globalSearchTimeout bounds each telemetry source. A finder that
+	// answers after this has been given up on; the box says which source
+	// did not answer rather than showing its silence as "no matches".
+	globalSearchTimeout = 10 * time.Second
 )
 
 // GlobalSearchHit is a single result row.
 type GlobalSearchHit struct {
-	Type     string `json:"type"`               // integration|service|message|log|metric
+	Type     string `json:"type"`               // integration|service|system|message|log|metric|…
 	Label    string `json:"label"`              // primary name / matched text
 	Sublabel string `json:"sublabel,omitempty"` // secondary context (service, etc.)
 	Href     string `json:"href"`               // frontend route to open
+	// Time is when a message or log happened; hits of one name are told
+	// apart by it. Absent on a source that has no moment.
+	Time *time.Time `json:"time,omitempty"`
 }
 
 // GlobalSearchGroup is the set of hits for one source.
@@ -68,6 +79,9 @@ type GlobalSearchGroup struct {
 type GlobalSearchResponse struct {
 	Query  string              `json:"query"`
 	Groups []GlobalSearchGroup `json:"groups"`
+	// Unavailable names the sources that failed or ran out of time, by
+	// type. Their absence from groups is not "no matches".
+	Unavailable []string `json:"unavailable,omitempty"`
 }
 
 // normalizeSearch lower-cases and strips non-alphanumerics so that
@@ -100,27 +114,18 @@ func matchRank(name, nq string) (rank int, ok bool) {
 	return 0, false
 }
 
-// buildGlobalSearchGroup ranks candidates (prefix-first, then alpha),
-// trims to the per-group cap, and reports whether more were available.
-// dropNonMatch=true removes candidates whose name doesn't match (for
-// the Postgres sources we filter ourselves); false keeps them ranked
-// last (for ClickHouse sources, which may have matched a non-name field
-// like an attribute and are already substring-filtered upstream).
-func buildGlobalSearchGroup(typ, label, seeAll, nq string, cands []GlobalSearchHit, dropNonMatch bool) (GlobalSearchGroup, bool) {
+// nameGroup keeps the candidates whose label matches, those that begin
+// with the query first and then by name, and trims to the per-group cap.
+func nameGroup(typ, label, seeAll, nq string, cands []GlobalSearchHit) GlobalSearchGroup {
 	type scored struct {
 		hit  GlobalSearchHit
 		rank int
 	}
 	ranked := make([]scored, 0, len(cands))
 	for _, c := range cands {
-		rank, ok := matchRank(c.Label, nq)
-		if !ok {
-			if dropNonMatch {
-				continue
-			}
-			rank = 2 // matched a non-name field upstream; sort last
+		if rank, ok := matchRank(c.Label, nq); ok {
+			ranked = append(ranked, scored{c, rank})
 		}
-		ranked = append(ranked, scored{c, rank})
 	}
 	sort.SliceStable(ranked, func(i, j int) bool {
 		if ranked[i].rank != ranked[j].rank {
@@ -128,245 +133,336 @@ func buildGlobalSearchGroup(typ, label, seeAll, nq string, cands []GlobalSearchH
 		}
 		return strings.ToLower(ranked[i].hit.Label) < strings.ToLower(ranked[j].hit.Label)
 	})
-	hasMore := len(ranked) > globalSearchPerGroup
-	if hasMore {
-		ranked = ranked[:globalSearchPerGroup]
-	}
 	hits := make([]GlobalSearchHit, len(ranked))
 	for i, s := range ranked {
 		hits[i] = s.hit
 	}
-	g := GlobalSearchGroup{Type: typ, Label: label, Hits: hits, HasMore: hasMore, SeeAllHref: seeAll}
-	return g, len(hits) > 0
+	return foundGroup(typ, label, seeAll, hits)
+}
+
+// foundGroup is a group in the order it came: a telemetry source has
+// already decided what matches and returns the latest first.
+func foundGroup(typ, label, seeAll string, hits []GlobalSearchHit) GlobalSearchGroup {
+	g := GlobalSearchGroup{Type: typ, Label: label, Hits: hits, SeeAllHref: seeAll}
+	if len(hits) > globalSearchPerGroup {
+		g.Hits, g.HasMore = hits[:globalSearchPerGroup], true
+	}
+	return g
 }
 
 // globalSearch: GET /api/v1/global-search?q=foo
 //
-// Returns up to globalSearchPerGroup hits per source, grouped and
-// ordered: integrations, services, messages, logs, metrics.
+// Returns up to globalSearchPerGroup hits per source, grouped. `part`
+// picks a half: `names` (Postgres) or `telemetry` (messages, logs,
+// metrics over `range`). Without it, both, names first.
 func (h *Handlers) globalSearch(w http.ResponseWriter, r *http.Request) {
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	if len(q) > 128 {
-		q = q[:128]
+	part := r.URL.Query().Get("part")
+	if part != "" && part != "names" && part != "telemetry" {
+		httpserver.WriteError(w, http.StatusBadRequest, "part must be names or telemetry")
+		return
 	}
+	q := truncateSearch(strings.TrimSpace(r.URL.Query().Get("q")))
 	resp := GlobalSearchResponse{Query: q, Groups: []GlobalSearchGroup{}}
 	if q == "" {
 		httpserver.WriteJSON(w, http.StatusOK, resp)
 		return
 	}
-	nq := normalizeSearch(q)
-	tr := ParseRange(r, time.Hour)
-
-	// Service-visibility policy (org isolation is automatic on CH reads).
-	pf := h.resolveServiceFilterSignal(r, "", nil, identity.SignalMessages)
-	serviceAllowed := !(pf.Blocked || pf.EmptyAccess)
-	serviceIn := pf.ServiceIn
-
-	add := func(g GlobalSearchGroup, ok bool) {
-		if ok {
+	var groups []GlobalSearchGroup
+	if part != "telemetry" {
+		groups, resp.Unavailable = h.searchNames(r, q)
+	}
+	if part != "names" {
+		found, failed := h.searchTelemetry(r, q)
+		groups = append(groups, found...)
+		resp.Unavailable = append(resp.Unavailable, failed...)
+	}
+	for _, g := range groups {
+		if len(g.Hits) > 0 {
 			resp.Groups = append(resp.Groups, g)
 		}
 	}
-
-	// 1. Integrations (Postgres, org-scoped) — match on name.
-	if ints, err := h.Integrations.List(r.Context(), middleware.OrgID(r)); err == nil {
-		cands := make([]GlobalSearchHit, 0, len(ints))
-		for _, in := range ints {
-			cands = append(cands, GlobalSearchHit{
-				Type:     "integration",
-				Label:    in.Name,
-				Sublabel: in.Slug,
-				Href:     "/integrations/" + url.PathEscape(in.ID.String()),
-			})
-		}
-		add(buildGlobalSearchGroup("integration", "Integrations", "/integrations", nq, cands, true))
-	} else {
-		h.Logger.Warn("global search: integrations failed", "err", err)
-	}
-
-	// 2. Services (ClickHouse, org-scoped + policy) — match on name.
-	if serviceAllowed {
-		if rows, err := h.Store.ListServices(r.Context(), tr.From, tr.To); err == nil {
-			allow := serviceInSet(serviceIn)
-			cands := make([]GlobalSearchHit, 0, len(rows))
-			for _, s := range rows {
-				if allow != nil {
-					if _, ok := allow[s.ServiceName]; !ok {
-						continue
-					}
-				}
-				cands = append(cands, GlobalSearchHit{
-					Type:  "service",
-					Label: s.ServiceName,
-					Href:  "/services/" + url.PathEscape(s.ServiceName),
-				})
-			}
-			add(buildGlobalSearchGroup("service", "Services", "/services", nq, cands, true))
-		} else {
-			h.Logger.Warn("global search: services failed", "err", err)
-		}
-	}
-
-	// 3. Messages — trace spans containing the query.
-	if serviceAllowed {
-		// Same predicate as the dedicated search surface, so global
-		// search cannot become the back door an integration-only grant
-		// walks through (issue #28).
-		msgScope := h.visibleSpanScope(r, identity.SignalMessages, uuid.Nil, tr.From, tr.To)
-		msgServiceIn := serviceIn
-		msgClause, msgArgs := "", []any(nil)
-		if !msgScope.Unrestricted && !msgScope.Empty {
-			if narrowed, ok := intersectServiceIn(serviceIn, msgScope); ok {
-				msgServiceIn = narrowed
-				msgClause, msgArgs = msgScope.Clause, msgScope.Args
-			} else {
-				msgScope.Empty = true
-			}
-		}
-		if rows, err := h.Store.SearchTraces(r.Context(), q, tr.From, tr.To, globalSearchFetch, msgServiceIn, false, msgClause, msgArgs); err == nil && !msgScope.Empty {
-			cands := make([]GlobalSearchHit, 0, len(rows))
-			for _, t := range rows {
-				cands = append(cands, GlobalSearchHit{
-					Type:     "message",
-					Label:    t.MatchedSpanName,
-					Sublabel: t.MatchedService,
-					Href:     "/traces/" + url.PathEscape(t.TraceID),
-				})
-			}
-			add(buildGlobalSearchGroup("message", "Messages", "/search?q="+url.QueryEscape(q), nq, cands, false))
-		} else {
-			h.Logger.Warn("global search: messages failed", "err", err)
-		}
-	}
-
-	// 4. Logs — body free-text contains.
-	if serviceAllowed {
-		if rows, err := h.Store.SearchLogs(r.Context(), store.LogQueryParams{
-			ServiceIn:    serviceIn,
-			From:         tr.From,
-			To:           tr.To,
-			Limit:        globalSearchFetch,
-			BodyContains: q,
-		}); err == nil {
-			cands := make([]GlobalSearchHit, 0, len(rows))
-			for _, l := range rows {
-				cands = append(cands, GlobalSearchHit{
-					Type:     "log",
-					Label:    logSnippet(l.Body),
-					Sublabel: l.ServiceName,
-					Href:     "/logs?q=" + url.QueryEscape(q),
-				})
-			}
-			// Logs match on body text, not a name — keep all, rank by recency
-			// order from the store (don't drop on name mismatch).
-			add(buildGlobalSearchGroup("log", "Logs", "/logs?q="+url.QueryEscape(q), nq, cands, false))
-		} else {
-			h.Logger.Warn("global search: logs failed", "err", err)
-		}
-	}
-
-	// 5. Metrics — by metric name.
-	if serviceAllowed {
-		if rows, err := h.Store.MetricCatalog(r.Context(), store.MetricCatalogParams{
-			ServiceIn: serviceIn,
-			NameQuery: q,
-			From:      tr.From,
-			To:        tr.To,
-		}); err == nil {
-			cands := make([]GlobalSearchHit, 0, len(rows))
-			for _, m := range rows {
-				cands = append(cands, GlobalSearchHit{
-					Type:     "metric",
-					Label:    m.MetricName,
-					Sublabel: m.MetricType,
-					Href:     "/metrics?q=" + url.QueryEscape(m.MetricName),
-				})
-			}
-			add(buildGlobalSearchGroup("metric", "Metrics", "/metrics?q="+url.QueryEscape(q), nq, cands, true))
-		} else {
-			h.Logger.Warn("global search: metrics failed", "err", err)
-		}
-	}
-
-	// ── Catalog sources (phase 2) ────────────────────────────────────
-	// Org-level config, not telemetry — scoped by org only (no service
-	// policy). Each matches on its display name. The four without a
-	// detail route link to their list page.
-	orgID := middleware.OrgID(r)
-
-	// 6. Service facets (built-in registry; not org-scoped).
-	{
-		facets := h.mergedFacets(r.Context(), orgID)
-		cands := make([]GlobalSearchHit, 0, len(facets))
-		for _, f := range facets {
-			cands = append(cands, GlobalSearchHit{
-				Type:     "facet",
-				Label:    f.Name,
-				Sublabel: f.Slug,
-				Href:     "/service-facets/" + url.PathEscape(f.Slug),
-			})
-		}
-		add(buildGlobalSearchGroup("facet", "Service facets", "/service-facets", nq, cands, true))
-	}
-
-	// 7. Tags.
-	if rows, err := h.Tags.List(r.Context(), orgID); err == nil {
-		cands := make([]GlobalSearchHit, 0, len(rows))
-		for _, t := range rows {
-			cands = append(cands, GlobalSearchHit{Type: "tag", Label: t.Name, Href: "/tags"})
-		}
-		add(buildGlobalSearchGroup("tag", "Tags", "/tags", nq, cands, true))
-	} else {
-		h.Logger.Warn("global search: tags failed", "err", err)
-	}
-
-	// 8. Metadata fields — match on the human label.
-	if rows, err := h.Metadata.ListFields(r.Context(), orgID); err == nil {
-		cands := make([]GlobalSearchHit, 0, len(rows))
-		for _, f := range rows {
-			cands = append(cands, GlobalSearchHit{
-				Type:     "metadata",
-				Label:    f.Label,
-				Sublabel: f.Key,
-				Href:     "/metadata-fields",
-			})
-		}
-		add(buildGlobalSearchGroup("metadata", "Metadata fields", "/metadata-fields", nq, cands, true))
-	} else {
-		h.Logger.Warn("global search: metadata fields failed", "err", err)
-	}
-
-	// 9. Maps.
-	if rows, err := h.Maps.List(r.Context(), orgID); err == nil {
-		cands := make([]GlobalSearchHit, 0, len(rows))
-		for _, m := range rows {
-			cands = append(cands, GlobalSearchHit{Type: "map", Label: m.Name, Sublabel: m.Format, Href: "/maps"})
-		}
-		add(buildGlobalSearchGroup("map", "Maps", "/maps", nq, cands, true))
-	} else {
-		h.Logger.Warn("global search: maps failed", "err", err)
-	}
-
-	// 10. Schemas.
-	if rows, err := h.Schemas.List(r.Context(), orgID); err == nil {
-		cands := make([]GlobalSearchHit, 0, len(rows))
-		for _, s := range rows {
-			cands = append(cands, GlobalSearchHit{Type: "schema", Label: s.Name, Sublabel: s.Format, Href: "/schemas"})
-		}
-		add(buildGlobalSearchGroup("schema", "Schemas", "/schemas", nq, cands, true))
-	} else {
-		h.Logger.Warn("global search: schemas failed", "err", err)
-	}
-
 	httpserver.WriteJSON(w, http.StatusOK, resp)
 }
 
-// serviceInSet turns the policy allowlist into a set for O(1) lookup, or
-// nil when there's no restriction (admin / wildcard).
-func serviceInSet(serviceIn []string) map[string]struct{} {
-	if serviceIn == nil {
-		return nil
+// truncateSearch bounds the needle without cutting a character in half.
+func truncateSearch(q string) string {
+	const max = 128
+	if len(q) <= max {
+		return q
 	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(q[cut]) {
+		cut--
+	}
+	return q[:cut]
+}
+
+// searchNames finds what has a name in Postgres. The catalog sources
+// (facets, tags, metadata fields, maps, schemas) are org-level config and
+// not telemetry, so they are scoped by organization alone, as their pages
+// are. Those without a page of their own open their list.
+func (h *Handlers) searchNames(r *http.Request, q string) (groups []GlobalSearchGroup, unavailable []string) {
+	ctx, orgID, nq := r.Context(), middleware.OrgID(r), normalizeSearch(q)
+	if nq == "" {
+		// Only punctuation: normalised it is empty, and an empty needle is
+		// in every name.
+		return nil, nil
+	}
+	failed := func(source string, err error) {
+		h.Logger.Warn("global search: source failed", "source", source, "err", err)
+		unavailable = append(unavailable, source)
+	}
+
+	if rows, err := h.Integrations.List(ctx, orgID); err == nil {
+		canSee := h.integrationVisibility(r)
+		var cands []GlobalSearchHit
+		for _, in := range rows {
+			if canSee(in.ID) {
+				cands = append(cands, GlobalSearchHit{Type: "integration", Label: in.Name, Sublabel: in.Slug, Href: "/integrations/" + url.PathEscape(in.ID.String())})
+			}
+		}
+		groups = append(groups, nameGroup("integration", "Integrations", "/integrations", nq, cands))
+	} else {
+		failed("integration", err)
+	}
+
+	canSeeService := h.serviceVisibility(r)
+	if rows, err := h.Catalog.AllServices(ctx, orgID); err == nil {
+		var cands []GlobalSearchHit
+		for _, s := range rows {
+			if canSeeService(s.ServiceName) {
+				cands = append(cands, GlobalSearchHit{Type: "service", Label: s.ServiceName, Href: "/services/" + url.PathEscape(s.ServiceName)})
+			}
+		}
+		groups = append(groups, nameGroup("service", "Services", "/services", nq, cands))
+	} else {
+		failed("service", err)
+	}
+
+	if rows, err := h.Catalog.ListSystems(ctx, orgID); err == nil {
+		// The Systems list's rule: a member the caller may see, and for a
+		// restricted caller a system without members is no exception.
+		canSeeMember, all, verr := h.visibleServiceChecker(r)
+		if verr != nil {
+			failed("system", verr)
+			rows = nil
+		}
+		var cands []GlobalSearchHit
+		for _, sy := range rows {
+			if all || slices.ContainsFunc(sy.Members, canSeeMember) {
+				cands = append(cands, GlobalSearchHit{Type: "system", Label: sy.Name, Sublabel: sy.TypeKey, Href: "/systems/" + url.PathEscape(sy.ID.String())})
+			}
+		}
+		groups = append(groups, nameGroup("system", "Systems", "/systems", nq, cands))
+	} else {
+		failed("system", err)
+	}
+
+	{
+		var cands []GlobalSearchHit
+		for _, f := range h.mergedFacets(ctx, orgID) {
+			cands = append(cands, GlobalSearchHit{Type: "facet", Label: f.Name, Sublabel: f.Slug, Href: "/service-facets/" + url.PathEscape(f.Slug)})
+		}
+		groups = append(groups, nameGroup("facet", "Service facets", "/service-facets", nq, cands))
+	}
+
+	if rows, err := h.Tags.List(ctx, orgID); err == nil {
+		var cands []GlobalSearchHit
+		for _, t := range rows {
+			cands = append(cands, GlobalSearchHit{Type: "tag", Label: t.Name, Href: "/tags"})
+		}
+		groups = append(groups, nameGroup("tag", "Tags", "/tags", nq, cands))
+	} else {
+		failed("tag", err)
+	}
+
+	if rows, err := h.Metadata.ListFields(ctx, orgID); err == nil {
+		var cands []GlobalSearchHit
+		for _, f := range rows {
+			cands = append(cands, GlobalSearchHit{Type: "metadata", Label: f.Label, Sublabel: f.Key, Href: "/metadata-fields"})
+		}
+		groups = append(groups, nameGroup("metadata", "Metadata fields", "/metadata-fields", nq, cands))
+	} else {
+		failed("metadata", err)
+	}
+
+	if rows, err := h.Maps.List(ctx, orgID); err == nil {
+		var cands []GlobalSearchHit
+		for _, m := range rows {
+			cands = append(cands, GlobalSearchHit{Type: "map", Label: m.Name, Sublabel: m.Format, Href: "/maps"})
+		}
+		groups = append(groups, nameGroup("map", "Maps", "/maps", nq, cands))
+	} else {
+		failed("map", err)
+	}
+
+	if rows, err := h.Schemas.List(ctx, orgID); err == nil {
+		var cands []GlobalSearchHit
+		for _, s := range rows {
+			cands = append(cands, GlobalSearchHit{Type: "schema", Label: s.Name, Sublabel: s.Format, Href: "/schemas"})
+		}
+		groups = append(groups, nameGroup("schema", "Schemas", "/schemas", nq, cands))
+	} else {
+		failed("schema", err)
+	}
+	return groups, unavailable
+}
+
+// searchTelemetry finds messages, logs and metrics by free text, the
+// three at once: the reader waits for the slowest and not for the sum.
+func (h *Handlers) searchTelemetry(r *http.Request, q string) (groups []GlobalSearchGroup, unavailable []string) {
+	tr := ParseRange(r, time.Hour)
+	// The page a hit opens has its own time range, an hour by default, and
+	// the hit may be days old. The link carries the range searched.
+	rng := r.URL.Query().Get("range")
+	access := h.telemetrySearchAccess(r, tr)
+
+	sources := []struct {
+		typ  string
+		read func(context.Context) (GlobalSearchGroup, error)
+	}{
+		{"message", func(ctx context.Context) (GlobalSearchGroup, error) {
+			if access.Messages.Empty {
+				return GlobalSearchGroup{}, nil
+			}
+			rows, err := h.Store.FindMessages(ctx, q, tr.From, tr.To, globalSearchFetch, access.Messages.ServiceIn, access.Messages.Clause, access.Messages.Args)
+			hits := make([]GlobalSearchHit, 0, len(rows))
+			for _, m := range rows {
+				hits = append(hits, GlobalSearchHit{Type: "message", Label: m.SpanName, Sublabel: m.Service, Href: "/traces/" + url.PathEscape(m.TraceID), Time: &m.At})
+			}
+			// No "see all": the Messages page filters by field and has no
+			// free text to land on.
+			return foundGroup("message", "Messages", "", hits), err
+		}},
+		{"log", func(ctx context.Context) (GlobalSearchGroup, error) {
+			if access.Logs.EmptyAccess {
+				return GlobalSearchGroup{}, nil
+			}
+			rows, err := h.Store.SearchLogs(ctx, store.LogQueryParams{ServiceIn: access.Logs.ServiceIn, From: tr.From, To: tr.To, Limit: globalSearchFetch, BodyContains: q})
+			hits := make([]GlobalSearchHit, 0, len(rows))
+			for _, l := range rows {
+				hits = append(hits, GlobalSearchHit{Type: "log", Label: logSnippet(l.Body), Sublabel: l.ServiceName, Href: searchHref("/logs", rng, "logq", q, "log", l.LogID), Time: &l.Timestamp})
+			}
+			return foundGroup("log", "Logs", searchHref("/logs", rng, "logq", q), hits), err
+		}},
+		{"metric", func(ctx context.Context) (GlobalSearchGroup, error) {
+			if access.Metrics.EmptyAccess {
+				return GlobalSearchGroup{}, nil
+			}
+			rows, err := h.Store.FindMetricNames(ctx, q, tr.From, tr.To, globalSearchFetch, access.Metrics.ServiceIn)
+			hits := make([]GlobalSearchHit, 0, len(rows))
+			for _, m := range rows {
+				hits = append(hits, GlobalSearchHit{Type: "metric", Label: m.Name, Sublabel: m.Type, Href: searchHref("/metrics", rng, "metric", m.Name)})
+			}
+			return foundGroup("metric", "Metrics", "/metrics", hits), err
+		}},
+	}
+
+	groups = make([]GlobalSearchGroup, len(sources))
+	errs := make([]error, len(sources))
+	var wg sync.WaitGroup
+	for i, src := range sources {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(r.Context(), globalSearchTimeout)
+			defer cancel()
+			groups[i], errs[i] = src.read(ctx)
+		}()
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err == nil {
+			continue
+		}
+		groups[i] = GlobalSearchGroup{}
+		// The box drops a search when the next letter is typed. That is
+		// not a failure of the source.
+		if r.Context().Err() == nil {
+			h.Logger.Warn("global search: source failed", "source", sources[i].typ, "err", err)
+			unavailable = append(unavailable, sources[i].typ)
+		}
+	}
+	return groups, unavailable
+}
+
+// searchHref is a page address with the given query parameters, and the
+// range searched when there is one.
+func searchHref(path, rng string, kv ...string) string {
+	v := url.Values{}
+	for i := 0; i+1 < len(kv); i += 2 {
+		v.Set(kv[i], kv[i+1])
+	}
+	if rng != "" {
+		v.Set("range", rng)
+	}
+	return path + "?" + v.Encode()
+}
+
+// telemetryAccess is what a caller may find, per signal.
+type telemetryAccess struct {
+	Messages spanScope
+	Logs     policyResolution
+	Metrics  policyResolution
+}
+
+// telemetrySearchAccess resolves the caller's reach before any source is
+// read, once and on the request's own goroutine. Each signal by its own
+// grants; messages by the predicate of the Messages page (issue #28).
+func (h *Handlers) telemetrySearchAccess(r *http.Request, tr TimeRange) telemetryAccess {
+	return telemetryAccess{
+		Messages: h.visibleSpanScope(r, identity.SignalMessages, uuid.Nil, tr.From, tr.To),
+		Logs:     h.resolveServiceFilterSignal(r, "", nil, identity.SignalLogs),
+		Metrics:  h.resolveServiceFilterSignal(r, "", nil, identity.SignalMetrics),
+	}
+}
+
+// serviceVisibility is the Services list's rule as a predicate.
+func (h *Handlers) serviceVisibility(r *http.Request) func(string) bool {
+	visible, restricted := h.visibleServiceFilter(r)
+	if !restricted {
+		return func(string) bool { return true }
+	}
+	allow := serviceInSet(visible)
+	return func(n string) bool { _, ok := allow[n]; return ok }
+}
+
+// integrationVisibility is the Integrations list's rule as a predicate:
+// an integration the caller was granted, or one with a member service
+// they may see. The memberships are read once, so a search over many
+// integrations costs one query and not one each.
+//
+// Fails CLOSED on a membership error: a finder that misses a hit for a
+// moment beats one that names an integration the list hides.
+func (h *Handlers) integrationVisibility(r *http.Request) func(uuid.UUID) bool {
+	granted, restricted := h.grantedIntegrations(r)
+	if !restricted {
+		return func(uuid.UUID) bool { return true }
+	}
+	visible, filtered := h.visibleServiceFilter(r)
+	if !filtered {
+		return func(uuid.UUID) bool { return true }
+	}
+	members, err := h.Catalog.IntegrationServicesBulk(r.Context(), middleware.OrgID(r))
+	if err != nil {
+		h.Logger.Warn("integration visibility: memberships failed; granted ones only", "err", err)
+	}
+	allow := serviceInSet(visible)
+	return func(id uuid.UUID) bool {
+		if _, ok := granted[id]; ok {
+			return true
+		}
+		for _, m := range members[id] {
+			if _, ok := allow[m]; ok {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// serviceInSet turns a service list into a set for O(1) lookup.
+func serviceInSet(serviceIn []string) map[string]struct{} {
 	set := make(map[string]struct{}, len(serviceIn))
 	for _, s := range serviceIn {
 		set[s] = struct{}{}
@@ -381,8 +477,8 @@ func logSnippet(body string) string {
 		body = body[:i]
 	}
 	const max = 90
-	if len(body) > max {
-		return body[:max] + "…"
+	if r := []rune(body); len(r) > max {
+		return string(r[:max]) + "…"
 	}
 	return body
 }
