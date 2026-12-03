@@ -8,14 +8,17 @@
 // claim would still work, which is exactly why a test has to say it.
 
 import { describe, expect, it, beforeEach } from "vitest";
-import { readClaimToken } from "./Login";
+import { forgetClaimToken, readClaimToken } from "./Login";
 
 function at(url: string) {
   window.history.replaceState(null, "", url);
 }
 
 describe("readClaimToken", () => {
-  beforeEach(() => at("/"));
+  beforeEach(() => {
+    window.sessionStorage.clear();
+    at("/");
+  });
 
   it("reads the token from the fragment", () => {
     at("/#t=abc123");
@@ -50,5 +53,22 @@ describe("readClaimToken", () => {
   it("trims whitespace a mail client may have wrapped in", () => {
     at("/#t=%20abc123%20");
     expect(readClaimToken()).toBe("abc123");
+  });
+
+  it("survives a reload until the claim is settled", () => {
+    at("/#t=abc123");
+    readClaimToken();
+    // A reload reads again, at the address the token was taken out of.
+    expect(readClaimToken()).toBe("abc123");
+    forgetClaimToken();
+    expect(readClaimToken()).toBe("");
+  });
+
+  it("lets a newer link replace the kept one", () => {
+    at("/#t=old");
+    readClaimToken();
+    at("/#t=new");
+    expect(readClaimToken()).toBe("new");
+    expect(readClaimToken()).toBe("new");
   });
 });
