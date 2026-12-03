@@ -44,7 +44,7 @@ import { deliveryLabel } from "../lib/delivery";
 import { summarizeDryRun, type DryRunSummary } from "../lib/completionDryRun";
 import { formatDurationSeconds } from "../lib/format";
 import { addSpan, sameSpan, spanLabel, spansOf } from "../lib/completionStages";
-import { alertCondition, alertSignalLabel } from "../lib/alertRule";
+import { alertCondition, alertRuleInput, alertSignalLabel } from "../lib/alertRule";
 import { CHECK_PARAM } from "../lib/checkEditHref";
 import IntegrationProfileSelect from "../components/IntegrationProfileSelect";
 import { useCurrentUser } from "../lib/useCurrentUser";
@@ -1063,25 +1063,7 @@ function IntegrationAlertRules({
 
   const toggle = async (rule: AlertRule) => {
     try {
-      // Replace ALL mutable fields — the update is a full PUT, so route
-      // the spec by signal or a log/trace rule would be re-validated as
-      // an empty metric rule and rejected.
-      const signal = rule.signal === "log" ? "log" : rule.signal === "trace" ? "trace" : "metric";
-      await api.updateAlertRule(rule.id, {
-        name: rule.name,
-        description: rule.description,
-        runbook: rule.runbook,
-        severity: rule.severity,
-        enabled: !rule.enabled,
-        channel_ids: rule.channel_ids,
-        signal,
-        spec: signal === "metric" ? rule.spec : undefined,
-        log_spec: signal === "log" ? rule.log_spec : undefined,
-        trace_error_spec: signal === "trace" ? rule.trace_error_spec : undefined,
-        service_name: rule.service_name,
-        integration_id: rule.integration_id,
-        group_id: rule.group_id,
-      });
+      await api.updateAlertRule(rule.id, { ...alertRuleInput(rule), enabled: !rule.enabled });
       onChanged();
     } catch (e) {
       onError(String((e as Error).message ?? e));

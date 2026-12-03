@@ -821,6 +821,7 @@ function HealthCheckEditor({
           group_id: rule.group_id,
           title_template: rule.title_template,
           body_template: rule.body_template,
+          notification_config: rule.notification_config,
         });
       } else {
         await api.createAlertRule({ ...body, enabled: true, channel_ids: channelIDs });
@@ -1131,6 +1132,7 @@ function LogCheckEditor({
           ...body, description: rule.description, enabled: rule.enabled,
           channel_ids: channelIDs, group_id: rule.group_id,
           title_template: rule.title_template, body_template: rule.body_template,
+          notification_config: rule.notification_config,
         });
       } else {
         await api.createAlertRule({ ...body, enabled: true, channel_ids: channelIDs });
@@ -1482,6 +1484,7 @@ function TraceCheckEditor({
           ...body, description: rule.description, enabled: rule.enabled,
           channel_ids: channelIDs, group_id: rule.group_id,
           title_template: rule.title_template, body_template: rule.body_template,
+          notification_config: rule.notification_config,
         });
       } else {
         await api.createAlertRule({ ...body, enabled: true, channel_ids: channelIDs });
