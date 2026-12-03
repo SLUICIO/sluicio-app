@@ -23,7 +23,7 @@ var checkTuningFields = []string{"threshold", "severity", "for_window", "enabled
 
 // completionRuleFields are what sluicio_propose_completion_rule_change
 // may change: the API's completionRuleFields.
-var completionRuleFields = []string{"name", "description", "severity", "enabled", "start_span_name", "stages", "default_timeout_seconds", "lookback_seconds", "channel_ids"}
+var completionRuleFields = []string{"name", "description", "severity", "enabled", "start_span_name", "stages", "default_timeout_seconds", "lookback_seconds", "channel_ids", "environment_mode", "environments"}
 
 func objProp(desc string) map[string]any {
 	return map[string]any{"type": "object", "description": desc}
@@ -91,7 +91,7 @@ func configTools(s *Server) []tool {
 				return s.get("/api/v1/alert-rules/"+url.PathEscape(id), nil)
 			}},
 		{Name: "sluicio_list_completion_rules", Output: listCompletionRulesOut,
-			Description: "List an integration's trace-completion rules: the start span that makes a trace one of its messages, the ordered stages a message must reach (each stage's spans, optionally naming the service that must emit them, and whether any one or all of them must arrive), the timeout of each stage, severity, enabled, channel_ids and delivery (where a delayed message is sent: its own channels or the integration's notification profile). A message is complete only when every stage is reached. A message is a trace: the trace id is the correlation key, there is no other. A rule reads the integration's member services in every environment; it has no environment filter.",
+			Description: "List an integration's trace-completion rules: the start span that makes a trace one of its messages, the ordered stages a message must reach (each stage's spans, optionally naming the service that must emit them, and whether any one or all of them must arrive), the timeout of each stage, severity, enabled, channel_ids and delivery (where a delayed message is sent: its own channels or the integration's notification profile). A message is complete only when every stage is reached. A message is a trace: the trace id is the correlation key, there is no other. A rule follows the messages of every environment (environment_mode each) or of the listed environments only; each delayed message names its own environment.",
 			Schema:      objSchema(map[string]any{"integration_id": strProp("The integration id (uuid).")}, "integration_id"),
 			Call: func(a map[string]any) (string, error) {
 				id := argStr(a, "integration_id")
@@ -216,7 +216,7 @@ func configTools(s *Server) []tool {
 				return s.propose("new_alert_rule", "", "rule", rule, argStr(a, "rationale"))
 			}},
 		{Name: "sluicio_propose_trace_completion_rule", Output: proposeOut, Annotations: proposeAnnotations,
-			Description: "Propose a NEW trace-completion rule on an integration. Nothing changes until an org admin approves it. rule: name, severity, enabled, start_span_name (the span that makes a trace one of the integration's messages), stages (in order; each has spans [{service (optional), span_name}], require any | all, and timeout_seconds), and optionally default_timeout_seconds and channel_ids. Name the service on a span when several services emit the same span name, and use require all when a message fans out to several receivers that must each deliver. Find span names with sluicio_span_names.",
+			Description: "Propose a NEW trace-completion rule on an integration. Nothing changes until an org admin approves it. rule: name, severity, enabled, start_span_name (the span that makes a trace one of the integration's messages), stages (in order; each has spans [{service (optional), span_name}], require any | all, and timeout_seconds), and optionally default_timeout_seconds, channel_ids and environment_mode (each, every environment, the default; or only, with environments, e.g. [\"@production\"]). Name the service on a span when several services emit the same span name, and use require all when a message fans out to several receivers that must each deliver. Find span names with sluicio_span_names.",
 			Schema: objSchema(map[string]any{
 				"integration_id": strProp("The integration the rule goes on (uuid)."),
 				"rule":           objProp("The new completion rule."),
@@ -231,7 +231,7 @@ func configTools(s *Server) []tool {
 				return s.propose("new_completion_rule", id, "rule", rule, argStr(a, "rationale"))
 			}},
 		{Name: "sluicio_propose_completion_rule_change", Output: proposeOut, Annotations: proposeAnnotations,
-			Description: "Propose a change to an EXISTING trace-completion rule: its start span, stages, timeouts, channels, name, description, severity or enabled. Nothing changes until an org admin approves. Send only the fields that change; each takes the shape sluicio_list_completion_rules shows, and stages replaces every stage. A wrong start_span_name makes a rule follow no trace and never fire, so dry-run the change with sluicio_dry_run_completion_rule (rule_id and patch) and cite how many traces it would follow. The reviewer sees today's value beside yours.",
+			Description: "Propose a change to an EXISTING trace-completion rule: its start span, stages, timeouts, channels, environments, name, description, severity or enabled. Nothing changes until an org admin approves. Send only the fields that change; each takes the shape sluicio_list_completion_rules shows, and stages replaces every stage. A wrong start_span_name makes a rule follow no trace and never fire, so dry-run the change with sluicio_dry_run_completion_rule (rule_id and patch) and cite how many traces it would follow. The reviewer sees today's value beside yours.",
 			Schema: objSchema(func() map[string]any {
 				props := map[string]any{
 					"rule_id":                 strProp("The completion rule's id (uuid), from sluicio_list_completion_rules."),
@@ -244,7 +244,10 @@ func configTools(s *Server) []tool {
 					"default_timeout_seconds": map[string]any{"type": "integer", "description": "Timeout of a stage that sets none."},
 					"lookback_seconds":        map[string]any{"type": "integer", "description": "How far back it looks for traces. Leave it out to keep it following the timeouts."},
 					"channel_ids":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Its own channels; [] to follow the integration's notification profile."},
-					"rationale":               strProp("Why, citing what you observed and the dry run. Shown verbatim to the reviewer. Required."),
+					"environment_mode":        strProp("each (messages of every environment) or only (just the listed environments)."),
+					"environments": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+						"description": "The environments of environment_mode only, e.g. [\"production\"], or [\"@production\"] for every production environment."},
+					"rationale": strProp("Why, citing what you observed and the dry run. Shown verbatim to the reviewer. Required."),
 				}
 				return props
 			}(), "rule_id", "rationale"),
@@ -274,7 +277,7 @@ func configTools(s *Server) []tool {
 			Description: "Try a trace-completion rule against the integration's stored traces without saving or firing anything: how many traces it would follow (and how many the integration's services had, so a start span no trace carries shows as 0 of N), how many completed, are pending or are delayed, how many reached each stage, and some delayed traces with the span they wait for. Judged as of now over the last hours (default 24, at most 72). Pass rule (a draft, as sluicio_propose_trace_completion_rule takes it) or rule_id with patch (the fields a sluicio_propose_completion_rule_change would set). Cite the result in the proposal's rationale.",
 			Schema: objSchema(map[string]any{
 				"integration_id": strProp("The integration (uuid)."),
-				"rule":           objProp("A draft rule: name, start_span_name, stages, default_timeout_seconds."),
+				"rule":           objProp("A draft rule: name, start_span_name, stages, default_timeout_seconds, environment_mode, environments."),
 				"rule_id":        strProp("An existing rule (uuid), instead of rule."),
 				"patch":          objProp("With rule_id: the fields to change, e.g. {\"start_span_name\": \"Pipeline.orders.Receive\"}."),
 				"hours":          map[string]any{"type": "integer", "description": "How many hours back to look. Default 24, at most 72."},

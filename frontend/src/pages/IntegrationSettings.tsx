@@ -54,6 +54,7 @@ import MetadataPanel from "../components/MetadataPanel";
 import { usePageTitle } from "../lib/usePageTitle";
 import { useTimeWindow } from "../lib/useTimeWindow";
 import HealthChecks from "../components/health/HealthChecks";
+import EnvironmentScopeField, { envScopeLabel, envScopePayload, initialEnvScope, type EnvScope } from "../components/health/EnvironmentScopeField";
 import DeclaredEnvironments from "../components/integrations/DeclaredEnvironments";
 import IntegrationSources from "../components/IntegrationSources";
 import { useProductName } from "../lib/useProductName";
@@ -366,6 +367,9 @@ export default function IntegrationSettings() {
                           {r.description && (
                             <div className="muted" style={{ fontSize: 12 }}>{r.description}</div>
                           )}
+                          {envScopeLabel(r) && (
+                            <div className="muted" style={{ fontSize: 12 }}>{envScopeLabel(r)}</div>
+                          )}
                         </td>
                         <td>
                           <RulePipeline rule={r} />
@@ -664,6 +668,7 @@ function RuleForm({
   const [defTimeoutN, setDefTimeoutN] = useState<number>(defInit.n);
   const [defTimeoutUnit, setDefTimeoutUnit] = useState<TimeUnit>(defInit.unit);
   const [channelIDs, setChannelIDs] = useState<string[]>(rule?.channel_ids ?? []);
+  const [envScope, setEnvScope] = useState<EnvScope>(() => initialEnvScope(rule));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Span names and services seen on this integration's traces, offered
@@ -718,6 +723,7 @@ function RuleForm({
         return stage;
       });
     if (builtStages.length === 0) return "Add at least one stage with a span name.";
+    if (envScope.mode === "only" && envScope.environments.length === 0) return "Pick at least one environment.";
     const longest = Math.max(
       defaultTimeoutSeconds,
       ...builtStages.map((s) => s.timeout_seconds ?? defaultTimeoutSeconds),
@@ -732,6 +738,7 @@ function RuleForm({
       default_timeout_seconds: defaultTimeoutSeconds,
       lookback_seconds: longest * 4, // ≥ 2× longest hop; server clamps too
       channel_ids: channelIDs,
+      ...envScopePayload("integration", envScope),
     };
     return body;
   };
@@ -978,7 +985,7 @@ function RuleForm({
           out to several receivers that must each deliver. Match is
           case-sensitive.
         </p>
-        <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }} data-testid="completion-dry-run">
+<div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }} data-testid="completion-dry-run">
           <button type="button" className="btn btn--sm" style={{ alignSelf: "flex-start" }} disabled={trying} onClick={tryIt}>
             {trying ? "Trying…" : `Try it on the last ${DRY_RUN_HOURS} hours`}
           </button>
@@ -991,6 +998,8 @@ function RuleForm({
           )}
         </div>
       </div>
+
+      <EnvironmentScopeField scope="integration" integrationId={integrationID} value={envScope} onChange={setEnvScope} perMessage />
 
       <div className="m-field">
         <label className="m-field-label">Severity</label>

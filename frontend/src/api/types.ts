@@ -2584,6 +2584,9 @@ export interface TraceCompletionRule {
   timeout_seconds: number;
   lookback_seconds: number;
   channel_ids: string[];
+  /** The messages it follows: "each" environment's, or "only" the listed ones'. */
+  environment_mode?: "each" | "only";
+  environments?: string[];
   created_at: string;
   updated_at: string;
   /** Where a delayed trace is sent: its own channels or the profile. On the list only. */
@@ -2604,6 +2607,8 @@ export interface TraceCompletionRuleInput {
   timeout_seconds?: number;
   lookback_seconds?: number;
   channel_ids: string[];
+  environment_mode?: "each" | "only";
+  environments?: string[];
 }
 
 export interface TraceCompletionCounts {

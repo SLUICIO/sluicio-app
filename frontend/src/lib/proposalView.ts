@@ -6,6 +6,7 @@
 // line of JSON.
 
 import type { AlertRule, TraceCompletionStage } from "../api/types";
+import { environmentLabel } from "./activeEnvironment";
 import { alertCondition } from "./alertRule";
 import { spanLabel, spansOf } from "./completionStages";
 
@@ -76,6 +77,9 @@ export function proposedRuleLines(kind: string, after: unknown): SummaryLine[] {
       label: "Notifies",
       value: channels > 0 ? `${channels} channel${channels === 1 ? "" : "s"}` : "its integration's notification profile",
     });
+  }
+  if (r.environment_mode === "only" && Array.isArray(r.environments)) {
+    lines.push({ label: "Environments", value: `only ${r.environments.map((e) => environmentLabel(String(e))).join(", ")}` });
   }
   return lines;
 }

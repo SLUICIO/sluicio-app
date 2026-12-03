@@ -27,7 +27,7 @@ describe("CompletionCell", () => {
 
   it("shows a dash for a message no rule follows", () => {
     render(<CompletionCell statuses={[{ ...rule, state: "not_started", reached: 0 }]} />);
-    expect(screen.getByText("—").getAttribute("title")).toMatch(/does not follow it/);
+    expect(screen.getByText("—").getAttribute("title")).toMatch(/does not follow this message/);
   });
 
   it("shows it is still reading while the list has already rendered", () => {

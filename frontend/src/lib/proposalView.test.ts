@@ -40,6 +40,16 @@ describe("proposal view", () => {
     expect(lines).toContainEqual({ label: "Notifies", value: "its notification profile" });
   });
 
+  it("names the environments a proposed rule is limited to", () => {
+    const scoped = { name: "x", stages: [], environment_mode: "only", environments: ["@production", "test"] };
+    expect(proposedRuleLines("new_completion_rule", scoped)).toContainEqual({
+      label: "Environments",
+      value: "only production environments, test",
+    });
+    const each = proposedRuleLines("new_completion_rule", { ...scoped, environment_mode: "each", environments: [] });
+    expect(each.some((l) => l.label === "Environments")).toBe(false);
+  });
+
   it("reads a proposed completion rule as its stages", () => {
     const lines = proposedRuleLines("new_completion_rule", {
       name: "Every receiver",

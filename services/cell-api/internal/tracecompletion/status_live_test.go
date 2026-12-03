@@ -91,6 +91,13 @@ func TestStatusOfLive(t *testing.T) {
 			t.Errorf("%s: %+v, want %s at stage %d with %d reached", trace, st, want.state, want.stage, want.reached)
 		}
 	}
+	// None of these traces names an environment, so a rule for
+	// production follows none of them.
+	rule.EnvironmentScope = EnvironmentScope{EnvironmentOnly, []string{"production"}}
+	scoped, err := e.StatusOf(ctx, rule, []string{done, late}, now.Add(-time.Hour))
+	if err != nil || scoped[done].State != StatusNotStarted || scoped[late].State != StatusNotStarted {
+		t.Errorf("another environment's traces: %+v %v", scoped, err)
+	}
 	if st := got[late]; st.StageName != "create iqpl-sftp" {
 		t.Errorf("delayed stage named %q", st.StageName)
 	}

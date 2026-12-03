@@ -65,6 +65,21 @@ func TestOpenFiringsIgnoreTheWindow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Without a scope a rule follows every environment; with one, the scope
+	// is stored beside the other checks' and can be taken back.
+	if rule.EnvironmentMode != EnvironmentEach || len(rule.Environments) != 0 {
+		t.Errorf("new rule's environments: %+v", rule.EnvironmentScope)
+	}
+	in := RuleInput{IntegrationID: integ, Name: rule.Name, Severity: "warning", Enabled: true, Spec: spec,
+		EnvironmentScope: EnvironmentScope{EnvironmentOnly, []string{"production"}}}
+	if got, err := store.Update(ctx, org, rule.ID, in); err != nil || got.EnvironmentMode != EnvironmentOnly ||
+		len(got.Environments) != 1 || got.Environments[0] != "production" {
+		t.Errorf("scoped rule: %+v %v", got.EnvironmentScope, err)
+	}
+	in.EnvironmentScope = EnvironmentScope{}
+	if got, err := store.Update(ctx, org, rule.ID, in); err != nil || got.EnvironmentMode != EnvironmentEach || len(got.Environments) != 0 {
+		t.Errorf("scope taken back: %+v %v", got.EnvironmentScope, err)
+	}
 	open := func(trace, state, env string, ago time.Duration) {
 		t.Helper()
 		labels := `{"rule_kind":"trace_completion","trace_id":"` + trace + `"`
@@ -99,6 +114,16 @@ func TestOpenFiringsIgnoreTheWindow(t *testing.T) {
 	}
 	if e := byTrace["bbb2"].Environment; e != nil {
 		t.Errorf("bbb2 environment %q, want none", *e)
+	}
+
+	still, err := store.OpenFirings(ctx, org, rule.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, of := range still {
+		if named := of.Environment != nil && *of.Environment == "prod"; named != (of.TraceID == "aaa1") {
+			t.Errorf("open firing %s names environment %v", of.TraceID, of.Environment)
+		}
 	}
 
 	now := time.Now()

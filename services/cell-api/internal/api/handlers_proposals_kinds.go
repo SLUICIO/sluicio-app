@@ -54,6 +54,8 @@ var completionRuleFields = map[string]bool{
 	"default_timeout_seconds": true,
 	"lookback_seconds":        true,
 	"channel_ids":             true,
+	"environment_mode":        true,
+	"environments":            true,
 }
 
 // integrationSettingFields are what an integration_settings proposal may
@@ -265,6 +267,8 @@ func completionRuleAsInput(r tracecompletion.Rule) traceCompletionRuleInput {
 		DefaultTimeoutSeconds: resp.DefaultTimeoutSeconds,
 		LookbackSeconds:       resp.LookbackSeconds,
 		ChannelIDs:            channels,
+		EnvironmentMode:       resp.EnvironmentMode,
+		Environments:          resp.Environments,
 	}
 }
 

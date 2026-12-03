@@ -36,9 +36,10 @@ type Rule struct {
 	Severity       string
 	Enabled        bool
 	Spec           RuleSpec
-	ChannelIDs     []uuid.UUID
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	EnvironmentScope
+	ChannelIDs []uuid.UUID
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // RuleInput is what the create / update HTTP handlers accept.
@@ -49,7 +50,8 @@ type RuleInput struct {
 	Severity      string
 	Enabled       bool
 	Spec          RuleSpec
-	ChannelIDs    []uuid.UUID
+	EnvironmentScope
+	ChannelIDs []uuid.UUID
 }
 
 // Validate is the input gate for a caller that checks a rule before
@@ -70,6 +72,9 @@ func (in RuleInput) validate() error {
 	default:
 		return fmt.Errorf("severity must be info|warning|critical (got %q)", in.Severity)
 	}
+	if err := in.validateEnvironments(); err != nil {
+		return err
+	}
 	return in.Spec.Validate()
 }
 
@@ -77,7 +82,7 @@ func (in RuleInput) validate() error {
 
 const ruleCols = `id, organization_id, integration_id,
     name, COALESCE(description, ''), severity::text, enabled,
-    rule_spec, created_at, updated_at`
+    rule_spec, environment_mode, environments, created_at, updated_at`
 
 // EnabledForEval returns all enabled trace-completion rules in the
 // org. Used by the periodic evaluator.
@@ -195,7 +200,7 @@ func scanRule(row pgx.Row) (Rule, error) {
 	if err := row.Scan(
 		&r.ID, &r.OrganizationID, &r.IntegrationID,
 		&r.Name, &r.Description, &r.Severity, &r.Enabled,
-		&specRaw, &r.CreatedAt, &r.UpdatedAt,
+		&specRaw, &r.EnvironmentMode, &r.Environments, &r.CreatedAt, &r.UpdatedAt,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Rule{}, ErrNotFound
@@ -238,6 +243,7 @@ func (s *Store) loadChannels(ctx context.Context, r *Rule) error {
 // gets the serialized RuleSpec; signal is hardcoded to 'trace' so
 // the existing metric evaluator skips it.
 func (s *Store) Create(ctx context.Context, orgID uuid.UUID, in RuleInput) (Rule, error) {
+	in.NormalizeEnvironments()
 	if err := in.validate(); err != nil {
 		return Rule{}, err
 	}
@@ -254,11 +260,11 @@ func (s *Store) Create(ctx context.Context, orgID uuid.UUID, in RuleInput) (Rule
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO alert_rules
 		    (organization_id, integration_id, name, description, signal,
-		     rule_spec, severity, enabled)
-		VALUES ($1, $2, $3, $4, 'trace', $5::jsonb, $6::alert_severity, $7)
+		     rule_spec, severity, enabled, environment_mode, environments)
+		VALUES ($1, $2, $3, $4, 'trace', $5::jsonb, $6::alert_severity, $7, $8, $9)
 		RETURNING id`,
 		orgID, in.IntegrationID, in.Name, in.Description,
-		specJSON, in.Severity, in.Enabled).Scan(&id); err != nil {
+		specJSON, in.Severity, in.Enabled, in.EnvironmentMode, in.Environments).Scan(&id); err != nil {
 		return Rule{}, fmt.Errorf("tracecompletion: insert: %w", err)
 	}
 	if err := s.replaceChannelsTx(ctx, tx, id, in.ChannelIDs); err != nil {
@@ -273,6 +279,7 @@ func (s *Store) Create(ctx context.Context, orgID uuid.UUID, in RuleInput) (Rule
 // Update replaces the mutable fields of an existing rule. Doesn't
 // touch instances/jobs — those are sticky by design.
 func (s *Store) Update(ctx context.Context, orgID, id uuid.UUID, in RuleInput) (Rule, error) {
+	in.NormalizeEnvironments()
 	if err := in.validate(); err != nil {
 		return Rule{}, err
 	}
@@ -289,11 +296,11 @@ func (s *Store) Update(ctx context.Context, orgID, id uuid.UUID, in RuleInput) (
 		UPDATE alert_rules
 		SET integration_id = $3, name = $4, description = $5,
 		    rule_spec = $6::jsonb, severity = $7::alert_severity,
-		    enabled = $8, updated_at = now()
+		    enabled = $8, environment_mode = $9, environments = $10, updated_at = now()
 		WHERE id = $1 AND organization_id = $2 AND signal = 'trace'
 		  AND COALESCE(rule_spec->>'kind', '') IN ('', 'trace_completion')`,
 		id, orgID, in.IntegrationID, in.Name, in.Description,
-		specJSON, in.Severity, in.Enabled)
+		specJSON, in.Severity, in.Enabled, in.EnvironmentMode, in.Environments)
 	if err != nil {
 		return Rule{}, fmt.Errorf("tracecompletion: update: %w", err)
 	}
@@ -508,6 +515,9 @@ type OpenFiring struct {
 	Fingerprint string // the raw alert_instances.fingerprint, used to resolve
 	TraceID     string
 	Stage       int
+	// Environment is the trace's environment; nil when the firing names
+	// none, which is also how firings from before they did read.
+	Environment *string
 }
 
 // OpenFirings returns every alert_instance in state='firing' for one
@@ -516,7 +526,7 @@ type OpenFiring struct {
 // ClickHouse for late-arriving spans.
 func (s *Store) OpenFirings(ctx context.Context, orgID, ruleID uuid.UUID) ([]OpenFiring, error) {
 	const q = `
-		SELECT i.fingerprint
+		SELECT i.fingerprint, i.labels->>'environment'
 		FROM alert_instances i
 		JOIN alert_rules r ON r.id = i.alert_rule_id
 		WHERE r.organization_id = $1
@@ -532,11 +542,12 @@ func (s *Store) OpenFirings(ctx context.Context, orgID, ruleID uuid.UUID) ([]Ope
 	out := make([]OpenFiring, 0)
 	for rows.Next() {
 		var fp string
-		if err := rows.Scan(&fp); err != nil {
+		var env *string
+		if err := rows.Scan(&fp, &env); err != nil {
 			return nil, err
 		}
 		tid, stage := parseFingerprint(fp)
-		out = append(out, OpenFiring{Fingerprint: fp, TraceID: tid, Stage: stage})
+		out = append(out, OpenFiring{Fingerprint: fp, TraceID: tid, Stage: stage, Environment: env})
 	}
 	return out, rows.Err()
 }
