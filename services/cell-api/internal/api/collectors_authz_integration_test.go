@@ -44,6 +44,7 @@ func TestCollectorAuthz(t *testing.T) {
 	mux.HandleFunc("GET /api/v1/collector-teams", h.listCollectorTeams)
 	mux.HandleFunc("GET /api/v1/settings/groups/{id}/collector-tokens", h.listCollectorTokens)
 	mux.HandleFunc("POST /api/v1/settings/groups/{id}/collector-tokens", h.blockDemo(h.createCollectorToken))
+	mux.HandleFunc("GET /api/v1/settings/groups/{id}/collector-settings", h.getCollectorTeamSettings)
 	mux.HandleFunc("DELETE /api/v1/settings/groups/{id}/collector-tokens/{token}", h.blockDemo(h.revokeCollectorToken))
 	mux.HandleFunc("DELETE /api/v1/settings/groups/{id}", h.AuthMW.RequireRole(identity.Role.CanAdmin, h.deleteGroupAdmin))
 	mux.HandleFunc("DELETE /api/v1/collectors/{id}", h.blockDemo(h.deleteCollector))
@@ -135,6 +136,9 @@ func TestCollectorAuthz(t *testing.T) {
 	noTeam, _ := session("nobody@acme", identity.RoleViewer, nil)
 	orgEditor, _ := session("editor@acme", identity.RoleEditor, nil)
 	readPAT := bearer("user", teamAdminID, identity.TokenKindPersonal, string(identity.RoleViewer))
+	// Scoped to edit: a team admin's token that may change collectors but
+	// not do a team admin's part.
+	editPAT := bearer("user", teamAdminID, identity.TokenKindPersonal, string(identity.RoleEditor))
 	scopedSA := serviceAccount("scoped", identity.RoleViewer, identity.SAScopeScoped, map[uuid.UUID]identity.Role{payments: identity.RoleViewer})
 	orgWideViewerSA := serviceAccount("orgwide-viewer", identity.RoleViewer, identity.SAScopeOrgWide, nil)
 	orgWideAdminSA := serviceAccount("orgwide-admin", identity.RoleAdmin, identity.SAScopeOrgWide, nil)
@@ -261,6 +265,7 @@ func TestCollectorAuthz(t *testing.T) {
 			{"team admin cannot mint for another team", teamAdmin, payments, http.StatusNotFound},
 			{"team viewer cannot mint", teamViewer, payments, http.StatusNotFound},
 			{"read-scoped PAT cannot mint", readPAT, platform, http.StatusNotFound},
+			{"edit-scoped PAT of a team admin cannot mint", editPAT, platform, http.StatusNotFound},
 			{"scoped viewer service account cannot mint", scopedSA, payments, http.StatusNotFound},
 			{"org admin mints for any team", admin, empty, http.StatusCreated},
 			{"org admin cannot mint for another org's team", admin, foreign, http.StatusNotFound},
@@ -271,6 +276,11 @@ func TestCollectorAuthz(t *testing.T) {
 		}
 		if code, _ := do(teamAdmin, "GET", "/api/v1/settings/groups/"+payments.String()+"/collector-tokens", ""); code != http.StatusNotFound {
 			t.Errorf("team admin listed another team's tokens: %d", code)
+		}
+		// An org admin reads its own teams' approval setting, never another
+		// organization's.
+		if code, _ := do(admin, "GET", "/api/v1/settings/groups/"+foreign.String()+"/collector-settings", ""); code != http.StatusNotFound {
+			t.Errorf("org admin read another org's collector settings: %d", code)
 		}
 		// Another organization's token id under one of our teams.
 		if code, _ := do(admin, "DELETE", "/api/v1/settings/groups/"+platform.String()+"/collector-tokens/"+foreignTok.ID.String(), ""); code != http.StatusNotFound {

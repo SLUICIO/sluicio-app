@@ -29,8 +29,16 @@ async function deflateRaw(bytes: Uint8Array): Promise<Uint8Array> {
 export async function otelflowPayload(
   yaml: string,
   version: string,
+  // The collector's effective configuration rather than one as written:
+  // OTelFlow then accepts the fields the collector leaves out of it and
+  // labels the view.
+  effective = false,
 ): Promise<string> {
-  const raw = new TextEncoder().encode(JSON.stringify({ v: version, c: yaml }));
+  const raw = new TextEncoder().encode(
+    JSON.stringify(
+      effective ? { v: version, c: yaml, e: true } : { v: version, c: yaml },
+    ),
+  );
   if (typeof CompressionStream !== "undefined") {
     return "1." + toB64Url(await deflateRaw(raw));
   }
@@ -61,9 +69,74 @@ export function otelflowConfigHeight(yaml: string): number {
   return Math.ceil((content + 40 + 2) / 10) * 10;
 }
 
+/**
+ * Caps an embed at what fits in the window below the app's top bar, so
+ * once it is scrolled to, the whole frame is on screen, OTelFlow's bar
+ * with its error count included, and a long configuration scrolls inside
+ * the frame instead of the page. Never below 320, where the canvas stops
+ * being readable.
+ */
+export function otelflowFrameHeight(content: number, viewport: number): number {
+  return Math.max(320, Math.min(content, viewport - 120));
+}
+
+/**
+ * The editable embed URL (OTelFlow 0.13.0 and later, which lists "edit" in
+ * its meta): the full editor, which posts each change to the page that
+ * embeds it. Never a configuration that the collector reported about
+ * itself: a change starts from the configuration as written.
+ */
+export function otelflowEditUrl(base: string, payload: string): string {
+  const root = base.endsWith("/") ? base : base + "/";
+  return `${root}#edit=${payload}&theme=light`;
+}
+
+/** Whether this OTelFlow can edit inside Sluicio, not only show. */
+export function otelflowCanEdit(meta: OtelflowMeta | null): boolean {
+  return !!meta?.features?.includes("edit");
+}
+
+export interface OtelflowChange {
+  yaml: string;
+  // True while OTelFlow is still checking this text: valid, errors and
+  // warnings are then the previous text's.
+  validating?: boolean;
+  valid?: boolean;
+  errors?: number;
+  warnings?: number;
+}
+
+/**
+ * The change an OTelFlow edit frame posted, or null for any other message.
+ * The frame is same-origin by design (the cell serves OTelFlow under its
+ * own origin), and the text can hold a secret someone just typed, so a
+ * message from another origin or another window is never read.
+ */
+export function otelflowChange(
+  e: { origin: string; source: unknown; data: unknown },
+  frame: Window | null | undefined,
+  origin: string,
+): OtelflowChange | null {
+  if (!frame || e.source !== frame || e.origin !== origin) return null;
+  const d = e.data as Record<string, unknown> | null;
+  if (!d || d.type !== "otelflow:change" || typeof d.yaml !== "string") {
+    return null;
+  }
+  const num = (v: unknown) => (typeof v === "number" ? v : undefined);
+  return {
+    yaml: d.yaml,
+    validating: d.validating === true,
+    valid: typeof d.valid === "boolean" ? d.valid : undefined,
+    errors: num(d.errors),
+    warnings: num(d.warnings),
+  };
+}
+
 export interface OtelflowMeta {
   versions: string[];
   defaultVersion: string;
+  // What this build can do beyond showing a configuration ("edit").
+  features?: string[];
 }
 
 // One request per page load and base: the versions an OTelFlow build

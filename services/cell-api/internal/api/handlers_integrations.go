@@ -255,7 +255,6 @@ func (h *Handlers) buildIntegrationSummaries(
 		h.Logger.Warn("firing health services failed", "err", err)
 		firingScopes = map[string]alerting.ServiceFiring{}
 	}
-	firingServices := alerting.AnyFiring(firingScopes)
 	// Integration-scoped firing health checks (e.g. a log/metric/failed-trace
 	// rule bound to the integration itself). These make the integration
 	// unhealthy on their own — a member service isn't necessarily involved.
@@ -360,7 +359,6 @@ func (h *Handlers) buildIntegrationSummaries(
 	for _, integ := range rows {
 		matchers := matchersByIntegration[integ.ID]
 		matchedNames := make([]string, 0)
-		unhealthy := 0
 		memberActive := false
 		var traces, errors uint64
 		// Window traffic from the member services that emitted in the
@@ -372,9 +370,6 @@ func (h *Handlers) buildIntegrationSummaries(
 			}
 			memberActive = true
 			effErr := h.effectiveErrorCount(r.Context(), svc.ServiceName, svc.ErrorTraceCount, tr.From, tr.To, errAcks)
-			if computeServiceStatus(effErr, firingServices[svc.ServiceName]) == "unhealthy" {
-				unhealthy++
-			}
 			traces += svc.TraceCount
 			errors += effErr
 		}
@@ -534,7 +529,8 @@ func (h *Handlers) buildIntegrationSummaries(
 			Status:            integrationRollupStatus(health),
 			ServiceCount:      len(matchedNames),
 			Services:          matchedNames,
-			UnhealthyCount:    unhealthy,
+			UnhealthyCount:    unhealthyMembers(matchedNames, firingScopes, health.Slice),
+			CheckFiring:       health.IntegrationFiring,
 			TraceCount:        traces,
 			ErrorTraceCount:   errors,
 			DelayedTraceCount: delayed,
@@ -2221,6 +2217,7 @@ func (h *Handlers) integrationStats(w http.ResponseWriter, r *http.Request) {
 			"service_count":       s.ServiceCount,
 			"services":            s.Services,
 			"unhealthy_count":     s.UnhealthyCount,
+			"check_firing":        s.CheckFiring,
 			"trace_count":         s.TraceCount,
 			"error_trace_count":   s.ErrorTraceCount,
 			"delayed_trace_count": s.DelayedTraceCount,

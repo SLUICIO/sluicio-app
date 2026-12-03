@@ -90,6 +90,21 @@ func (h *Handlers) recordAuditInOrg(r *http.Request, orgID uuid.UUID, action, ta
 	}
 }
 
+// RecordCellAudit records something the cell itself saw rather than a
+// request did: a collector connecting with another token, for one. The
+// actor is named for what saw it; there is no user or address.
+func (h *Handlers) RecordCellAudit(ctx context.Context, orgID uuid.UUID, actor, action, targetType, targetID string, metadata map[string]any) {
+	h.emitConfigEvent(ctx, orgID, action, targetType, targetID, metadata)
+	if h.Audit == nil || !h.featureEntitled(license.FeatureAuditLog) {
+		return
+	}
+	if err := h.Audit.Record(ctx, audit.Entry{
+		OrgID: orgID, ActorName: actor, Action: action, TargetType: targetType, TargetID: targetID, Metadata: metadata,
+	}); err != nil {
+		h.Logger.Warn("audit record failed", "err", err, "action", action)
+	}
+}
+
 // recordOperatorAudit writes an operator action to the operator's own org
 // log and — when the action targets a different org — to that org's log
 // too. Without the second write, a tenant's admins would never see that a

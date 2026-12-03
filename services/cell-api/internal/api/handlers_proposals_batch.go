@@ -80,6 +80,10 @@ func (h *Handlers) createProposalBatch(w http.ResponseWriter, r *http.Request) {
 	targets := map[string]int{}
 	dedups := map[string]int{}
 	for i, it := range body.Items {
+		if t, ok := proposalTargets[it.TargetKind]; ok && t.internal {
+			httpserver.WriteError(w, http.StatusBadRequest, fmt.Sprintf("item %d: %s", i+1, errInternalKind(it.TargetKind).Error()))
+			return
+		}
 		p, status, err := h.buildProposal(r, it.TargetKind, it.TargetID, it.Changes, body.Rationale)
 		if err != nil {
 			httpserver.WriteError(w, status, fmt.Sprintf("item %d: %s", i+1, err.Error()))
@@ -172,6 +176,19 @@ func (h *Handlers) decideProposalBatch(w http.ResponseWriter, r *http.Request, d
 		httpserver.WriteError(w, http.StatusConflict, "nothing in this batch is pending")
 		return
 	}
+	// Each item is gated as it would be on its own: one the caller cannot
+	// see is not there, and a kind with its own deciding rule (a team's)
+	// keeps it inside a batch. Nothing is decided unless all of it may be.
+	for _, p := range pending {
+		if !h.proposalVisible(r, p) {
+			httpserver.WriteError(w, http.StatusNotFound, "not found")
+			return
+		}
+		if t, ok := proposalTargets[p.TargetKind]; ok && t.mayDecide != nil && !t.mayDecide(h, r, p) {
+			httpserver.WriteError(w, http.StatusForbidden, "insufficient role for this action")
+			return
+		}
+	}
 	decidedBy := uuid.Nil
 	if pr := middleware.Principal(r); pr.UserID != nil {
 		decidedBy = *pr.UserID
@@ -198,6 +215,10 @@ func (h *Handlers) decideProposalBatch(w http.ResponseWriter, r *http.Request, d
 	// item stops the batch while it is still whole.
 	var blocked []batchItemDrift
 	for _, p := range pending {
+		if approvesOwn(r, p) {
+			httpserver.WriteError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", p.TargetLabel, errOwnProposal))
+			return
+		}
 		drifted, err := h.checkProposal(r, p)
 		if err == nil || (len(drifted) > 0 && body.Force) {
 			continue
@@ -217,7 +238,7 @@ func (h *Handlers) decideProposalBatch(w http.ResponseWriter, r *http.Request, d
 
 	applied := []uuid.UUID{}
 	for i, p := range pending {
-		if aErr := proposalTargets[p.TargetKind].apply(h, r, p.TargetID, p.Changes); aErr != nil {
+		if aErr := h.applyProposal(r, p); aErr != nil {
 			h.Logger.Error("apply batch item failed", "err", aErr, "proposal", p.ID, "batch", batchID)
 			remaining := make([]uuid.UUID, 0, len(pending)-i)
 			for _, rest := range pending[i:] {
