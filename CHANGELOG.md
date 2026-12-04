@@ -3,8 +3,13 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.233 — 2026-12-04
+
+- fix(errors): key the scoped open-error cache by the predicate's value (e296b9c)
+
 ## v0.11.232 — 2026-12-04
 
+- release v0.11.232 - refresh internal changelog (2c77c95)
 - perf(errors): read the open-error window's past days once a day (9cb3d3b)
 
 ## v0.11.231 — 2026-12-04
