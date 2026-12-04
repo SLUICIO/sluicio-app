@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -344,6 +345,15 @@ func (h *Handlers) buildIntegrationSummaries(
 	}
 
 	summaries := make([]IntegrationSummary, 0, len(rows))
+	// Each row's sparkline and p95, read concurrently and indexed like
+	// summaries; see the loop.
+	type seriesResult struct {
+		series []int
+		p95    *float64
+	}
+	seriesOut := make([]seriesResult, len(rows))
+	var seriesWG sync.WaitGroup
+	seriesSem := make(chan struct{}, summaryReadConcurrency)
 	// Status is settled after the loop, once every row's slice has been
 	// read in one batched query (see integrationRollupStatus). Each entry
 	// is a row waiting for it.
@@ -473,25 +483,35 @@ func (h *Handlers) buildIntegrationSummaries(
 		}
 		// Per-integration traffic sparkline (opt-in): distinct traces
 		// bucketed across the window over the integration's services.
-		var trafficSeries []int
-		var p95 *float64
 		if wantSeries {
-			// The integration's own slice (and environment, when the
-			// read is narrowed to one), not its members' whole traffic.
-			s, sErr := h.Store.IntegrationTrafficSeries(r.Context(), matchedNames, tr.From, tr.To, 24, integAttrs)
-			if sErr != nil {
-				h.Logger.Warn("integration traffic series failed", "integration", integ.ID, "err", sErr)
-			}
-			trafficSeries = s
-			// The dashboard's p95 card. Absent when no span was timed,
-			// rather than a zero that reads as "instant".
-			if len(matchedNames) > 0 {
-				if ms, samples, lErr := h.Store.LatencyMsForServices(r.Context(), matchedNames, 0.95, tr.From, tr.To, integAttrs); lErr != nil {
-					h.Logger.Warn("integration p95 failed", "integration", integ.ID, "err", lErr)
-				} else if samples > 0 {
-					p95 = &ms
+			// Read beside the loop, a few rows at a time, and filled in
+			// below: two reads a row one after the other made a batch of
+			// ten cost twenty round trips end to end.
+			idx, id, names, attrs := len(summaries), integ.ID, matchedNames, integAttrs
+			seriesWG.Add(1)
+			go func() {
+				defer seriesWG.Done()
+				seriesSem <- struct{}{}
+				defer func() { <-seriesSem }()
+				var out seriesResult
+				// The integration's own slice (and environment, when the
+				// read is narrowed to one), not its members' whole traffic.
+				s, sErr := h.Store.IntegrationTrafficSeries(r.Context(), names, tr.From, tr.To, 24, attrs)
+				if sErr != nil {
+					h.Logger.Warn("integration traffic series failed", "integration", id, "err", sErr)
 				}
-			}
+				out.series = s
+				// The dashboard's p95 card. Absent when no span was timed,
+				// rather than a zero that reads as "instant".
+				if len(names) > 0 {
+					if ms, samples, lErr := h.Store.LatencyMsForServices(r.Context(), names, 0.95, tr.From, tr.To, attrs); lErr != nil {
+						h.Logger.Warn("integration p95 failed", "integration", id, "err", lErr)
+					} else if samples > 0 {
+						out.p95 = &ms
+					}
+				}
+				seriesOut[idx] = out
+			}()
 		}
 		integTags := integTagsFor(tagsByIntegration, integ.ID)
 		valuesByKey := metadataValuesFor(bulkValues, keyByFieldID, integ.ID)
@@ -538,8 +558,6 @@ func (h *Handlers) buildIntegrationSummaries(
 			TraceCount:        traces,
 			ErrorTraceCount:   errors,
 			DelayedTraceCount: delayed,
-			TrafficSeries:     trafficSeries,
-			P95DurationMs:     p95,
 			Tags:              integTags,
 			MetadataValues:    valuesByKey,
 		})
@@ -571,6 +589,14 @@ func (h *Handlers) buildIntegrationSummaries(
 				}
 				sum.Status = integrationRollupStatus(p.health)
 			}
+		}
+	}
+
+	// The sparklines were read beside the batched reads above.
+	seriesWG.Wait()
+	if wantSeries {
+		for i := range summaries {
+			summaries[i].TrafficSeries, summaries[i].P95DurationMs = seriesOut[i].series, seriesOut[i].p95
 		}
 	}
 
@@ -1101,13 +1127,6 @@ func (h *Handlers) getIntegration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Find which services currently match the integration's matchers.
-	allServices, err := h.Store.ListServices(r.Context(), tr.From, tr.To)
-	if err != nil {
-		h.Logger.Error("list services for integration failed", "err", err)
-		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
-		return
-	}
 	firingScopes, err := h.Alerts.FiringHealthServiceScopes(r.Context(), middleware.OrgID(r))
 	if err != nil {
 		h.Logger.Warn("firing health services failed", "err", err)
@@ -1142,13 +1161,10 @@ func (h *Handlers) getIntegration(w http.ResponseWriter, r *http.Request) {
 	// integration, in which case the catalog's service-wide counts are
 	// already the right answer.
 	detailAttrs := h.integrationGroups(r.Context(), id)
-	// Open errors counted over THIS integration's slice (issue #32).
-	// The service-wide map marked every integration on a shared runtime
-	// with any one flow's error, which both overstated the count and
-	// told a reader about a failure in a flow they cannot open.
-	openErrors := h.openErrorsInScope(r.Context(), middleware.OrgID(r), memberNames, detailAttrs)
+	// Attribute-defined integrations narrow these aggregate counts to the
+	// matching slice of their member services' traffic.
+	integAttrs := detailAttrs
 	errAcks := h.errorAcks(r.Context(), middleware.OrgID(r))
-	matched := h.servicesFromMembers(r.Context(), memberNames, allServices, firingServices, errAcks, tr, detailAttrs)
 
 	// Trace-completion rules gate the message scope and drive the
 	// delayed-trace failure count. With a start-span gate, a "message"
@@ -1159,47 +1175,93 @@ func (h *Handlers) getIntegration(w http.ResponseWriter, r *http.Request) {
 	if trErr != nil {
 		h.Logger.Warn("list completion rules for integration failed", "err", trErr)
 	}
-	// Attribute-defined integrations narrow these aggregate counts to the
-	// matching slice of their member services' traffic.
-	integAttrs := h.integrationGroups(r.Context(), id)
-	var messageCount, errorMessageCount uint64
-	var cErr error
-	if startSpans := startSpansOf(traceRules); len(startSpans) > 0 {
-		messageCount, errorMessageCount, cErr = h.Store.DistinctTraceCountsGated(r.Context(), memberNames, startSpans, tr.From, tr.To, integAttrs)
-	} else {
-		messageCount, errorMessageCount, cErr = h.Store.DistinctTraceCounts(r.Context(), memberNames, tr.From, tr.To, integAttrs)
-	}
-	if cErr != nil {
-		h.Logger.Warn("distinct trace counts failed", "err", cErr)
-	}
-	// Delayed traces, window-consistent: of the messages in THIS window,
-	// how many are currently delayed (an open, unhandled firing). We
-	// intersect the sticky open-delayed trace ids with the window's
-	// traffic so "delayed" can never exceed "messages" (which would make
-	// the success rate underflow to 0%). Handled firings are excluded.
-	var delayedMessageCount uint64
-	if delayedIDs, derr := h.TraceCompletion.OpenDelayedTraceIDs(r.Context(), middleware.OrgID(r), id); derr != nil {
+	delayedIDs, derr := h.TraceCompletion.OpenDelayedTraceIDs(r.Context(), middleware.OrgID(r), id)
+	if derr != nil {
 		h.Logger.Warn("open delayed trace ids failed", "err", derr)
-	} else if len(delayedIDs) > 0 {
-		n, cerr := h.Store.CountDistinctTracesIn(r.Context(), memberNames, delayedIDs, tr.From, tr.To, integAttrs)
-		if cerr != nil {
-			h.Logger.Warn("delayed-in-window count failed", "err", cerr)
-		} else {
-			delayedMessageCount = n
-		}
 	}
 
-	// The integration's state, by the fold the list and the export use.
-	// The member rows above keep their own statuses: a row is a statement
-	// about the service, and a check firing on it is true of it even when
-	// it does not speak for this integration.
 	_, hasEnv := envctx.Set(r.Context())
 	health := integrationHealth{
 		Slice:             integrations.SelectsSlice(full.Matchers, full.Integration.RuleMatch),
 		MemberFiring:      memberFiring(memberNames, firingScopes),
 		IntegrationFiring: firingIntegrations[id],
-		Delayed:           delayedMessageCount,
 	}
+	slice := integrationSlice(id, memberNames, full.Matchers, full.Integration.RuleMatch)
+	slice.Groups = withRequestEnvironment(r.Context(), slice.Groups)
+
+	// The ClickHouse reads below do not depend on each other, and each
+	// costs a few hundred milliseconds on a busy cell: read one after the
+	// other they made this page wait seconds for their sum.
+	var (
+		wg                              sync.WaitGroup
+		allServices                     []store.ServiceRow
+		servicesErr                     error
+		openErrors                      map[string]bool
+		messageCount, errorMessageCount uint64
+		delayedMessageCount             uint64
+		sliceSt                         map[string]store.SliceStat
+	)
+	read := func(f func()) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f()
+		}()
+	}
+	// Find which services currently match the integration's matchers.
+	read(func() { allServices, servicesErr = h.Store.ListServices(r.Context(), tr.From, tr.To) })
+	// Open errors counted over THIS integration's slice (issue #32).
+	// The service-wide map marked every integration on a shared runtime
+	// with any one flow's error, which both overstated the count and
+	// told a reader about a failure in a flow they cannot open.
+	read(func() { openErrors = h.openErrorsInScope(r.Context(), middleware.OrgID(r), memberNames, detailAttrs) })
+	read(func() {
+		var cErr error
+		if startSpans := startSpansOf(traceRules); len(startSpans) > 0 {
+			messageCount, errorMessageCount, cErr = h.Store.DistinctTraceCountsGated(r.Context(), memberNames, startSpans, tr.From, tr.To, integAttrs)
+		} else {
+			messageCount, errorMessageCount, cErr = h.Store.DistinctTraceCounts(r.Context(), memberNames, tr.From, tr.To, integAttrs)
+		}
+		if cErr != nil {
+			h.Logger.Warn("distinct trace counts failed", "err", cErr)
+		}
+	})
+	// Delayed traces, window-consistent: of the messages in THIS window,
+	// how many are currently delayed (an open, unhandled firing). We
+	// intersect the sticky open-delayed trace ids with the window's
+	// traffic so "delayed" can never exceed "messages" (which would make
+	// the success rate underflow to 0%). Handled firings are excluded.
+	if len(delayedIDs) > 0 {
+		read(func() {
+			n, cerr := h.Store.CountDistinctTracesIn(r.Context(), memberNames, delayedIDs, tr.From, tr.To, integAttrs)
+			if cerr != nil {
+				h.Logger.Warn("delayed-in-window count failed", "err", cerr)
+			} else {
+				delayedMessageCount = n
+			}
+		})
+	}
+	// Read for one environment (#40), activity comes from that
+	// environment's slice for any integration; open error traces still
+	// colour only a slice, as they do across all environments.
+	if health.Slice || hasEnv {
+		read(func() {
+			sliceSt = h.sliceStats(r.Context(), []store.IntegrationSlice{slice}, tr.From, tr.To, errAcks, false)
+		})
+	}
+	wg.Wait()
+	if servicesErr != nil {
+		h.Logger.Error("list services for integration failed", "err", servicesErr)
+		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
+		return
+	}
+	matched := h.servicesFromMembers(r.Context(), memberNames, allServices, firingServices, errAcks, tr, detailAttrs)
+
+	// The integration's state, by the fold the list and the export use.
+	// The member rows above keep their own statuses: a row is a statement
+	// about the service, and a check firing on it is true of it even when
+	// it does not speak for this integration.
+	health.Delayed = delayedMessageCount
 	if hasEnv {
 		if fe, feErr := h.Alerts.FiringHealthIntegrationEnvironments(r.Context(), middleware.OrgID(r)); feErr != nil {
 			h.Logger.Warn("firing health integration environments failed", "err", feErr)
@@ -1210,18 +1272,11 @@ func (h *Handlers) getIntegration(w http.ResponseWriter, r *http.Request) {
 	for _, s := range matched {
 		health.Active = health.Active || s.TraceCount > 0
 	}
-	slice := integrationSlice(id, memberNames, full.Matchers, full.Integration.RuleMatch)
-	slice.Groups = withRequestEnvironment(r.Context(), slice.Groups)
-	// Read for one environment (#40), activity comes from that
-	// environment's slice for any integration; open error traces still
-	// colour only a slice, as they do across all environments.
-	if health.Slice || hasEnv {
-		if stats := h.sliceStats(r.Context(), []store.IntegrationSlice{slice}, tr.From, tr.To, errAcks, false); stats != nil {
-			st := stats[id.String()]
-			health.Active = st.Traces > 0
-			if health.Slice {
-				health.OpenSliceErrors = st.OpenErrorTraces
-			}
+	if sliceSt != nil {
+		st := sliceSt[id.String()]
+		health.Active = st.Traces > 0
+		if health.Slice {
+			health.OpenSliceErrors = st.OpenErrorTraces
 		}
 	}
 	if !health.Active {
@@ -2165,6 +2220,11 @@ func metadataValuesFor(bulk map[uuid.UUID]map[uuid.UUID]string, keyByFieldID map
 	}
 	return out
 }
+
+// summaryReadConcurrency is how many rows of one list or stats request
+// read their sparkline and p95 at once. A few, not all: a cell's
+// ClickHouse is often a small box shared with ingest.
+const summaryReadConcurrency = 4
 
 // maxStatsIDs bounds one stats request. The caller asks in batches so
 // the rows fill in as the answers arrive; an unbounded list would put
