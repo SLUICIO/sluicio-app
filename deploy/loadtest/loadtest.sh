@@ -7,13 +7,16 @@
 #   deploy/loadtest/loadtest.sh up                       # start the stack
 #   deploy/loadtest/loadtest.sh estate 6000000 60        # spans, integrations: data + config
 #   deploy/loadtest/loadtest.sh step 5 "" production     # users, dashboard env, page env ("" = all)
+#   deploy/loadtest/loadtest.sh matrix                   # every step of the report, in order (hours)
 #   deploy/loadtest/loadtest.sh down                     # stop it, keep the volumes
 #   deploy/loadtest/loadtest.sh destroy                  # remove it and its data
 #
 # Results go to $LOAD_OUT (default ./loadtest-results, which git ignores:
 # results belong in a report, not in the repository). Step length is $LOAD_DURATION
 # (default 10m); the seed and the environment key are $LOAD_SEED and
-# $LOAD_ENV_KEY.
+# $LOAD_ENV_KEY. A month of retention needs a licence: LOAD_LICENSE_ENV_FILE
+# names an env file whose SLUICIO_LICENSE_KEY line is handed to cell-api
+# (read here, never printed).
 
 set -euo pipefail
 
@@ -49,6 +52,10 @@ wait_api() {
 
 case "${1:-}" in
 up)
+    if [[ -n "${LOAD_LICENSE_ENV_FILE:-}" ]]; then
+        SLUICIO_LICENSE_KEY="$(sed -n 's/^SLUICIO_LICENSE_KEY=//p' "$LOAD_LICENSE_ENV_FILE" | tail -n1 | tr -d "\"'")"
+        export SLUICIO_LICENSE_KEY
+    fi
     "${COMPOSE[@]}" up -d --build
     wait_api
     ;;
@@ -75,6 +82,32 @@ step)
     tag="$(date +%H%M%S)-u${users}-d${dash:-all}-p${page:-all}"
     "$DRIVER" run -users "$users" -dashboard-env "$dash" -page-env "$page" -duration "$DURATION" \
         -label "${LOAD_LABEL:-$users users, dashboard ${dash:-all}, page ${page:-all}}" -out "$OUT/$tag.json" | tee "$OUT/$tag.txt"
+    ;;
+matrix)
+    # The report's plan: at each volume an idle step, 1, 5 and 20 users as
+    # the frontend reads by default (dashboard every environment, page on
+    # production), 5 users with both on production and with both on every
+    # environment; then 20 and 120 integrations at the middle volume, and
+    # a long step so the facet pass overlaps the pages more than once.
+    # LOAD_VOLUMES overrides the volumes.
+    for spans in ${LOAD_VOLUMES:-6000000 15000000 40000000}; do
+        "$0" estate "$spans" 60
+        sleep 60
+        LOAD_LABEL="${spans} spans, idle" "$0" step 0 "" production
+        for u in 1 5 20; do
+            LOAD_LABEL="${spans} spans, ${u} users" "$0" step "$u" "" production
+        done
+        LOAD_LABEL="${spans} spans, 5 users, all on production" "$0" step 5 production production
+        LOAD_LABEL="${spans} spans, 5 users, all environments" "$0" step 5 "" ""
+    done
+    for n in 20 120; do
+        "$0" estate 15000000 "$n"
+        sleep 60
+        LOAD_LABEL="15000000 spans, ${n} integrations, 5 users" "$0" step 5 "" production
+    done
+    "$0" estate 15000000 60
+    sleep 60
+    LOAD_DURATION=45m LOAD_LABEL="15000000 spans, 5 users, 45 minutes" "$0" step 5 "" production
     ;;
 down)
     stop_follow

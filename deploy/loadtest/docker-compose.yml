@@ -72,9 +72,10 @@ services:
       CLICKHOUSE_DATABASE: telemetry
       CELL_API_ADDR: ":8081"
       SLUICIO_APP_URL: http://localhost:15173
-      # Community edition on purpose: a load test needs no licence, and
-      # the development cell's must not be borrowed.
-      SLUICIO_LICENSE_KEY: ""
+      # A licence lifts retention past the free cap to the month a
+      # customer cell keeps. loadtest.sh passes it in from the file named
+      # by LOAD_LICENSE_ENV_FILE; unset, the cell runs as Community.
+      SLUICIO_LICENSE_KEY: ${SLUICIO_LICENSE_KEY:-}
     ports:
       - "18081:8081"
 

@@ -177,6 +177,18 @@ func (c chClient) pendingMutations(ctx context.Context) (int, error) {
 	return rows[0].N, nil
 }
 
+// tracesTTL is the traces table's TTL clause as the server reports it.
+func (c chClient) tracesTTL(ctx context.Context) (string, error) {
+	var rows []struct {
+		E string `json:"e"`
+	}
+	err := c.query(ctx, `SELECT extract(engine_full, 'TTL [^S]*') AS e FROM system.tables WHERE database = 'telemetry' AND name = 'traces'`, &rows)
+	if err != nil || len(rows) == 0 {
+		return "", err
+	}
+	return rows[0].E, nil
+}
+
 // volume is what the estate holds now.
 type volume struct {
 	Spans      uint64  `json:"spans"`

@@ -54,3 +54,22 @@ func TestParseMem(t *testing.T) {
 		t.Error("no reading is zero")
 	}
 }
+
+func TestOverlaps(t *testing.T) {
+	t0 := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	bg := []interval{{Job: "facet pass", Start: t0.Add(10 * time.Second), End: t0.Add(20 * time.Second)}}
+	timeline := []request{
+		{Endpoint: "dashboard stats batch", Start: t0, Ms: 100},                              // before it
+		{Endpoint: "dashboard stats batch", Start: t0.Add(9900 * time.Millisecond), Ms: 500}, // runs into it
+		{Endpoint: "dashboard stats batch", Start: t0.Add(15 * time.Second), Ms: 900},        // inside it
+		{Endpoint: "dashboard stats batch", Start: t0.Add(20 * time.Second), Ms: 120},        // after it
+	}
+	o := overlaps(timeline, bg)
+	if len(o) != 1 {
+		t.Fatalf("%d endpoints", len(o))
+	}
+	got := o[0]
+	if got.Overlapped != 2 || got.Clear != 2 || got.OverlapP95 != 900 || got.ClearP95 != 120 || got.ByJobP50["facet pass"] != 500 {
+		t.Errorf("%+v", got)
+	}
+}

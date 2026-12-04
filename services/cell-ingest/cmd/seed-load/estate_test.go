@@ -71,7 +71,7 @@ func TestEstateTraces(t *testing.T) {
 	g := newGen(est, 7, defaultOrg, "environment", envs)
 	start := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 
-	var traces, failed, delayed, lost int
+	var traces, failed, delayed, lost, spans, mapBytes int
 	envSeen := map[string]int{}
 	for i := 0; i < 20000; i++ {
 		f := est.Flows[est.pick(g.rng)]
@@ -81,6 +81,8 @@ func TestEstateTraces(t *testing.T) {
 		ids := map[string]ingest.SpanRow{}
 		env := map[string]bool{}
 		for _, r := range rows {
+			spans++
+			mapBytes += storedMapBytes(r.SpanAttributes)
 			ids[r.SpanID] = r
 			env[r.ResourceAttributes["environment"]] = true
 			if r.OrganizationID != defaultOrg {
@@ -130,8 +132,12 @@ func TestEstateTraces(t *testing.T) {
 					t.Fatalf("ESB entry spans say which flow they carry")
 				}
 			case b2bTranslator:
-				if _, ok := r.SpanAttributes["partner.id"]; ok {
-					t.Fatal("the translator must not carry the partner: only include-descendants reaches it")
+				if _, ok := r.SpanAttributes["http.route"]; ok {
+					t.Fatal("the translator must not carry the route: only include-descendants reaches it")
+				}
+			case b2bHub:
+				if r.SpanKind == "Server" && r.SpanAttributes["http.route"] != f.FlowKey {
+					t.Fatalf("the hub's entry span carries its flow's route: %q", r.SpanAttributes["http.route"])
 				}
 			}
 		}
@@ -160,6 +166,13 @@ func TestEstateTraces(t *testing.T) {
 		}
 	}
 	share := func(n int) float64 { return float64(n) / float64(traces) }
+	// Customer cells carry span attribute maps of about 650 bytes a row
+	// (system.columns, data_uncompressed_bytes over rows). This estimate
+	// reads 779 where ClickHouse measured 642 for the same estate, so the
+	// band is on the estimate.
+	if avg := mapBytes / spans; avg < 720 || avg > 840 {
+		t.Errorf("span attribute maps average %d bytes a row", avg)
+	}
 	if s := share(failed); s < 0.008 || s > 0.04 {
 		t.Errorf("failed traces %.3f", s)
 	}
@@ -278,4 +291,15 @@ func TestSetupSelectsTheEstate(t *testing.T) {
 	if d := doc.Bundle.Sections.Dashboards; len(d) != 1 || len(d[0].Items) != 60 {
 		t.Errorf("one dashboard of every integration: %+v", d)
 	}
+}
+
+// storedMapBytes is roughly what a row's Map(LowCardinality(String),
+// String) holds uncompressed: each value with its 8-byte offset and a
+// dictionary index for the key.
+func storedMapBytes(m map[string]string) int {
+	n := 8 // the row's offset into the map
+	for _, v := range m {
+		n += len(v) + 8 + 2
+	}
+	return n
 }

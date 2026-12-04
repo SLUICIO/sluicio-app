@@ -8,10 +8,11 @@
 //	chain        dedicated services, one member each        (60%)
 //	shared       through the shared ESB, told apart by the
 //	             integration.flow attribute on the ESB spans (20%)
-//	descendants  through the shared B2B hub, selected by
-//	             partner.id on the hub span with include
-//	             descendants, so the translator spans below
-//	             it come along although they carry no partner (10%)
+//	descendants  through the shared B2B hub, selected by the
+//	             service and http.route on the hub span with
+//	             include descendants, so the translator spans
+//	             below it come along although they carry no
+//	             route (10%)
 //	prefix       a batch job whose services share a prefix  (10%)
 //
 // A slice of platform traffic belongs to no integration, as on any cell.
@@ -85,7 +86,7 @@ type flow struct {
 	LostRate     float64 // chance a message stops between two hops, no error
 	RuleMatchAll bool
 	// FlowKey is the value that tells this flow apart on a shared
-	// service: integration.flow on the ESB, partner.id on the hub.
+	// service: integration.flow on the ESB, http.route on the hub.
 	FlowKey string
 }
 
@@ -186,7 +187,7 @@ func buildFlow(i int, rng *rand.Rand) flow {
 		f.Kind = kindDescendants
 		f.Slug = fmt.Sprintf("%s-b2b-%02d", domain, i)
 		f.Name = fmt.Sprintf("%s B2B partner %02d", title(domain), i)
-		f.FlowKey = fmt.Sprintf("P-%04d", 1000+i)
+		f.FlowKey = fmt.Sprintf("/b2b/v1/partners/{partnerId}/%s/%02d", domain, i)
 		f.Hops = []hop{
 			{Service: b2bHub, EntryName: "receive_document", EntryKind: "SERVER", Steps: []string{"authenticate_partner"}},
 			{Service: b2bTranslator, EntryName: "translate", EntryKind: "INTERNAL", Steps: []string{"parse_edifact", "map_to_canonical"}, Messaging: queue("b2b")},

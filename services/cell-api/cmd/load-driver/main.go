@@ -82,6 +82,7 @@ func setupCmd(ctx context.Context, args []string) {
 	var doc struct {
 		Bundle               json.RawMessage `json:"bundle"`
 		TelemetryEnvironment json.RawMessage `json:"telemetry_environment"`
+		Retention            json.RawMessage `json:"retention"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		log.Fatal(err)
@@ -96,6 +97,12 @@ func setupCmd(ctx context.Context, args []string) {
 	if _, err := cl.do(ctx, http.MethodPut, "/api/v1/cell-settings/telemetry-environment", doc.TelemetryEnvironment, nil); err != nil {
 		log.Fatalf("environment setting: %v", err)
 	}
+	if len(doc.Retention) > 0 {
+		// Past the free cap this needs a licence with long retention.
+		if _, err := cl.do(ctx, http.MethodPatch, "/api/v1/cell-settings/retention", doc.Retention, nil); err != nil {
+			log.Fatalf("retention: %v (a month needs a licensed cell)", err)
+		}
+	}
 	var report map[string]any
 	if _, err := cl.do(ctx, http.MethodPost, "/api/v1/settings/config-import?mode=replace", doc.Bundle, &report); err != nil {
 		log.Fatalf("import: %v", err)
@@ -107,6 +114,23 @@ func setupCmd(ctx context.Context, args []string) {
 		}
 	}
 	ch := newCH(c.ch)
+	if len(doc.Retention) > 0 {
+		// The enforcer applies retention as a table TTL in the background;
+		// rows written before it would be dropped at the old one.
+		for {
+			ttl, err := ch.tracesTTL(ctx)
+			if err != nil {
+				log.Fatalf("ttl: %v", err)
+			}
+			if strings.Contains(ttl, "toIntervalDay(30)") {
+				break
+			}
+			log.Printf("waiting for the retention to reach the table (%s)", ttl)
+			if !sleep(ctx, 5*time.Second) {
+				return
+			}
+		}
+	}
 	for {
 		n, err := ch.pendingMutations(ctx)
 		if err != nil {
@@ -161,6 +185,9 @@ type result struct {
 	Endpoints []endpointStats `json:"endpoints"`
 	CH        stepCost        `json:"clickhouse"`
 	Load      []containerLoad `json:"containers"`
+	Jobs      []jobCost       `json:"jobs"`
+	Overlap   []overlapStats  `json:"overlap"`
+	Timeline  []request       `json:"timeline"`
 }
 
 func runCmd(ctx context.Context, args []string) {
@@ -246,9 +273,18 @@ func runCmd(ctx context.Context, args []string) {
 		log.Fatalf("query log: %v", err)
 	}
 	cost.ServerCPUSeconds = round1(cpu1 - cpu0)
+	jobs, err := ch.jobs(context.Background(), started, ended)
+	if err != nil {
+		log.Fatalf("jobs: %v", err)
+	}
+	bg, err := ch.backgroundIntervals(context.Background(), started, ended)
+	if err != nil {
+		log.Fatalf("background: %v", err)
+	}
 	res := result{
 		Label: *label, Users: *users, DashEnvs: dashEnvs, PageEnvs: pageEnvs, Window: *window, Started: started,
-		Seconds: ended.Sub(started).Seconds(), Volume: vol, Endpoints: rec.summary(), CH: cost, Load: loads(),
+		Seconds: ended.Sub(started).Seconds(), Volume: vol, Endpoints: rec.summary(), CH: cost, Load: loads(), Timeline: rec.timeline,
+		Jobs: jobs, Overlap: overlaps(rec.timeline, bg),
 	}
 	printResult(res)
 	if *out != "" {
@@ -273,6 +309,20 @@ func printResult(r result) {
 	for _, q := range ch.Top {
 		fmt.Printf("  %5.1f%%  %6.1f CPU s  %5d x  p95 %6.0f ms  %8.1f MiB/q  %s\n",
 			q.CPUShare, q.CPUSeconds, q.Count, q.P95ms, q.ReadBytes/float64(max(q.Count, 1))/(1<<20), trim(q.Sample, 140))
+	}
+	fmt.Println("\nClickHouse reads by job (shared: also read by pages):")
+	for _, j := range r.Jobs {
+		shared := ""
+		if j.SharedOrPage {
+			shared = " (shared)"
+		}
+		fmt.Printf("  %-44s %6d q  %7.1f CPU s  %7.1f CPU s/h  %7.1f GiB  p95 %6.0f ms  max %6.0f ms%s\n", j.Job, j.Queries, j.CPUSeconds, j.CPUPerHour, j.ReadGiB, j.P95ms, j.MaxMs, shared)
+	}
+	if len(r.Overlap) > 0 {
+		fmt.Println("\nWhile a background job ran beside it (p50 / p95 ms):")
+		for _, o := range r.Overlap {
+			fmt.Printf("  %-26s overlapped %4d: %6.0f / %6.0f   clear %4d: %6.0f / %6.0f\n", o.Endpoint, o.Overlapped, o.OverlapP50, o.OverlapP95, o.Clear, o.ClearP50, o.ClearP95)
+		}
 	}
 	for _, l := range r.Load {
 		fmt.Printf("  container %s: CPU avg %.0f%% max %.0f%% (100%% = one core), memory max %.0f of %.0f MiB\n", l.Name, l.CPUAvgPct, l.CPUMaxPct, l.MemMaxMiB, l.MemLimitMB)

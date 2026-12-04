@@ -17,6 +17,23 @@ type recorder struct {
 	samples map[string][]time.Duration
 	errors  map[string]int
 	codes   map[string]map[int]int
+	// timeline keeps when each request of the endpoints worth matching
+	// against the background jobs ran, for the overlap analysis.
+	timeline []request
+}
+
+// request is one timed request: when it started and how long it took.
+type request struct {
+	Endpoint string    `json:"endpoint"`
+	Start    time.Time `json:"start"`
+	Ms       float64   `json:"ms"`
+}
+
+// timelined are the reads a person waits on, matched against the
+// background jobs that ran at the same time.
+var timelined = map[string]bool{
+	"dashboard stats batch": true, "dashboard pass": true, "dashboard list": true,
+	"integration": true, "integration flow": true, "integration page load": true,
 }
 
 func newRecorder() *recorder {
@@ -35,6 +52,9 @@ func (r *recorder) add(endpoint string, d time.Duration, status int, err error) 
 		return
 	}
 	r.samples[endpoint] = append(r.samples[endpoint], d)
+	if timelined[endpoint] {
+		r.timeline = append(r.timeline, request{endpoint, time.Now().Add(-d), round1(float64(d) / float64(time.Millisecond))})
+	}
 }
 
 // endpointStats is one endpoint's latencies over a run, in milliseconds.

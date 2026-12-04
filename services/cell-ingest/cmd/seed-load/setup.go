@@ -18,6 +18,9 @@ type setupDoc struct {
 	Bundle bundle `json:"bundle"`
 	// TelemetryEnvironment goes to PUT /api/v1/cell-settings/telemetry-environment.
 	TelemetryEnvironment telemetryEnvironment `json:"telemetry_environment"`
+	// Retention goes to PATCH /api/v1/cell-settings/retention: the estate
+	// is a month, as a licensed customer cell keeps.
+	Retention map[string]int `json:"retention"`
 }
 
 type telemetryEnvironment struct {
@@ -127,7 +130,7 @@ func matchers(f flow) []bMatcher {
 	case kindDescendants:
 		ms = append(ms,
 			svc(b2bHub, 0),
-			bMatcher{Attribute: "partner.id", Operator: "equals", Value: f.FlowKey, MatchGroup: 0, IncludeDescendants: true},
+			bMatcher{Attribute: "http.route", Operator: "equals", Value: f.FlowKey, MatchGroup: 0, IncludeDescendants: true},
 			svc(f.Hops[len(f.Hops)-1].Service, 1),
 		)
 	case kindPrefix:
@@ -193,5 +196,5 @@ func buildSetup(est estate, envKey string) setupDoc {
 		})
 	}
 	b.Sections.Dashboards = []bDashboard{dash}
-	return setupDoc{Bundle: b, TelemetryEnvironment: te}
+	return setupDoc{Bundle: b, TelemetryEnvironment: te, Retention: map[string]int{"traces_days": 30, "logs_days": 30, "metrics_days": 30}}
 }

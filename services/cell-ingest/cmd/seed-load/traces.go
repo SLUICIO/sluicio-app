@@ -13,6 +13,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sluicio/sluicio-app/services/cell-ingest/internal/ingest"
@@ -144,6 +145,8 @@ func (g *gen) trace(f flow, start time.Time, out []ingest.SpanRow) []ingest.Span
 	messageID := g.hex(16)
 	document := strconv.Itoa(100000 + g.rng.IntN(900000))
 	system := messagingSystems[f.Index%len(messagingSystems)]
+	correlation := g.uuid()
+	tenant := fmt.Sprintf("tenant-%04d", 1+f.Index%37)
 
 	parent := ""
 	at := start
@@ -162,6 +165,9 @@ func (g *gen) trace(f flow, start time.Time, out []ingest.SpanRow) []ingest.Span
 			attrs["url.path"] = "/" + f.Domain
 			attrs["http.response.status_code"] = "202"
 			attrs["client.address"] = fmt.Sprintf("10.20.%d.%d", f.Index%250, 10+g.rng.IntN(200))
+			attrs["url.full"] = fmt.Sprintf("https://api.example.internal/%s/v2/inbound?document=%s&tenant=%s&trace=%s", f.Domain, document, tenant, correlation)
+			attrs["user_agent.original"] = userAgents[f.Index%len(userAgents)]
+			attrs["http.request.body.size"] = strconv.Itoa(2000 + g.rng.IntN(60000))
 			if failed {
 				attrs["http.response.status_code"] = "500"
 			}
@@ -176,9 +182,13 @@ func (g *gen) trace(f flow, start time.Time, out []ingest.SpanRow) []ingest.Span
 		case esbGateway, esbRouter:
 			attrs["integration.flow"] = f.FlowKey
 		case b2bHub:
-			attrs["partner.id"] = f.FlowKey
+			// The anchor an include-descendants integration selects on,
+			// as on a customer cell: the service and the route.
+			attrs["http.route"] = f.FlowKey
+			attrs["partner.id"] = fmt.Sprintf("P-%04d", 1000+f.Index)
 			attrs["edi.message_type"] = "INVOIC"
 		}
+		g.common(attrs, h.Service, f.Domain, correlation, tenant, true)
 
 		// Steps under the entry span.
 		cursor := entryStart.Add(g.dur(2 * time.Millisecond))
@@ -186,6 +196,7 @@ func (g *gen) trace(f flow, start time.Time, out []ingest.SpanRow) []ingest.Span
 			d := g.dur(15 * time.Millisecond)
 			row := g.span(traceID, entryID, step, "INTERNAL", h.Service, res, cursor, d)
 			row.SpanAttributes = map[string]string{"step": step, "message.id": messageID, "record.count": strconv.Itoa(1 + g.rng.IntN(50))}
+			g.common(row.SpanAttributes, h.Service, f.Domain, correlation, tenant, false)
 			if failed && si == len(h.Steps)-1 {
 				g.fail(&row, fail.typ, fail.msg)
 			}
@@ -216,6 +227,7 @@ func (g *gen) trace(f flow, start time.Time, out []ingest.SpanRow) []ingest.Span
 					"url.full": "https://" + target + "/api/" + f.Domain, "http.response.status_code": "200",
 				}
 			}
+			g.common(row.SpanAttributes, h.Service, f.Domain, correlation, tenant, true)
 			handoff = &row
 			cursor = cursor.Add(d)
 			steps += d
@@ -245,6 +257,45 @@ func (g *gen) trace(f flow, start time.Time, out []ingest.SpanRow) []ingest.Span
 		}
 	}
 	return out
+}
+
+var userAgents = []string{
+	"Apache-HttpClient/4.5.14 (Java/17.0.9) integration-gateway/3.12.1 (+https://example.internal/gateway)",
+	"Mozilla/5.0 (compatible; PartnerConnector/2.4; +https://partners.example.com/connector) Java/11.0.21",
+	"okhttp/4.12.0 b2b-edge/1.9.4 (linux; amd64; region=eu-north-1)",
+}
+
+// common adds what instrumented integration code records on every span:
+// where in the code it ran, on which thread, for which tenant and
+// correlation id, and for entry and hand-off spans the payload's hash and
+// a request id. Customer cells carry maps of around 650 bytes a row, and
+// a read that opens the map pays for every byte of it, so an estate with
+// small maps hides that cost.
+func (g *gen) common(m map[string]string, service, domain, correlation, tenant string, payload bool) {
+	m["correlation.id"] = correlation
+	m["tenant.id"] = tenant
+	m["thread.name"] = fmt.Sprintf("integration-worker-pool-%d-thread-%d", 1+g.rng.IntN(4), 1+g.rng.IntN(32))
+	m["code.namespace"] = "com.example.integration." + domain + ".inbound." + strings.ReplaceAll(service, "-", "")
+	m["code.function"] = "handle" + title(domain) + "Document"
+	m["app.flow.version"] = "2024.11." + strconv.Itoa(len(service)%9)
+	m["app.node"] = fmt.Sprintf("%s-%d", service, g.rng.IntN(3))
+	m["app.session.id"] = g.uuid()
+	m["baggage"] = "tenant=" + tenant + ",correlation=" + correlation + ",origin=" + domain + "-gateway,priority=normal"
+	m["app.checkpoint.store"] = "jdbc:postgresql://db-" + domain + ".example.internal:5432/" + domain + "_integration"
+	if !payload {
+		m["app.mapping.profile"] = domain + "-inbound-to-canonical-v3/" + service + "/rules.xslt"
+		m["app.input.digest"] = g.hex(40)
+	}
+	if payload {
+		m["app.request.id"] = g.hex(32)
+		m["app.payload.sha256"] = g.hex(64)
+		m["app.payload.content_type"] = "application/vnd.example." + domain + "+json; version=3; charset=utf-8"
+	}
+}
+
+func (g *gen) uuid() string {
+	h := g.hex(32)
+	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
 }
 
 func (g *gen) span(traceID, parent, name, kind, service string, res map[string]string, at time.Time, d time.Duration) ingest.SpanRow {
