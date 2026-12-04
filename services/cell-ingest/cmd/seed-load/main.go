@@ -41,8 +41,10 @@ import (
 // cell-ingest stamps anonymous telemetry with.
 const defaultOrg = "00000000-0000-0000-0000-000000000001"
 
-// batchSpans is how many spans go into one insert.
-const batchSpans = 50_000
+// batchSpans is how many spans go into one insert. With customer-sized
+// attribute maps 50,000 took 513 MiB an insert, and two writers beside
+// the merges overran a ClickHouse held to 3 GB.
+const batchSpans = 10_000
 
 type config struct {
 	spans          int
