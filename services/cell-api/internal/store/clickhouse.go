@@ -1005,7 +1005,19 @@ func (s *Store) ErrorTraceStatsScoped(ctx context.Context, services []string, fr
 	for i := range services {
 		ph[i] = "?"
 	}
-	attrSQL, attrArgs := SpanAttrGroupsClause(groups, from, to)
+	// Only traces with an error span in the members are counted, so the
+	// predicate's trace-level lookups gather those alone: over thirty days
+	// of a busy integration with descendant rules, gathering every trace
+	// read 25 GiB for a handful of errors.
+	scopeArgs := []any{from, to}
+	for _, n := range services {
+		scopeArgs = append(scopeArgs, n)
+	}
+	scope := traceScope{
+		sql:  "SELECT TraceId FROM traces WHERE Timestamp >= ? AND Timestamp <= ? AND StatusCode = 'Error' AND ServiceName IN (" + strings.Join(ph, ",") + ")",
+		args: scopeArgs,
+	}
+	attrSQL, attrArgs := attrGroupsClauseWithin("SpanAttributes", groups, from, to, scope)
 	predicate := ""
 	if attrSQL != "" {
 		predicate = " AND " + attrSQL
@@ -3233,6 +3245,29 @@ func SpanAttrClause(f LogAttrFilter) (string, []any) { return attrClauseIn("Span
 // Metrics carry no span tree, so there the condition applies as written.
 // Logs keep their own match and add the logs of the subtree's spans.
 func attrGroupsClause(primaryMap string, groups [][]LogAttrFilter, from, to time.Time) (string, []any) {
+	return attrGroupsClauseWithin(primaryMap, groups, from, to, traceScope{})
+}
+
+// traceScope is a subquery of TraceIds a read can only ever count rows
+// from, passed down to the trace-level lookups of a predicate (the
+// descendant walk and the all-members gate) so they gather those traces
+// alone instead of every trace in the window. Empty is no narrowing.
+type traceScope struct {
+	sql  string
+	args []any
+}
+
+func (t traceScope) and() (string, []any) {
+	if t.sql == "" {
+		return "", nil
+	}
+	return " AND TraceId IN (" + t.sql + ")", t.args
+}
+
+// attrGroupsClauseWithin is attrGroupsClause whose trace-level lookups are
+// narrowed to scope. Only for a caller whose own WHERE already keeps no row
+// outside scope, so the narrowing cannot change its answer.
+func attrGroupsClauseWithin(primaryMap string, groups [][]LogAttrFilter, from, to time.Time, scope traceScope) (string, []any) {
 	// Sources (#43) are a plain union beside the members' predicate, so
 	// they are compiled apart from it and never reach the gate.
 	var members, sources [][]LogAttrFilter
@@ -3244,7 +3279,7 @@ func attrGroupsClause(primaryMap string, groups [][]LogAttrFilter, from, to time
 		}
 	}
 	if len(sources) > 0 {
-		clause, args := attrGroupsClause(primaryMap, members, from, to)
+		clause, args := attrGroupsClauseWithin(primaryMap, members, from, to, scope)
 		var srcParts []string
 		var srcArgs []any
 		for _, g := range sources {
@@ -3314,7 +3349,7 @@ func attrGroupsClause(primaryMap string, groups [][]LogAttrFilter, from, to time
 		if primaryMap != "SpanAttributes" {
 			anchor, anchorArgs = attrGroupsClause("SpanAttributes", [][]LogAttrFilter{stripDescendants(g)}, time.Time{}, time.Time{})
 		}
-		sub, subArgs := subtreeClause(anchor, anchorArgs, from, to)
+		sub, subArgs := subtreeClauseWithin(anchor, anchorArgs, from, to, scope)
 		if primaryMap == "SpanAttributes" {
 			orParts = append(orParts, sub)
 			args = append(args, subArgs...)
@@ -3328,7 +3363,7 @@ func attrGroupsClause(primaryMap string, groups [][]LogAttrFilter, from, to time
 		return "", nil
 	}
 	clause := "(" + strings.Join(orParts, " OR ") + ")"
-	if gate, gateArgs := allGroupsClause(primaryMap, groupSQL, groupArgs, groupMember, requireAll, from, to); gate != "" {
+	if gate, gateArgs := allGroupsClause(primaryMap, groupSQL, groupArgs, groupMember, requireAll, from, to, scope); gate != "" {
 		clause = "(" + clause + " AND " + gate + ")"
 		args = append(args, gateArgs...)
 	}
@@ -3372,7 +3407,7 @@ func groupMemberOf(g []LogAttrFilter, index int) int {
 //
 // Metrics carry no trace, and a single member is already its own
 // conjunction, so both render nothing and the caller keeps the union.
-func allGroupsClause(primaryMap string, groups []string, args [][]any, members []int, requireAll bool, from, to time.Time) (string, []any) {
+func allGroupsClause(primaryMap string, groups []string, args [][]any, members []int, requireAll bool, from, to time.Time, scope traceScope) (string, []any) {
 	order := make([]int, 0, len(groups))
 	byMember := map[int][]int{}
 	for i, m := range members {
@@ -3400,19 +3435,21 @@ func allGroupsClause(primaryMap string, groups []string, args [][]any, members [
 		}
 		having = append(having, "("+strings.Join(alts, " OR ")+")")
 	}
+	scopeSQL, scopeArgs := scope.and()
 	// The WHERE narrows to the spans that satisfy SOME group before the
 	// grouping, so the pass reads the integration's own traffic rather
 	// than every span in the window.
 	sql := fmt.Sprintf(`TraceId IN (
 		SELECT TraceId FROM traces
-		WHERE Timestamp >= ? AND Timestamp <= ? AND (%s)
+		WHERE Timestamp >= ? AND Timestamp <= ? AND (%s)%s
 		GROUP BY TraceId
 		HAVING %s
-	)`, strings.Join(groups, " OR "), strings.Join(having, " AND "))
+	)`, strings.Join(groups, " OR "), scopeSQL, strings.Join(having, " AND "))
 	out := []any{from, to}
 	for _, a := range args {
 		out = append(out, a...)
 	}
+	out = append(out, scopeArgs...)
 	out = append(out, havingArgs...)
 	return sql, out
 }
@@ -3449,6 +3486,16 @@ const subtreeDepthCap = 512
 // by the window: a child that started outside it is not followed, which is
 // the same edge every windowed query already has.
 func subtreeClause(anchor string, anchorArgs []any, from, to time.Time) (string, []any) {
+	return subtreeClauseWithin(anchor, anchorArgs, from, to, traceScope{})
+}
+
+// subtreeClauseWithin is subtreeClause gathering only the traces in scope.
+// The walk reads every span of every trace holding an anchor, with the
+// anchor's attribute lookups, so over a long window on a busy integration
+// it read nearly the whole table; a read that only counts some traces (the
+// open-error scan counts traces with an error) gathers those alone.
+func subtreeClauseWithin(anchor string, anchorArgs []any, from, to time.Time, scope traceScope) (string, []any) {
+	scopeSQL, scopeArgs := scope.and()
 	sql := fmt.Sprintf(`(TraceId, SpanId) IN (
 		SELECT TraceId, arrayJoin(arrayDistinct(arrayFold(
 		    (acc, _) -> (
@@ -3461,14 +3508,15 @@ func subtreeClause(anchor string, anchorArgs []any, from, to time.Time) (string,
 		           groupArrayIf(SpanId, %[2]s)        AS anchors
 		    FROM traces
 		    WHERE Timestamp >= ? AND Timestamp <= ?
-		      AND TraceId IN (SELECT TraceId FROM traces WHERE Timestamp >= ? AND Timestamp <= ? AND %[2]s)
+		      AND TraceId IN (SELECT TraceId FROM traces WHERE Timestamp >= ? AND Timestamp <= ? AND %[2]s%[3]s)
 		    GROUP BY TraceId
 		)
-	)`, subtreeDepthCap, anchor)
-	args := make([]any, 0, 2*len(anchorArgs)+4)
+	)`, subtreeDepthCap, anchor, scopeSQL)
+	args := make([]any, 0, 2*len(anchorArgs)+4+len(scopeArgs))
 	args = append(args, anchorArgs...)
 	args = append(args, from, to, from, to)
 	args = append(args, anchorArgs...)
+	args = append(args, scopeArgs...)
 	return sql, args
 }
 
