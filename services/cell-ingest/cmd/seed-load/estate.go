@@ -73,16 +73,16 @@ type hop struct {
 
 // flow is one integration (or the platform traffic) as telemetry.
 type flow struct {
-	Index       int
-	Slug        string
-	Name        string
-	Domain      string
-	Kind        flowKind
-	Hops        []hop
-	Weight      float64 // share of all traces, sums to 1 over the estate
-	ErrorRate   float64 // chance a trace fails at some hop
-	DelayRate   float64 // chance one hand-off waits minutes in a queue
-	LostRate    float64 // chance a message stops between two hops, no error
+	Index        int
+	Slug         string
+	Name         string
+	Domain       string
+	Kind         flowKind
+	Hops         []hop
+	Weight       float64 // share of all traces, sums to 1 over the estate
+	ErrorRate    float64 // chance a trace fails at some hop
+	DelayRate    float64 // chance one hand-off waits minutes in a queue
+	LostRate     float64 // chance a message stops between two hops, no error
 	RuleMatchAll bool
 	// FlowKey is the value that tells this flow apart on a shared
 	// service: integration.flow on the ESB, partner.id on the hub.
