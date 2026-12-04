@@ -2736,6 +2736,26 @@ func (h *Handlers) sliceStats(ctx context.Context, slices []store.IntegrationSli
 	return stats
 }
 
+// sliceStatsShared is sliceStats answered from the read another viewer of
+// the list or the dashboard made, when there is one (see
+// store.SliceTraceStatsShared). Only for showing numbers: readers that act
+// on them use sliceStats.
+func (h *Handlers) sliceStatsShared(ctx context.Context, slices []store.IntegrationSlice, from, to time.Time, acks map[string]erroracks.Ack) map[string]store.SliceStat {
+	if len(slices) == 0 {
+		return map[string]store.SliceStat{}
+	}
+	acked := make(map[string]time.Time, len(acks))
+	for name, a := range acks {
+		acked[name] = a.AcknowledgedUntil
+	}
+	stats, err := h.Store.SliceTraceStatsShared(ctx, slices, store.SliceQuery{From: from, To: to, AckedUntil: acked})
+	if err != nil {
+		h.Logger.Warn("integration slice stats failed; slice status reads from members", "err", err, "slices", len(slices))
+		return nil
+	}
+	return stats
+}
+
 // statusWithDelays folds trace-completion delays into an integration's
 // aggregate status. A missed SLA is a failure, so any open delay pulls
 // an otherwise-healthy integration to "errors". It never downgrades

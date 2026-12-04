@@ -20,14 +20,24 @@ type SeriesStat struct {
 	Samples uint64 // spans behind P95Ms; 0 means no span was timed
 }
 
-// seriesTTL is how long one read of a card's sparkline and p95 answers
-// every reader of the same integration, window and environment. Every open
-// dashboard asked for every card's numbers every ten seconds; five people
-// looking at the same cards now cost one read.
+// seriesTTL is how long one read of a card's numbers answers every reader
+// of the same integration, window and environment, for a window of an hour
+// or less. Every open dashboard asked for every card's numbers every ten
+// seconds; five people looking at the same cards now cost one read.
 const seriesTTL = 15 * time.Second
+
+// sharedReadTTL scales seriesTTL with the window: a week's sparkline has
+// buckets seven hours wide and reads a week of spans, so re-reading it
+// every 15 s showed nothing new at the cost of the whole cell. A 240th of
+// the window, between 15 s and 10 minutes: an hour 15 s, a day 6 minutes,
+// a week 10 minutes.
+func sharedReadTTL(window time.Duration) time.Duration {
+	return min(max(window/240, seriesTTL), 10*time.Minute)
+}
 
 type seriesEntry struct {
 	at   time.Time
+	ttl  time.Duration
 	stat SeriesStat
 }
 
@@ -40,13 +50,13 @@ func (c *seriesCache) lookup(key string, now time.Time) (SeriesStat, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.entries[key]
-	if !ok || now.Sub(e.at) >= seriesTTL {
+	if !ok || now.Sub(e.at) >= e.ttl {
 		return SeriesStat{}, false
 	}
 	return SeriesStat{Series: append([]int(nil), e.stat.Series...), P95Ms: e.stat.P95Ms, Samples: e.stat.Samples}, true
 }
 
-func (c *seriesCache) store(key string, stat SeriesStat, now time.Time) {
+func (c *seriesCache) store(key string, stat SeriesStat, ttl time.Duration, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.entries == nil {
@@ -56,12 +66,12 @@ func (c *seriesCache) store(key string, stat SeriesStat, now time.Time) {
 	// ones as new ones arrive so the map does not keep every one ever read.
 	if len(c.entries) > 256 {
 		for k, e := range c.entries {
-			if now.Sub(e.at) >= seriesTTL {
+			if now.Sub(e.at) >= e.ttl {
 				delete(c.entries, k)
 			}
 		}
 	}
-	c.entries[key] = seriesEntry{at: now, stat: stat}
+	c.entries[key] = seriesEntry{at: now, ttl: ttl, stat: stat}
 }
 
 // seriesBuckets lays buckets evenly over [from, to]: their width, and the
@@ -84,7 +94,8 @@ func seriesBuckets(from, to time.Time, buckets int) (step, start int64) {
 // in one query, one aggregation pass per slice, answering from the shared
 // read where another reader asked within seriesTTL. A slice without services
 // gets a zero series. The series has buckets entries; traffic past the last
-// whole bucket counts in the last one.
+// whole bucket counts in the last one. The shared answer is kept for
+// sharedReadTTL of the window.
 func (s *Store) IntegrationSeries(ctx context.Context, slices []IntegrationSlice, from, to time.Time, buckets int) (map[string]SeriesStat, error) {
 	if buckets <= 0 {
 		buckets = 24
@@ -168,7 +179,91 @@ func (s *Store) IntegrationSeries(ctx context.Context, slices []IntegrationSlice
 		if !ok {
 			st = SeriesStat{Series: make([]int, buckets)}
 		}
-		s.series.store(keyOf(sl), st, now)
+		s.series.store(keyOf(sl), st, sharedReadTTL(window), now)
+		out[sl.Key] = st
+	}
+	return out, nil
+}
+
+type sliceStatEntry struct {
+	at   time.Time
+	ttl  time.Duration
+	stat SliceStat
+}
+
+// sliceStatCache shares the list's and dashboard's per-integration counts
+// the way seriesCache shares their sparklines.
+type sliceStatCache struct {
+	mu      sync.Mutex
+	entries map[string]sliceStatEntry
+}
+
+func (c *sliceStatCache) lookup(key string, now time.Time) (SliceStat, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e, ok := c.entries[key]
+	if !ok || now.Sub(e.at) >= e.ttl {
+		return SliceStat{}, false
+	}
+	return e.stat, true
+}
+
+func (c *sliceStatCache) store(key string, stat SliceStat, ttl time.Duration, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = map[string]sliceStatEntry{}
+	}
+	if len(c.entries) > 256 {
+		for k, e := range c.entries {
+			if now.Sub(e.at) >= e.ttl {
+				delete(c.entries, k)
+			}
+		}
+	}
+	c.entries[key] = sliceStatEntry{at: now, ttl: ttl, stat: stat}
+}
+
+// SliceTraceStatsShared is SliceTraceStats for the integration list and the
+// dashboard: each slice's answer is shared by every reader of the same
+// window and environment for sharedReadTTL of the window, and only the
+// slices without one are read. A service's clear-errors watermark is part
+// of the key, so clearing errors shows on the next read rather than after
+// the TTL. Readers that act on the numbers (alerts, export) use
+// SliceTraceStats.
+func (s *Store) SliceTraceStatsShared(ctx context.Context, slices []IntegrationSlice, q SliceQuery) (map[string]SliceStat, error) {
+	now := time.Now()
+	window := q.To.Sub(q.From).Round(time.Second)
+	keyOf := func(sl IntegrationSlice) string {
+		var acks strings.Builder
+		for _, n := range sl.Services {
+			if w, ok := q.AckedUntil[n]; ok {
+				fmt.Fprintf(&acks, "%s=%d,", n, w.UnixNano())
+			}
+		}
+		return fmt.Sprintf("%s|%s|%t|%s|%q|%s|%s", imclickhouse.TableFilterKey(ctx), window, q.ErrorsOnly, sl.Key,
+			strings.Join(sl.Services, "\x00"), groupsKey(sl.Groups), acks.String())
+	}
+	out := make(map[string]SliceStat, len(slices))
+	var todo []IntegrationSlice
+	for _, sl := range slices {
+		if st, ok := s.sliceStats.lookup(keyOf(sl), now); ok {
+			out[sl.Key] = st
+			continue
+		}
+		todo = append(todo, sl)
+	}
+	if len(todo) == 0 {
+		return out, nil
+	}
+	read, err := s.SliceTraceStats(ctx, todo, q)
+	if err != nil {
+		return nil, err
+	}
+	ttl := sharedReadTTL(window)
+	for _, sl := range todo {
+		st := read[sl.Key]
+		s.sliceStats.store(keyOf(sl), st, ttl, now)
 		out[sl.Key] = st
 	}
 	return out, nil

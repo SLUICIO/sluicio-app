@@ -567,7 +567,9 @@ func (h *Handlers) buildIntegrationSummaries(
 	}
 
 	// Every row's slice in one read, then the statuses it was waiting for.
-	if stats := h.sliceStats(r.Context(), slices, tr.From, tr.To, errAcks, false); stats != nil {
+	// Shared between readers of the list and the dashboard, for longer the
+	// longer the window (store.SliceTraceStatsShared).
+	if stats := h.sliceStatsShared(r.Context(), slices, tr.From, tr.To, errAcks); stats != nil {
 		for _, p := range pending {
 			sum := &summaries[p.index]
 			st := stats[sum.Integration.ID.String()]

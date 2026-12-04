@@ -12,7 +12,7 @@ import (
 func TestSeriesCache(t *testing.T) {
 	var c seriesCache
 	now := time.Date(2026, 12, 4, 21, 0, 0, 0, time.UTC)
-	c.store("k", SeriesStat{Series: []int{1, 2}, P95Ms: 80, Samples: 9}, now)
+	c.store("k", SeriesStat{Series: []int{1, 2}, P95Ms: 80, Samples: 9}, seriesTTL, now)
 	got, ok := c.lookup("k", now.Add(seriesTTL-time.Second))
 	if !ok || got.P95Ms != 80 || got.Samples != 9 || len(got.Series) != 2 {
 		t.Fatalf("within the TTL: %+v, %v", got, ok)
@@ -39,5 +39,22 @@ func TestSeriesBuckets(t *testing.T) {
 	}
 	if step, _ := seriesBuckets(to.Add(-10*time.Second), to, 24); step != 1 {
 		t.Errorf("a window shorter than its buckets: step %d, want 1", step)
+	}
+}
+
+// Long windows are kept longer, within bounds.
+func TestSharedReadTTL(t *testing.T) {
+	for _, c := range []struct {
+		window, want time.Duration
+	}{
+		{5 * time.Minute, 15 * time.Second},
+		{time.Hour, 15 * time.Second},
+		{24 * time.Hour, 6 * time.Minute},
+		{7 * 24 * time.Hour, 10 * time.Minute},
+		{30 * 24 * time.Hour, 10 * time.Minute},
+	} {
+		if got := sharedReadTTL(c.window); got != c.want {
+			t.Errorf("%s: %s, want %s", c.window, got, c.want)
+		}
 	}
 }

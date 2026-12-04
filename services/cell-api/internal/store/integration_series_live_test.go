@@ -134,3 +134,47 @@ func rankOf(t *testing.T, conn clickhouse.Conn, sl IntegrationSlice, from, to ti
 	}
 	return r
 }
+
+// The shared card counts equal a live read, are answered from the shared
+// read within its lifetime, and a changed clear-errors watermark reads
+// afresh rather than waiting for it to expire.
+func TestSliceTraceStatsSharedLive(t *testing.T) {
+	addr := os.Getenv("SERIES_PROBE_CH")
+	if addr == "" {
+		t.Skip("set SERIES_PROBE_CH")
+	}
+	ctx := context.Background()
+	conn, err := clickhouse.Open(&clickhouse.Options{Addr: []string{addr}, Auth: clickhouse.Auth{Database: "telemetry"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(conn)
+	var svc string
+	if err := conn.QueryRow(ctx, `SELECT ServiceName FROM traces WHERE Timestamp >= now() - INTERVAL 1 DAY AND StatusCode = 'Error' GROUP BY ServiceName ORDER BY count() DESC LIMIT 1`).Scan(&svc); err != nil {
+		t.Skip("the dev data has no errors in the last day")
+	}
+	to := time.Now().UTC()
+	q := SliceQuery{From: to.Add(-24 * time.Hour), To: to}
+	slices := []IntegrationSlice{{Key: "one", Services: []string{svc}}}
+	live, err := s.SliceTraceStats(ctx, slices, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared, err := s.SliceTraceStatsShared(ctx, slices, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shared["one"] != live["one"] || live["one"].OpenErrorTraces == 0 {
+		t.Fatalf("shared %+v, live %+v", shared["one"], live["one"])
+	}
+	// Clearing the service's errors now: a new key, read at once, and the
+	// open errors are gone.
+	q.AckedUntil = map[string]time.Time{svc: to}
+	cleared, err := s.SliceTraceStatsShared(ctx, slices, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared["one"].OpenErrorTraces != 0 || cleared["one"].ErrorTraces != live["one"].ErrorTraces {
+		t.Errorf("after clearing: %+v", cleared["one"])
+	}
+}
