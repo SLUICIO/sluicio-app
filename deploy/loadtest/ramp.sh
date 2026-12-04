@@ -25,6 +25,7 @@
 # criterion's own limit shows (RAMP_FULL=0 stops at the first). The other
 # dimensions first measure the baseline, and a criterion it already breaks
 # is recorded but not judged: it cannot be the one that dimension breaks.
+# In the metric ramps the users also open an integration's Metrics tab.
 
 set -euo pipefail
 
@@ -114,11 +115,14 @@ estate() {
 # step DIMENSION VALUE USERS [driver flags...]: one measured step; its
 # verdict is the exit status.
 SKIP=""
+# EXTRA are driver flags every step of this ramp takes.
+EXTRA=()
 
 step() {
     local dim="$1" value="$2" users="$3"
     shift 3
     [[ -n "$SKIP" ]] && set -- "$@" -skip "$SKIP"
+    (( ${#EXTRA[@]} )) && set -- "$@" "${EXTRA[@]}"
     local dir="$OUT/ramp-$dim-$TAG"
     mkdir -p "$dir"
     sleep 60 # let the sender reach its rate and the users' first pass go by
@@ -196,6 +200,9 @@ cardinality) values=("${@:-1000 10000 100000 300000 1000000}") ;;
     ;;
 esac
 read -r -a values <<<"${values[*]}"
+# Metric ramps put the Metrics tab in front of the users, so the pages
+# feel the series too, not only ingest.
+case "$dim" in ingest-points | cardinality) EXTRA=(-metrics-tab) ;; esac
 
 full=0
 case "$dim" in volume | users) full="${RAMP_FULL:-1}" ;; esac

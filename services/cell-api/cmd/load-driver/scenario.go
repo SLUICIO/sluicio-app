@@ -171,6 +171,10 @@ type user struct {
 	dashEnvs []string
 	pageEnvs []string
 	ids      []string // the integrations their page cycles through
+	names    map[string]string
+	// metricsTab: on moving to an integration, also open its Metrics tab
+	// (the catalog and the fields, then the first metric's chart).
+	metricsTab bool
 }
 
 func sleep(ctx context.Context, d time.Duration) bool {
@@ -278,12 +282,42 @@ func (u *user) page(ctx context.Context) {
 			}
 			if first {
 				u.c.rec.add("integration page load", time.Since(start), 200, nil)
+				if u.metricsTab {
+					u.metrics(ctx, u.names[id])
+				}
 			}
 			first = false
 			if !sleep(ctx, refreshEvery) {
 				return
 			}
 		}
+	}
+}
+
+// metrics opens an integration's Metrics tab as the browser does
+// (components/metrics/MetricsExplorer.tsx): the catalog beside the fields,
+// then the chart of the first metric listed.
+func (u *user) metrics(ctx context.Context, integration string) {
+	start := time.Now()
+	q := url.QueryEscape(integration)
+	var catalog struct {
+		Metrics []struct {
+			Name string `json:"name"`
+		} `json:"metrics"`
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = u.c.timed(ctx, "metrics fields", fill("/api/v1/metric-fields?range={range}&integration="+q, "", u.window, nil), nil)
+	}()
+	err := u.c.timed(ctx, "metrics catalog", fill("/api/v1/metric-catalog?range={range}&integration="+q+"&limit=100", "", u.window, nil), &catalog)
+	wg.Wait()
+	if err == nil && len(catalog.Metrics) > 0 {
+		_ = u.c.timed(ctx, "metrics chart", fill("/api/v1/metric-series?metric="+url.QueryEscape(catalog.Metrics[0].Name)+"&range={range}", "", u.window, nil), nil)
+	}
+	if ctx.Err() == nil {
+		u.c.rec.add("metrics tab", time.Since(start), 200, nil)
 	}
 }
 

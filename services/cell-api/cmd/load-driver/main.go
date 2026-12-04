@@ -212,6 +212,7 @@ func runCmd(ctx context.Context, args []string) {
 	fs.DurationVar(&lim.dashboardP95, "max-dashboard-p95", 3*time.Second, "a whole dashboard pass at p95 must be faster than this")
 	fs.DurationVar(&lim.pageP95, "max-page-p95", 2*time.Second, "an integration page's detail at p95 must be faster than this")
 	fs.DurationVar(&lim.maxLag, "max-ingest-lag", 30*time.Second, "ingest lag must stay under this")
+	metricsTab := fs.Bool("metrics-tab", false, "each user also opens the integration's Metrics tab and one metric's chart when moving to another integration")
 	skip := fs.String("skip", "", "criteria to record but not judge, comma separated: those a ramp's baseline already breaks")
 	_ = fs.Parse(args)
 	lim.skip = map[string]bool{}
@@ -238,15 +239,18 @@ func runCmd(ctx context.Context, args []string) {
 	}
 	var list struct {
 		Integrations []struct {
-			ID string `json:"id"`
+			ID   string `json:"id"`
+			Name string `json:"name"`
 		} `json:"integrations"`
 	}
 	if _, err := admin.do(ctx, http.MethodGet, "/api/v1/integrations?range=1h&stats=defer&env=", nil, &list); err != nil {
 		log.Fatalf("list integrations: %v", err)
 	}
 	ids := make([]string, len(list.Integrations))
+	names := map[string]string{}
 	for i, in := range list.Integrations {
 		ids[i] = in.ID
+		names[in.ID] = in.Name
 	}
 	if len(ids) == 0 && *users > 0 {
 		log.Fatal("no integrations: run setup first")
@@ -279,7 +283,7 @@ func runCmd(ctx context.Context, args []string) {
 		if err := cl.login(ctx, c.email, c.password); err != nil {
 			log.Fatalf("sign in user %d: %v", n, err)
 		}
-		u := &user{n: n, c: cl, window: *window, dashEnvs: dashEnvs, pageEnvs: pageEnvs, ids: ids}
+		u := &user{n: n, c: cl, window: *window, dashEnvs: dashEnvs, pageEnvs: pageEnvs, ids: ids, names: names, metricsTab: *metricsTab}
 		// Users arrive over the first refresh interval, not all at once.
 		delay := time.Duration(n) * refreshEvery / time.Duration(max(*users, 1))
 		// Two tabs, each with its own app shell.
