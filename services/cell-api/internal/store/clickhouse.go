@@ -21,6 +21,8 @@ import (
 // Store exposes the read queries cell-api needs.
 type Store struct {
 	conn driver.Conn
+
+	errorStats errorStatsCache
 }
 
 // New returns a Store backed by the given ClickHouse connection.

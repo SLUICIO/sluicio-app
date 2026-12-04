@@ -272,7 +272,7 @@ func (h *Handlers) errorsFeed(w http.ResponseWriter, r *http.Request) {
 func (h *Handlers) openServiceErrors(r *http.Request, visible []ServiceSummary) []OpenServiceError {
 	to := time.Now().UTC()
 	from := to.Add(-openErrorLookback)
-	stats, err := h.Store.ErrorTraceStatsByService(r.Context(), from, to)
+	stats, err := h.Store.RecentErrorTraceStats(r.Context(), openErrorLookback)
 	if err != nil {
 		h.Logger.Warn("errors feed: error-stats-by-service failed; skipping open errors", "err", err)
 		return []OpenServiceError{}

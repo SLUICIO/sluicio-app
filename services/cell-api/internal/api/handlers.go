@@ -2397,9 +2397,7 @@ func (h *Handlers) openErrorsInScope(ctx context.Context, orgID uuid.UUID, membe
 	if len(members) == 0 {
 		return out
 	}
-	to := time.Now().UTC()
-	from := to.Add(-openErrorLookback)
-	stats, err := h.Store.ErrorTraceStatsScoped(ctx, members, from, to, groups)
+	stats, err := h.Store.RecentErrorTraceStatsScoped(ctx, members, openErrorLookback, groups)
 	if err != nil {
 		h.Logger.Warn("scoped open-error scan failed; omitting persisted errors", "err", err)
 		return out
@@ -2420,9 +2418,7 @@ func (h *Handlers) openErrorsInScope(ctx context.Context, orgID uuid.UUID, membe
 }
 
 func (h *Handlers) openErrorServices(ctx context.Context, orgID uuid.UUID) map[string]bool {
-	to := time.Now().UTC()
-	from := to.Add(-openErrorLookback)
-	stats, err := h.Store.ErrorTraceStatsByService(ctx, from, to)
+	stats, err := h.Store.RecentErrorTraceStats(ctx, openErrorLookback)
 	if err != nil {
 		h.Logger.Warn("open-error services scan failed; status omits persisted errors", "err", err)
 		return map[string]bool{}
@@ -2452,9 +2448,7 @@ func (h *Handlers) openErrorServices(ctx context.Context, orgID uuid.UUID) map[s
 // acknowledgement logic for exactly one service so the health pill, the
 // Errors page, and the service's health-check view all agree.
 func (h *Handlers) openErrorCount(ctx context.Context, orgID uuid.UUID, service string) uint64 {
-	to := time.Now().UTC()
-	from := to.Add(-openErrorLookback)
-	stats, err := h.Store.ErrorTraceStatsByService(ctx, from, to)
+	stats, err := h.Store.RecentErrorTraceStats(ctx, openErrorLookback)
 	if err != nil {
 		h.Logger.Warn("open-error count scan failed; status omits persisted errors", "err", err, "service", service)
 		return 0

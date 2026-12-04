@@ -128,9 +128,7 @@ func (n *Notifier) notifying(ctx context.Context, ids []uuid.UUID) (on []uuid.UU
 }
 
 func (n *Notifier) once(ctx context.Context) {
-	to := time.Now().UTC()
-	from := to.Add(-n.lookback)
-	stats, err := n.ch.ErrorTraceStatsByService(ctx, from, to)
+	stats, err := n.ch.RecentErrorTraceStats(ctx, n.lookback)
 	if err != nil {
 		n.log.Warn("errornotify: error-stats scan failed", "err", err)
 		return

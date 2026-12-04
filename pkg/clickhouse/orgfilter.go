@@ -72,7 +72,18 @@ func WithTableFilters(ctx context.Context, org string, extra func(table string) 
 		return ctx
 	}
 	val := "{" + strings.Join(parts, ",") + "}"
+	ctx = context.WithValue(ctx, tableFilterKey{}, val)
 	return clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
 		"additional_table_filters": val,
 	}))
+}
+
+type tableFilterKey struct{}
+
+// TableFilterKey is the telemetry filter ctx carries, "" for none. A
+// cache of a read's answer is kept per key, so an answer read for one
+// organization or environment is never handed to another.
+func TableFilterKey(ctx context.Context) string {
+	v, _ := ctx.Value(tableFilterKey{}).(string)
+	return v
 }
