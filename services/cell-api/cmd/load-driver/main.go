@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: FSL-1.1-Apache-2.0
+//
+// Command load-driver configures a load-test cell and puts users on it
+// (deploy/loadtest/README.md).
+//
+//	load-driver setup -setup setup.json            # environment key, integrations, rules, dashboard
+//	load-driver run -users 5 -duration 10m -env production -out step.json
+//
+// setup applies what seed-load wrote: the environment setting, then the
+// configuration bundle, and waits until ClickHouse has finished
+// recomputing the environment columns. -reset deletes the cell's
+// integrations and dashboards first, to change how many there are.
+//
+// run simulates users who keep the dashboard and an integration page open
+// (scenario.go) and reports, per endpoint, p50, p95, p99 and max, and from
+// ClickHouse the CPU seconds, bytes read and the costliest queries of the
+// step. -users 0 measures the cell with nobody reading it: the background
+// work of alert rules, completion rules and the facet pass.
+//
+// It signs in as the seed administrator every fresh cell ships with
+// (admin@sluicio.local / admin, e2e/README.md); the defaults point at the
+// load-test stack, never at a development cell.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"text/tabwriter"
+	"time"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: load-driver setup|run [flags]")
+		os.Exit(2)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	switch os.Args[1] {
+	case "setup":
+		setupCmd(ctx, os.Args[2:])
+	case "run":
+		runCmd(ctx, os.Args[2:])
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command %q\n", os.Args[1])
+		os.Exit(2)
+	}
+}
+
+type common struct {
+	api, ch, email, password string
+}
+
+func commonFlags(fs *flag.FlagSet) *common {
+	c := &common{}
+	fs.StringVar(&c.api, "api", "http://127.0.0.1:18081", "cell-api of the load-test stack")
+	fs.StringVar(&c.ch, "clickhouse", "http://127.0.0.1:18123", "ClickHouse HTTP endpoint of the load-test stack")
+	fs.StringVar(&c.email, "email", "admin@sluicio.local", "user to sign in as")
+	fs.StringVar(&c.password, "password", "admin", "password (the seed administrator's by default)")
+	return c
+}
+
+func setupCmd(ctx context.Context, args []string) {
+	fs := flag.NewFlagSet("setup", flag.ExitOnError)
+	c := commonFlags(fs)
+	path := fs.String("setup", "setup.json", "the file seed-load -setup-out wrote")
+	reset := fs.Bool("reset", false, "delete every integration and dashboard first")
+	_ = fs.Parse(args)
+
+	raw, err := os.ReadFile(*path)
+	if err != nil {
+		log.Fatal(err)
+	}
+	var doc struct {
+		Bundle               json.RawMessage `json:"bundle"`
+		TelemetryEnvironment json.RawMessage `json:"telemetry_environment"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		log.Fatal(err)
+	}
+	cl := newClient(c.api, newRecorder())
+	if err := cl.login(ctx, c.email, c.password); err != nil {
+		log.Fatalf("sign in: %v", err)
+	}
+	if *reset {
+		resetCell(ctx, cl)
+	}
+	if _, err := cl.do(ctx, http.MethodPut, "/api/v1/cell-settings/telemetry-environment", doc.TelemetryEnvironment, nil); err != nil {
+		log.Fatalf("environment setting: %v", err)
+	}
+	var report map[string]any
+	if _, err := cl.do(ctx, http.MethodPost, "/api/v1/settings/config-import?mode=replace", doc.Bundle, &report); err != nil {
+		log.Fatalf("import: %v", err)
+	}
+	if s, ok := report["sections"].(map[string]any); ok {
+		for name, v := range s {
+			b, _ := json.Marshal(v)
+			log.Printf("import %s: %s", name, b)
+		}
+	}
+	ch := newCH(c.ch)
+	for {
+		n, err := ch.pendingMutations(ctx)
+		if err != nil {
+			log.Fatalf("mutations: %v", err)
+		}
+		if n == 0 {
+			break
+		}
+		log.Printf("waiting for %d ClickHouse mutations (environment columns)", n)
+		if !sleep(ctx, 5*time.Second) {
+			return
+		}
+	}
+	log.Print("setup done")
+}
+
+func resetCell(ctx context.Context, cl *apiClient) {
+	var list struct {
+		Integrations []struct {
+			ID string `json:"id"`
+		} `json:"integrations"`
+	}
+	if _, err := cl.do(ctx, http.MethodGet, "/api/v1/integrations?range=1h&stats=defer&env=", nil, &list); err != nil {
+		log.Fatalf("list integrations: %v", err)
+	}
+	for _, in := range list.Integrations {
+		if _, err := cl.do(ctx, http.MethodDelete, "/api/v1/integrations/"+in.ID, nil, nil); err != nil {
+			log.Fatalf("delete integration: %v", err)
+		}
+	}
+	var dashboards []struct {
+		ID string `json:"id"`
+	}
+	if _, err := cl.do(ctx, http.MethodGet, "/api/v1/dashboards", nil, &dashboards); err == nil {
+		for _, d := range dashboards {
+			_, _ = cl.do(ctx, http.MethodDelete, "/api/v1/dashboards/"+d.ID, nil, nil)
+		}
+	}
+	log.Printf("reset: deleted %d integrations, %d dashboards", len(list.Integrations), len(dashboards))
+}
+
+// result is one step, written as JSON for the report.
+type result struct {
+	Label     string          `json:"label"`
+	Users     int             `json:"users"`
+	Envs      []string        `json:"env"`
+	Window    string          `json:"range"`
+	Started   time.Time       `json:"started"`
+	Seconds   float64         `json:"seconds"`
+	Volume    volume          `json:"volume"`
+	Endpoints []endpointStats `json:"endpoints"`
+	CH        stepCost        `json:"clickhouse"`
+}
+
+func runCmd(ctx context.Context, args []string) {
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	c := commonFlags(fs)
+	users := fs.Int("users", 1, "simulated users; 0 measures the idle cell")
+	duration := fs.Duration("duration", 10*time.Minute, "length of the step")
+	env := fs.String("env", "", "environments to read, comma separated (production); empty reads them all")
+	window := fs.String("range", "1h", "time window of the pages")
+	label := fs.String("label", "", "name of the step in the output")
+	out := fs.String("out", "", "write the result as JSON here")
+	_ = fs.Parse(args)
+
+	var envs []string
+	for _, e := range strings.Split(*env, ",") {
+		if e = strings.TrimSpace(e); e != "" {
+			envs = append(envs, e)
+		}
+	}
+	if *label == "" {
+		*label = fmt.Sprintf("%d users, env=%s", *users, *env)
+	}
+	ch := newCH(c.ch)
+	vol, err := ch.volume(ctx)
+	if err != nil {
+		log.Fatalf("clickhouse: %v", err)
+	}
+
+	rec := newRecorder()
+	admin := newClient(c.api, rec)
+	if err := admin.login(ctx, c.email, c.password); err != nil {
+		log.Fatalf("sign in: %v", err)
+	}
+	var list struct {
+		Integrations []struct {
+			ID string `json:"id"`
+		} `json:"integrations"`
+	}
+	if _, err := admin.do(ctx, http.MethodGet, "/api/v1/integrations?range=1h&stats=defer&env=", nil, &list); err != nil {
+		log.Fatalf("list integrations: %v", err)
+	}
+	ids := make([]string, len(list.Integrations))
+	for i, in := range list.Integrations {
+		ids[i] = in.ID
+	}
+	if len(ids) == 0 && *users > 0 {
+		log.Fatal("no integrations: run setup first")
+	}
+
+	cpu0, err := ch.serverCPU(ctx)
+	if err != nil {
+		log.Fatalf("clickhouse: %v", err)
+	}
+	started := time.Now()
+	runCtx, cancel := context.WithTimeout(ctx, *duration)
+	defer cancel()
+	var wg sync.WaitGroup
+	for n := 0; n < *users; n++ {
+		cl := newClient(c.api, rec)
+		if err := cl.login(ctx, c.email, c.password); err != nil {
+			log.Fatalf("sign in user %d: %v", n, err)
+		}
+		u := &user{n: n, c: cl, window: *window, envs: envs, ids: ids}
+		// Users arrive over the first refresh interval, not all at once.
+		delay := time.Duration(n) * refreshEvery / time.Duration(max(*users, 1))
+		wg.Add(2)
+		go func() { defer wg.Done(); sleep(runCtx, delay); u.dashboard(runCtx) }()
+		go func() { defer wg.Done(); sleep(runCtx, delay+refreshEvery/2); u.page(runCtx) }()
+	}
+	log.Printf("%s: %d users for %s over %d integrations (%d spans)", *label, *users, *duration, len(ids), vol.Spans)
+	<-runCtx.Done()
+	wg.Wait()
+	ended := time.Now()
+
+	cpu1, err := ch.serverCPU(context.Background())
+	if err != nil {
+		log.Fatalf("clickhouse: %v", err)
+	}
+	cost, err := ch.cost(context.Background(), started, ended)
+	if err != nil {
+		log.Fatalf("query log: %v", err)
+	}
+	cost.ServerCPUSeconds = round1(cpu1 - cpu0)
+	res := result{
+		Label: *label, Users: *users, Envs: envs, Window: *window, Started: started,
+		Seconds: ended.Sub(started).Seconds(), Volume: vol, Endpoints: rec.summary(), CH: cost,
+	}
+	printResult(res)
+	if *out != "" {
+		b, _ := json.MarshalIndent(res, "", "  ")
+		if err := os.WriteFile(*out, b, 0o644); err != nil {
+			log.Fatal(err)
+		}
+	}
+}
+
+func printResult(r result) {
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', tabwriter.AlignRight)
+	fmt.Fprintf(os.Stdout, "\n%s: %.0fs, %d spans (%d in the last hour)\n", r.Label, r.Seconds, r.Volume.Spans, uint64(r.Volume.SpansPerHr))
+	fmt.Fprintln(w, "endpoint\tcount\terrors\tp50 ms\tp95 ms\tp99 ms\tmax ms\t")
+	for _, e := range r.Endpoints {
+		fmt.Fprintf(w, "%s\t%d\t%d\t%.0f\t%.0f\t%.0f\t%.0f\t\n", e.Endpoint, e.Count, e.Errors, e.P50, e.P95, e.P99, e.Max)
+	}
+	w.Flush()
+	ch := r.CH
+	fmt.Printf("\nClickHouse: %.1f CPU s server-wide (%.2f cores), %.1f CPU s in %d reads (%d failed), %.2f GiB read, peak query memory %.0f MiB\n",
+		ch.ServerCPUSeconds, ch.ServerCPUSeconds/r.Seconds, ch.QueryCPUSeconds, ch.Queries, ch.Failed, ch.ReadBytes/(1<<30), ch.PeakMemory/(1<<20))
+	for _, q := range ch.Top {
+		fmt.Printf("  %5.1f%%  %6.1f CPU s  %5d x  p95 %6.0f ms  %8.1f MiB/q  %s\n",
+			q.CPUShare, q.CPUSeconds, q.Count, q.P95ms, q.ReadBytes/float64(max(q.Count, 1))/(1<<20), trim(q.Sample, 140))
+	}
+	for _, f := range ch.FailedSamples {
+		fmt.Printf("  failed: %s\n", trim(f, 300))
+	}
+}
+
+func trim(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
+}

@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: FSL-1.1-Apache-2.0
+#
+# One command per load-test step (deploy/loadtest/README.md). Run from the
+# repository root.
+#
+#   deploy/loadtest/loadtest.sh up                       # start the stack
+#   deploy/loadtest/loadtest.sh estate 6000000 60        # spans, integrations: data + config
+#   deploy/loadtest/loadtest.sh step 5 production        # users, environment ("" = all)
+#   deploy/loadtest/loadtest.sh down                     # stop it, keep the volumes
+#   deploy/loadtest/loadtest.sh destroy                  # remove it and its data
+#
+# Results go to $LOAD_OUT (default ./loadtest-results, which git ignores:
+# results belong in a report, not in the repository). Step length is $LOAD_DURATION
+# (default 10m); the seed and the environment key are $LOAD_SEED and
+# $LOAD_ENV_KEY.
+
+set -euo pipefail
+
+COMPOSE=(podman compose -p sluicio-load -f deploy/loadtest/docker-compose.yml)
+OUT="${LOAD_OUT:-./loadtest-results}"
+DURATION="${LOAD_DURATION:-10m}"
+SEED="${LOAD_SEED:-1}"
+ENV_KEY="${LOAD_ENV_KEY:-environment}"
+FOLLOW_PID="$OUT/follow.pid"
+
+mkdir -p "$OUT/bin"
+# Built, not `go run`: the live writer runs in the background and must be
+# the process the pid file names.
+go build -o "$OUT/bin/" ./services/cell-ingest/cmd/seed-load ./services/cell-api/cmd/load-driver
+SEED_LOAD="$OUT/bin/seed-load"
+DRIVER="$OUT/bin/load-driver"
+
+stop_follow() {
+    if [[ -f "$FOLLOW_PID" ]]; then
+        kill "$(cat "$FOLLOW_PID")" 2>/dev/null || true
+        rm -f "$FOLLOW_PID"
+    fi
+}
+
+wait_api() {
+    for _ in $(seq 1 90); do
+        curl -fsS http://127.0.0.1:18081/healthz >/dev/null 2>&1 && return 0
+        sleep 2
+    done
+    echo "cell-api did not come up" >&2
+    exit 1
+}
+
+case "${1:-}" in
+up)
+    "${COMPOSE[@]}" up -d --build
+    wait_api
+    ;;
+estate)
+    spans="${2:?spans}"
+    n="${3:-60}"
+    stop_follow
+    "$SEED_LOAD" -no-backfill -integrations "$n" -seed "$SEED" -env-key "$ENV_KEY" -setup-out "$OUT/setup-$n.json"
+    # Configuration first: rows written after the environment key is set
+    # carry the key's column at insert, so nothing is recomputed.
+    "$DRIVER" setup -reset -setup "$OUT/setup-$n.json"
+    "$SEED_LOAD" -truncate -spans "$spans" -integrations "$n" -seed "$SEED" -env-key "$ENV_KEY"
+    # Let merges settle so a step measures reads, not the backfill.
+    "${COMPOSE[@]}" exec -T clickhouse clickhouse-client -q "OPTIMIZE TABLE telemetry.traces FINAL" || true
+    # Live traffic at the same rate keeps the last hour full while steps run.
+    nohup "$SEED_LOAD" -no-backfill -follow -spans "$spans" -integrations "$n" -seed "$SEED" -env-key "$ENV_KEY" \
+        >"$OUT/follow.log" 2>&1 &
+    echo $! >"$FOLLOW_PID"
+    ;;
+step)
+    users="${2:?users}"
+    env="${3:-}"
+    tag="$(date +%H%M%S)-u${users}-${env:-all}"
+    "$DRIVER" run -users "$users" -env "$env" -duration "$DURATION" \
+        -label "${LOAD_LABEL:-$users users, env=${env:-all}}" -out "$OUT/$tag.json" | tee "$OUT/$tag.txt"
+    ;;
+down)
+    stop_follow
+    "${COMPOSE[@]}" stop
+    ;;
+destroy)
+    stop_follow
+    "${COMPOSE[@]}" down -v
+    ;;
+*)
+    sed -n '4,18p' "$0"
+    exit 2
+    ;;
+esac
