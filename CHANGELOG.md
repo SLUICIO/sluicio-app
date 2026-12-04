@@ -3,8 +3,14 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.228 — 2026-12-04
+
+- perf(facets): the background facet pass reads keys on one thread (50f6bb7)
+- perf(environment): resolve the record's environment at insert (2f0f380)
+
 ## v0.11.227 — 2026-12-04
 
+- release v0.11.227 - refresh internal changelog (5c996a7)
 - perf(clickhouse): a skip index on the span status (5d05d55)
 - perf(errors): one open-error scan answers every reader for 15 s (f2258d6)
 
