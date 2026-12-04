@@ -51,7 +51,7 @@ deploy/loadtest/loadtest.sh destroy
 
 Recorded from a browser against the cell, not guessed:
 
-- **Dashboard tab:** the integration list from Postgres (`stats=defer`) beside `/services` and `/systems`, then the numbers ten integrations at a time, one batch after another, with sparkline series; ten seconds after a pass ends, the next.
+- **Dashboard tab:** the integration list from Postgres (`stats=defer`) beside `/services` and `/systems`, then the numbers ten integrations at a time with up to three batches in flight, with sparkline series; ten seconds after a pass ends, the next.
 - **Integration tab:** on opening, the detail, flow, completion firings, error breakdown, environments and tags side by side; every ten seconds the detail, flow and completion firings again; another integration every minute.
 - **Both tabs:** the app shell polls the errors feed and pending proposals once a minute.
 

@@ -7,8 +7,9 @@
 // app shell of each tab polling once a minute.
 //
 // The dashboard reads the names from Postgres, then the numbers a batch
-// of ten integrations at a time, one batch after another, and waits ten
-// seconds after a pass ends before the next (lib/integrationStats.ts).
+// of ten integrations at a time with up to three batches in flight, and
+// waits ten seconds after a pass ends before the next
+// (lib/integrationStats.ts, STATS_BATCH and STATS_CONCURRENCY).
 // The integration page loads its reads side by side, as a browser does,
 // refreshes the ones that auto-refresh every ten seconds, and moves to
 // another integration every minute, so a run reads every kind of
@@ -66,10 +67,11 @@ var shellPoll = []pageRead{
 }
 
 const (
-	statsBatch   = 10
-	refreshEvery = 10 * time.Second
-	switchEvery  = time.Minute
-	shellEvery   = time.Minute
+	statsBatch       = 10
+	statsConcurrency = 3
+	refreshEvery     = 10 * time.Second
+	switchEvery      = time.Minute
+	shellEvery       = time.Minute
 )
 
 // fill puts an integration id, the window and the environments into a
@@ -209,12 +211,7 @@ func (u *user) dashboard(ctx context.Context) {
 			for i, in := range list.Integrations {
 				ids[i] = in.ID
 			}
-			for _, b := range batches(ids, statsBatch) {
-				path := fill("/api/v1/integrations/stats?ids="+url.QueryEscape(strings.Join(b, ","))+"&range={range}&series=1{env}", "", u.window, u.dashEnvs)
-				if u.c.timed(ctx, "dashboard stats batch", path, nil) == context.Canceled {
-					return
-				}
-			}
+			u.statsPass(ctx, batches(ids, statsBatch))
 		}
 		if ctx.Err() != nil {
 			return
@@ -226,6 +223,34 @@ func (u *user) dashboard(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// statsPass asks for the batches in order, statsConcurrency at a time,
+// as fillStatsInBatches does: each of a few workers takes the next batch
+// when its last one answers.
+func (u *user) statsPass(ctx context.Context, bs [][]string) {
+	var mu sync.Mutex
+	next := 0
+	var wg sync.WaitGroup
+	for w := 0; w < min(statsConcurrency, len(bs)); w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ctx.Err() == nil {
+				mu.Lock()
+				if next >= len(bs) {
+					mu.Unlock()
+					return
+				}
+				b := bs[next]
+				next++
+				mu.Unlock()
+				path := fill("/api/v1/integrations/stats?ids="+url.QueryEscape(strings.Join(b, ","))+"&range={range}&series=1{env}", "", u.window, u.dashEnvs)
+				_ = u.c.timed(ctx, "dashboard stats batch", path, nil)
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 // page runs the integration tab until ctx ends.
