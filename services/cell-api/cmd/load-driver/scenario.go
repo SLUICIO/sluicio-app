@@ -165,6 +165,9 @@ type user struct {
 	n      int
 	c      *apiClient
 	window string
+	// dashWindow is the dashboard's own range; a dashboard can be set to
+	// a day or a week while a page reads the last hour.
+	dashWindow string
 	// dashEnvs are the dashboard's environments (its own setting, all by
 	// default), pageEnvs the integration page's (production by default:
 	// a page opens on the production environments).
@@ -205,10 +208,10 @@ func (u *user) dashboard(ctx context.Context) {
 			wg.Add(1)
 			go func(r pageRead) {
 				defer wg.Done()
-				_ = u.c.timed(ctx, r.Label, fill(r.Path, "", u.window, nil), nil)
+				_ = u.c.timed(ctx, r.Label, fill(r.Path, "", u.dashWindow, nil), nil)
 			}(r)
 		}
-		err := u.c.timed(ctx, "dashboard list", fill("/api/v1/integrations?range={range}&stats=defer{env}", "", u.window, u.dashEnvs), &list)
+		err := u.c.timed(ctx, "dashboard list", fill("/api/v1/integrations?range={range}&stats=defer{env}", "", u.dashWindow, u.dashEnvs), &list)
 		wg.Wait()
 		if err == nil && list.StatsPending {
 			ids := make([]string, len(list.Integrations))
@@ -249,7 +252,7 @@ func (u *user) statsPass(ctx context.Context, bs [][]string) {
 				b := bs[next]
 				next++
 				mu.Unlock()
-				path := fill("/api/v1/integrations/stats?ids="+url.QueryEscape(strings.Join(b, ","))+"&range={range}&series=1{env}", "", u.window, u.dashEnvs)
+				path := fill("/api/v1/integrations/stats?ids="+url.QueryEscape(strings.Join(b, ","))+"&range={range}&series=1{env}", "", u.dashWindow, u.dashEnvs)
 				_ = u.c.timed(ctx, "dashboard stats batch", path, nil)
 			}
 		}()

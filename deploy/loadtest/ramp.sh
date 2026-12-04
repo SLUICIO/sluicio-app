@@ -26,6 +26,7 @@
 # dimensions first measure the baseline, and a criterion it already breaks
 # is recorded but not judged: it cannot be the one that dimension breaks.
 # In the metric ramps the users also open an integration's Metrics tab.
+# RAMP_EXTRA passes more driver flags, e.g. RAMP_EXTRA="-dashboard-range 24h".
 
 set -euo pipefail
 
@@ -216,6 +217,9 @@ read -r -a values <<<"${values[*]}"
 # Metric ramps put the Metrics tab in front of the users, so the pages
 # feel the series too, not only ingest.
 case "$dim" in ingest-points | cardinality) EXTRA=(-metrics-tab) ;; esac
+# RAMP_EXTRA adds driver flags to every step, e.g. "-dashboard-range 24h".
+# shellcheck disable=SC2206
+[[ -n "${RAMP_EXTRA:-}" ]] && EXTRA+=(${RAMP_EXTRA})
 
 full=0
 case "$dim" in volume | users) full="${RAMP_FULL:-1}" ;; esac

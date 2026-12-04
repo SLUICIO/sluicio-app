@@ -217,6 +217,7 @@ type result struct {
 	DashEnvs  []string             `json:"dashboard_env"`
 	PageEnvs  []string             `json:"page_env"`
 	Window    string               `json:"range"`
+	DashRange string               `json:"dashboard_range,omitempty"`
 	Started   time.Time            `json:"started"`
 	Seconds   float64              `json:"seconds"`
 	Volume    volume               `json:"volume"`
@@ -241,6 +242,7 @@ func runCmd(ctx context.Context, args []string) {
 	dashEnv := fs.String("dashboard-env", "", "environments the dashboard reads, comma separated; empty reads them all, as a new dashboard does")
 	pageEnv := fs.String("page-env", "production", "environments the integration page reads; production is what a page opens on")
 	window := fs.String("range", "1h", "time window of the pages")
+	dashWindow := fs.String("dashboard-range", "", "time window of the dashboard, when it differs from -range (24h, 7d)")
 	label := fs.String("label", "", "name of the step in the output")
 	out := fs.String("out", "", "write the result as JSON here")
 	runtime := fs.String("runtime", "podman", "container runtime to sample stats from")
@@ -321,7 +323,11 @@ func runCmd(ctx context.Context, args []string) {
 		if err := cl.login(ctx, c.email, c.password); err != nil {
 			log.Fatalf("sign in user %d: %v", n, err)
 		}
-		u := &user{n: n, c: cl, window: *window, dashEnvs: dashEnvs, pageEnvs: pageEnvs, ids: ids, names: names, metricsTab: *metricsTab}
+		dw := *dashWindow
+		if dw == "" {
+			dw = *window
+		}
+		u := &user{n: n, c: cl, window: *window, dashWindow: dw, dashEnvs: dashEnvs, pageEnvs: pageEnvs, ids: ids, names: names, metricsTab: *metricsTab}
 		// Users arrive over the first refresh interval, not all at once.
 		delay := time.Duration(n) * refreshEvery / time.Duration(max(*users, 1))
 		// Two tabs, each with its own app shell.
@@ -376,7 +382,7 @@ func runCmd(ctx context.Context, args []string) {
 	lag, parts := smp.lag, smp.parts
 	smp.mu.Unlock()
 	res := result{
-		Label: *label, Users: *users, DashEnvs: dashEnvs, PageEnvs: pageEnvs, Window: *window, Started: started,
+		Label: *label, Users: *users, DashEnvs: dashEnvs, PageEnvs: pageEnvs, Window: *window, DashRange: *dashWindow, Started: started,
 		Seconds: ended.Sub(started).Seconds(), Volume: vol, Endpoints: rec.summary(), CH: cost, Load: loads(), Timeline: rec.timeline,
 		Jobs: jobs, Overlap: overlaps(rec.timeline, bg),
 		Ingest: ingestDelta, Parts: parts, Lag: lag, Runs: map[string]string{},

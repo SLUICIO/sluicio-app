@@ -28,6 +28,9 @@ type jobClass struct {
 }
 
 var jobClasses = []jobClass{
+	// internal/rollup: every integration's traffic per hour into
+	// integration_hourly, the closing hours and history a day at a time.
+	{"hourly rollups", `query_kind = 'Insert' AND position(query, 'integration_hourly') > 0`, true},
 	// catalog.Reconciler, every FacetInterval (15 min), 14 days:
 	// store.IntegrationProfile and the service profile.
 	{"facet pass (15 min)", `position(query, 'AS io_facets') > 0`, true},

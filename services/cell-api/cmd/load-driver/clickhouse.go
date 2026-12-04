@@ -96,8 +96,9 @@ type queryCost struct {
 func chTime(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05") }
 
 // telemetryReads keeps the query log to reads of the telemetry tables,
-// so this program's own bookkeeping queries are left out.
-const telemetryReads = `query_kind = 'Select' AND has(databases, 'telemetry') AND query NOT LIKE '%system.query_log%'`
+// and the hourly rollups' INSERT ... SELECT, which is a read too, so this
+// program's own bookkeeping queries and ingest's inserts are left out.
+const telemetryReads = `(query_kind = 'Select' OR (query_kind = 'Insert' AND position(query, 'integration_hourly') > 0)) AND has(databases, 'telemetry') AND query NOT LIKE '%system.query_log%'`
 
 func (c chClient) cost(ctx context.Context, from, to time.Time) (stepCost, error) {
 	var sc stepCost
