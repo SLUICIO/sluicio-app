@@ -29,6 +29,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -251,11 +252,11 @@ func writeDay(ctx context.Context, store *ingest.Store, est estate, cfg config, 
 		if len(buf) == 0 {
 			return nil
 		}
-		if err := store.InsertSpans(ctx, buf); err != nil {
+		if err := retry(ctx, func() error { return store.InsertSpans(ctx, buf) }); err != nil {
 			return err
 		}
 		lbuf = g.logs(buf, lbuf[:0])
-		if err := store.InsertLogs(ctx, lbuf); err != nil {
+		if err := retry(ctx, func() error { return store.InsertLogs(ctx, lbuf) }); err != nil {
 			return err
 		}
 		spans += len(buf)
@@ -282,7 +283,7 @@ func writeDay(ctx context.Context, store *ingest.Store, est estate, cfg config, 
 	for t := d; t.Before(d.Add(24*time.Hour)) && t.Before(end); t = t.Add(cfg.metricInterval) {
 		mbuf = g.metrics(services, envs[0].Value, t, d, mbuf)
 		if len(mbuf) >= batchSpans {
-			if err := store.InsertMetrics(ctx, mbuf); err != nil {
+			if err := retry(ctx, func() error { return store.InsertMetrics(ctx, mbuf) }); err != nil {
 				return 0, 0, 0, err
 			}
 			metrics += len(mbuf)
@@ -290,12 +291,37 @@ func writeDay(ctx context.Context, store *ingest.Store, est estate, cfg config, 
 		}
 	}
 	if len(mbuf) > 0 {
-		if err := store.InsertMetrics(ctx, mbuf); err != nil {
+		if err := retry(ctx, func() error { return store.InsertMetrics(ctx, mbuf) }); err != nil {
 			return 0, 0, 0, err
 		}
 		metrics += len(mbuf)
 	}
 	return spans, logs, metrics, nil
+}
+
+// retry repeats an insert ClickHouse refused for want of memory or for
+// too many parts, as a collector's retry would, after a pause that lets
+// the merges catch up. A ClickHouse held to 3 GB refuses a backfill now
+// and then while its merges of map-heavy parts run, and the insert of one
+// block either lands whole or not at all, so trying again is safe.
+func retry(ctx context.Context, insert func() error) error {
+	var err error
+	for attempt := 1; attempt <= 10; attempt++ {
+		if err = insert(); err == nil {
+			return nil
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "code: 241") && !strings.Contains(msg, "code: 252") {
+			return err
+		}
+		log.Printf("insert refused (%s), retrying in %ds", strings.SplitN(msg, ",", 2)[0], 5*attempt)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(5*attempt) * time.Second):
+		}
+	}
+	return err
 }
 
 // live writes traffic as it happens, every ten seconds, at the average

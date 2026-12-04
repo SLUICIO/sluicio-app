@@ -89,6 +89,15 @@ settle() {
     log "merges still running after ten minutes"
 }
 
+# die stops the ramp. estate runs inside "if apply", where bash ignores
+# set -e, so a failed write must stop it by hand: measuring a half-written
+# estate would report a volume the cell never held.
+die() {
+    log "$*"
+    stop_sender
+    exit 1
+}
+
 # estate SPANS INTEGRATIONS: make the stored history SPANS spans over 30
 # days for INTEGRATIONS integrations. More spans than stored are appended
 # (new traces, a fresh data seed); fewer, or other integrations, rewrite it.
@@ -97,16 +106,16 @@ estate() {
     read -r cur ncur dseed <<<"$(state)"
     stop_sender
     if [[ "$n" != "$ncur" ]]; then
-        "$SEED_LOAD" -no-backfill -integrations "$n" -seed "$SEED" -env-key "$ENV_KEY" -setup-out "$OUT/setup-$n.json"
-        "$DRIVER" setup -reset -setup "$OUT/setup-$n.json"
+        "$SEED_LOAD" -no-backfill -integrations "$n" -seed "$SEED" -env-key "$ENV_KEY" -setup-out "$OUT/setup-$n.json" || die "setup file failed"
+        "$DRIVER" setup -reset -setup "$OUT/setup-$n.json" || die "setup failed"
         cur=0
     fi
     if (( want > cur )) && (( cur > 0 )); then
         log "appending $((want - cur)) spans to $cur"
-        "$SEED_LOAD" -spans "$((want - cur))" -integrations "$n" -seed "$SEED" -data-seed "$dseed" -env-key "$ENV_KEY"
+        "$SEED_LOAD" -spans "$((want - cur))" -integrations "$n" -seed "$SEED" -data-seed "$dseed" -env-key "$ENV_KEY" || die "appending to $want spans failed"
     elif (( want != cur )); then
         log "writing $want spans afresh"
-        "$SEED_LOAD" -truncate -spans "$want" -integrations "$n" -seed "$SEED" -data-seed "$dseed" -env-key "$ENV_KEY"
+        "$SEED_LOAD" -truncate -spans "$want" -integrations "$n" -seed "$SEED" -data-seed "$dseed" -env-key "$ENV_KEY" || die "writing $want spans failed"
     fi
     echo "$want $n $((dseed + 1))" >"$STATE"
     settle
