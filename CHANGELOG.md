@@ -3,8 +3,13 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.236 — 2026-12-04
+
+- test(integrations): a clone does not copy the rollup state (2bbd88f)
+
 ## v0.11.235 — 2026-12-04
 
+- release v0.11.235 - refresh internal changelog (eda2820)
 - feat(usage): the usage report becomes the Usage page (c3f0c81)
 - feat(dashboard): hourly rollups for a day or more of an integration (ee3a67f)
 
