@@ -5,6 +5,7 @@
 //
 //	load-driver setup -setup setup.json            # environment key, integrations, rules, dashboard
 //	load-driver run -users 5 -duration 10m -dashboard-env production -out step.json
+//	load-driver warm                                # fill the per-day caches before a step
 //
 // setup applies what seed-load wrote: the environment setting, then the
 // configuration bundle, and waits until ClickHouse has finished
@@ -49,6 +50,8 @@ func main() {
 		setupCmd(ctx, os.Args[2:])
 	case "run":
 		runCmd(ctx, os.Args[2:])
+	case "warm":
+		warmCmd(ctx, os.Args[2:])
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", os.Args[1])
 		os.Exit(2)
@@ -170,6 +173,41 @@ func resetCell(ctx context.Context, cl *apiClient) {
 		}
 	}
 	log.Printf("reset: deleted %d integrations, %d dashboards", len(list.Integrations), len(dashboards))
+}
+
+// warmCmd reads what a cell keeps per day once for every integration: the
+// open-error history (store.errorHistoryCache) is read in full the first
+// time a scope is asked for after a restart or after midnight UTC, and
+// once a day after that. A step measures the cell in its steady state,
+// so the one-time read happens here, not inside a step.
+func warmCmd(ctx context.Context, args []string) {
+	fs := flag.NewFlagSet("warm", flag.ExitOnError)
+	c := commonFlags(fs)
+	window := fs.String("range", "1h", "time window of the pages")
+	pageEnv := fs.String("page-env", "production", "environments the integration page reads")
+	_ = fs.Parse(args)
+	cl := newClient(c.api, newRecorder())
+	if err := cl.login(ctx, c.email, c.password); err != nil {
+		log.Fatalf("sign in: %v", err)
+	}
+	var list struct {
+		Integrations []struct {
+			ID string `json:"id"`
+		} `json:"integrations"`
+	}
+	if _, err := cl.do(ctx, http.MethodGet, "/api/v1/integrations?range=1h&stats=defer&env=", nil, &list); err != nil {
+		log.Fatalf("list integrations: %v", err)
+	}
+	start := time.Now()
+	envs := splitEnvs(*pageEnv)
+	_, _ = cl.do(ctx, http.MethodGet, "/api/v1/errors?range=1h", nil, nil)
+	failed := 0
+	for _, in := range list.Integrations {
+		if _, err := cl.do(ctx, http.MethodGet, fill("/api/v1/integrations/{id}?range={range}{env}", in.ID, *window, envs), nil, nil); err != nil {
+			failed++
+		}
+	}
+	log.Printf("warm: read %d integrations in %s (%d failed)", len(list.Integrations), time.Since(start).Round(time.Second), failed)
 }
 
 // result is one step, written as JSON for the report.

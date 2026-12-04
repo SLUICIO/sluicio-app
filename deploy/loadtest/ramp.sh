@@ -134,6 +134,10 @@ step() {
     (( ${#EXTRA[@]} )) && set -- "$@" "${EXTRA[@]}"
     local dir="$OUT/ramp-$dim-$TAG"
     mkdir -p "$dir"
+    # What the cell reads once a day per scope (the open-error history) is
+    # read here, not in the step: a step measures the steady state, and a
+    # ramp crosses restarts and midnight UTC.
+    "$DRIVER" warm >&2 || true
     sleep 60 # let the sender reach its rate and the users' first pass go by
     local rc=0
     "$DRIVER" run -users "$users" -duration "$STEP" -ingest-stats "$STATS" -label "$dim=$value ($TAG)" \
