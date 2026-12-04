@@ -31,6 +31,21 @@ func TestEnvironmentExpr(t *testing.T) {
 		t.Errorf("custom key on spans:\n got %s\nwant %s", got, want)
 	}
 
+	// Once every stored part holds the key, it is read from its columns
+	// (#47); a different key still reads the maps.
+	k := "environment"
+	envColumnsKey.Store(&k)
+	t.Cleanup(func() { envColumnsKey.Store(nil) })
+	want = "coalesce(nullIf(KeyResourceEnvironment, ''), nullIf(Environment, ''), nullIf(KeyRecordEnvironment, ''), nullIf(RecordEnvironment, ''), '')"
+	if got := EnvironmentExprIn(SpansPrimaryMap); got != want {
+		t.Errorf("materialized key:\n got %s\nwant %s", got, want)
+	}
+	SetEnvironmentConfig(EnvironmentConfig{Key: "env"})
+	if got := EnvironmentExprIn(SpansPrimaryMap); !strings.Contains(got, "ResourceAttributes['env']") || strings.Contains(got, "KeyResourceEnvironment") {
+		t.Errorf("a key the columns do not hold is read from them: %s", got)
+	}
+	envColumnsKey.Store(nil)
+
 	// Aliases are case-insensitive on the way in, and a hostile setting
 	// cannot break out of its literal.
 	SetEnvironmentConfig(EnvironmentConfig{Aliases: map[string]string{"PRD": "production", "it's": "x'); DROP"}})

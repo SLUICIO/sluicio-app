@@ -459,6 +459,28 @@ func main() {
 		store.SetEnvironmentConfig(store.EnvironmentConfig{Key: te.Key, Aliases: te.Aliases})
 		envrole.Set(envrole.Config{Roles: te.Roles})
 	}
+	// A configured environment key is materialized so reads need not open
+	// the attribute maps (#47). The pass recomputes stored data when the key
+	// changes and switches reads over once that is done; until then they
+	// read the maps. Cheap when nothing changed, so it simply runs often.
+	go func() {
+		ready := false
+		for {
+			ok, err := chStore.SyncEnvironmentColumns(ctx)
+			switch {
+			case err != nil:
+				logger.Warn("environment columns not synced; reads use the attribute maps", "err", err)
+			case ok && !ready:
+				logger.Info("environment key read from its materialized columns")
+			}
+			ready = ok
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(30 * time.Second):
+			}
+		}
+	}()
 
 	// Two windows, not one (issue #26). The pass PROFILES fourteen days,
 	// which bounds a ClickHouse read that runs every FacetInterval; a

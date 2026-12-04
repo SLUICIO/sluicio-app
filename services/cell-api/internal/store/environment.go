@@ -125,14 +125,25 @@ const recordEnvironmentColumn = "RecordEnvironment"
 // table.
 func EnvironmentExprIn(primaryMap string) string {
 	c := CurrentEnvironmentConfig()
-	var parts []string
+	// The configured key is read from its materialized columns once every
+	// stored part holds it (SyncEnvironmentColumns), and from the maps
+	// until then: right either way, and the columns spare every read with
+	// an environment selected from opening two maps per row.
+	keyRes, keyRec := "", ""
 	if c.Key != "" {
-		parts = append(parts, "nullIf(ResourceAttributes["+sqlString(c.Key)+"], '')")
+		keyRes, keyRec = "ResourceAttributes["+sqlString(c.Key)+"]", primaryMap+"["+sqlString(c.Key)+"]"
+		if envColumnsReadyFor(c.Key) {
+			keyRes, keyRec = keyResourceEnvColumn, keyRecordEnvColumn
+		}
+	}
+	var parts []string
+	if keyRes != "" {
+		parts = append(parts, "nullIf("+keyRes+", '')")
 	}
 	parts = append(parts, "nullIf(Environment, '')")
 	if primaryMap != "" {
 		if c.Key != "" {
-			parts = append(parts, "nullIf("+primaryMap+"["+sqlString(c.Key)+"], '')")
+			parts = append(parts, "nullIf("+keyRec+", '')")
 		}
 		// OpenTelemetry's keys on the record are materialized at insert
 		// (migration 0013), so a cell without a configured key resolves
