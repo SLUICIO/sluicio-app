@@ -3,8 +3,14 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.234 — 2026-12-04
+
+- perf(dashboard): keep long windows' card numbers longer (25a3dfa)
+- perf(dashboard): one read for every card's sparkline and p95, shared (a1f83a6)
+
 ## v0.11.233 — 2026-12-04
 
+- release v0.11.233 - refresh internal changelog (09c9fc8)
 - fix(errors): key the scoped open-error cache by the predicate's value (e296b9c)
 
 ## v0.11.232 — 2026-12-04
