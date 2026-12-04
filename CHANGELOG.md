@@ -3,8 +3,14 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
-## v0.11.226 — 2026-12-03
+## v0.11.227 — 2026-12-04
 
+- perf(clickhouse): a skip index on the span status (5d05d55)
+- perf(errors): one open-error scan answers every reader for 15 s (f2258d6)
+
+## v0.11.226 — 2026-12-04
+
+- release v0.11.226 - refresh internal changelog (336d378)
 - feat(trace-completion): a rule for all environments, or only some (854ea92)
 - fix(alerts): pausing a check keeps its environments, system and source (e05f813)
 - fix(auth): the setup page keeps the code from its link (b1307a6)
