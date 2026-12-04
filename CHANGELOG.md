@@ -3,8 +3,13 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.232 — 2026-12-04
+
+- perf(errors): read the open-error window's past days once a day (9cb3d3b)
+
 ## v0.11.231 — 2026-12-04
 
+- release v0.11.231 - refresh internal changelog (7dee67e)
 - perf(errors): the scoped open-error scan gathers only traces with errors (516b6b3)
 
 ## v0.11.230 — 2026-12-04
