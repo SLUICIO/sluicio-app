@@ -121,6 +121,21 @@ func (s *Store) IntegrationSeries(ctx context.Context, slices []IntegrationSlice
 	if len(todo) == 0 {
 		return out, nil
 	}
+	ttl := sharedReadTTL(window)
+	// A day or more comes from the hourly rollups where they cover it.
+	rolled, todo, err := s.readRollups(ctx, todo, from, to, buckets)
+	if err != nil {
+		return nil, err
+	}
+	for _, sl := range slices {
+		if st, ok := rolled[sl.Key]; ok {
+			s.series.store(keyOf(sl), st.SeriesStat, ttl, now)
+			out[sl.Key] = st.SeriesStat
+		}
+	}
+	if len(todo) == 0 {
+		return out, nil
+	}
 
 	step, start := seriesBuckets(from, to, buckets)
 	// Whole buckets up to and past to, so traffic between the last full
@@ -179,7 +194,7 @@ func (s *Store) IntegrationSeries(ctx context.Context, slices []IntegrationSlice
 		if !ok {
 			st = SeriesStat{Series: make([]int, buckets)}
 		}
-		s.series.store(keyOf(sl), st, sharedReadTTL(window), now)
+		s.series.store(keyOf(sl), st, ttl, now)
 		out[sl.Key] = st
 	}
 	return out, nil
@@ -256,11 +271,42 @@ func (s *Store) SliceTraceStatsShared(ctx context.Context, slices []IntegrationS
 	if len(todo) == 0 {
 		return out, nil
 	}
+	ttl := sharedReadTTL(window)
+	// A day or more: the traffic comes from the hourly rollups where they
+	// cover it, and only the error side (open errors, the newest one) is
+	// read from spans, which reads the error traces alone.
+	rolled, live, err := s.readRollups(ctx, todo, q.From, q.To, 24)
+	if err != nil {
+		return nil, err
+	}
+	if len(rolled) > 0 {
+		var rolledSlices []IntegrationSlice
+		for _, sl := range todo {
+			if _, ok := rolled[sl.Key]; ok {
+				rolledSlices = append(rolledSlices, sl)
+			}
+		}
+		eq := q
+		eq.ErrorsOnly = true
+		errs, err := s.SliceTraceStats(ctx, rolledSlices, eq)
+		if err != nil {
+			return nil, err
+		}
+		for _, sl := range rolledSlices {
+			st := errs[sl.Key]
+			st.Traces, st.ErrorTraces = rolled[sl.Key].Traces, rolled[sl.Key].ErrorTraces
+			s.sliceStats.store(keyOf(sl), st, ttl, now)
+			out[sl.Key] = st
+		}
+		todo = live
+	}
+	if len(todo) == 0 {
+		return out, nil
+	}
 	read, err := s.SliceTraceStats(ctx, todo, q)
 	if err != nil {
 		return nil, err
 	}
-	ttl := sharedReadTTL(window)
 	for _, sl := range todo {
 		st := read[sl.Key]
 		s.sliceStats.store(keyOf(sl), st, ttl, now)

@@ -177,7 +177,21 @@ func sliceTraceStatsSQL(slices []IntegrationSlice, q SliceQuery) (string, []any)
 		if q.ErrorsOnly {
 			where += " AND StatusCode = 'Error'"
 		}
-		attrSQL, attrArgs := attrGroupsClause("SpanAttributes", sl.Groups, q.From, q.To)
+		var scope traceScope
+		if q.ErrorsOnly {
+			// Only error spans are counted, so the predicate's trace-level
+			// lookups (the descendant walk, the all-members gate) gather
+			// the traces with an error in the members alone.
+			scopeArgs := []any{q.From, q.To}
+			for _, n := range sl.Services {
+				scopeArgs = append(scopeArgs, n)
+			}
+			scope = traceScope{
+				sql:  "SELECT TraceId FROM traces WHERE Timestamp >= ? AND Timestamp <= ? AND StatusCode = 'Error' AND ServiceName IN (" + strings.Join(ph, ",") + ")",
+				args: scopeArgs,
+			}
+		}
+		attrSQL, attrArgs := attrGroupsClauseWithin("SpanAttributes", sl.Groups, q.From, q.To, scope)
 		if attrSQL != "" {
 			where += " AND " + attrSQL
 		}

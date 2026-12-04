@@ -87,6 +87,7 @@ import (
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/payloadlinks"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/proposals"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/retention"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/rollup"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/schemas"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/servicefacets"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/servicemeta"
@@ -499,6 +500,25 @@ func main() {
 	}
 	go catalogReconciler.Run(bgCtx)
 	logger.Info("catalog reconciler started")
+
+	// Every integration's traffic per hour, so a day or a week on the list
+	// and the dashboard reads hours instead of spans (internal/rollup).
+	rollupWorker := &rollup.Worker{
+		CH: chStore, State: rollup.PGState{Pool: pg}, Org: integrations.DefaultOrgID, Log: logger,
+		Retention: catalogReconciler.FacetRetention,
+		Scopes: func(ctx context.Context) ([]rollup.Scope, error) {
+			scopes, err := handlers.IntegrationScopes(ctx, integrations.DefaultOrgID)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]rollup.Scope, 0, len(scopes))
+			for _, sc := range scopes {
+				out = append(out, rollup.Scope{ID: sc.ID, Services: sc.Services, Groups: sc.Groups})
+			}
+			return out, nil
+		},
+	}
+	go rollupWorker.Run(bgCtx)
 
 	// Background alerting: evaluate metric rules and deliver firings to
 	// channels. Shares the ClickHouse + Postgres stores; stops with ctx.

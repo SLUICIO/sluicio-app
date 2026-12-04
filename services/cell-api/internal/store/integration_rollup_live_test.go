@@ -1,0 +1,200 @@
+//go:build liveprobe
+
+// SPDX-License-Identifier: FSL-1.1-Apache-2.0
+//
+// The hourly rollups against a real ClickHouse: three days of traffic are
+// rolled up, and the list's and dashboard's numbers read from the rollups
+// must match those read from the spans: the sparkline, the counts (within
+// uniq's error), the open errors exactly, the p95 by rank, with and without
+// an environment selected and with descendants. Needs a server it may
+// create a database on.
+//
+//	ROLLUP_PROBE_CH=localhost:9000 go test -tags liveprobe \
+//	  ./services/cell-api/internal/store/ -run TestRollupLive -v
+
+package store
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ClickHouse/clickhouse-go/v2"
+
+	imclickhouse "github.com/sluicio/sluicio-app/pkg/clickhouse"
+)
+
+func TestRollupLive(t *testing.T) {
+	addr := os.Getenv("ROLLUP_PROBE_CH")
+	if addr == "" {
+		t.Skip("set ROLLUP_PROBE_CH")
+	}
+	t.Cleanup(func() { rollupCoverageMap.Store(nil) })
+	ctx := context.Background()
+	admin, err := clickhouse.Open(&clickhouse.Options{Addr: []string{addr}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := "rollup_probe_" + strings.ReplaceAll(time.Now().Format("150405.000000"), ".", "")
+	if err := admin.Exec(ctx, "CREATE DATABASE "+db); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Exec(context.Background(), "DROP DATABASE "+db) })
+	conn, err := clickhouse.Open(&clickhouse.Options{Addr: []string{addr}, Auth: clickhouse.Auth{Database: db}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := imclickhouse.Migrate(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	s := New(conn)
+	const org = "11111111-2222-3333-4444-555555555555"
+	octx := imclickhouse.WithOrgFilter(ctx, org)
+
+	// Every 5 minutes for three days: hub (route /orders or /stock) with a
+	// worker span below it; every 13th trace fails in the worker; odd
+	// traces run in test, even ones in production; durations spread.
+	now := time.Now().UTC()
+	start := now.Add(-72 * time.Hour).Truncate(time.Hour)
+	batch, err := conn.PrepareBatch(ctx, `INSERT INTO traces (Timestamp, TraceId, SpanId, ParentSpanId, SpanName, ServiceName, ResourceAttributes, SpanAttributes, StatusCode, DurationNs, OrganizationId)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := 0
+	for ts := start; ts.Before(now); ts = ts.Add(5 * time.Minute) {
+		trace := fmt.Sprintf("rollup-%d", i)
+		env := map[string]string{"deployment.environment.name": "production"}
+		if i%2 == 1 {
+			env = map[string]string{"deployment.environment.name": "test"}
+		}
+		route := "/orders"
+		if i%3 == 0 {
+			route = "/stock"
+		}
+		status := "Ok"
+		if i%13 == 0 {
+			status = "Error"
+		}
+		dur := uint64((i%40 + 1) * 5_000_000)
+		if err := batch.Append(ts, trace, "h", "", "receive", "hub", env, map[string]string{"http.route": route}, "Ok", dur, org); err != nil {
+			t.Fatal(err)
+		}
+		if err := batch.Append(ts.Add(time.Millisecond), trace, "w", "h", "work", "worker", env, map[string]string{}, status, dur/2, org); err != nil {
+			t.Fatal(err)
+		}
+		i++
+	}
+	if err := batch.Send(); err != nil {
+		t.Fatal(err)
+	}
+
+	slices := []IntegrationSlice{
+		{Key: "11111111-0000-0000-0000-000000000001", Services: []string{"hub", "worker"}},
+		{Key: "11111111-0000-0000-0000-000000000002", Services: []string{"hub", "worker"}, Groups: [][]LogAttrFilter{{
+			{Key: serviceNameAttrKey, Op: AttrOpEq, Value: "hub", Descendants: true},
+			{Key: "http.route", Op: AttrOpEq, Value: "/orders", Descendants: true},
+		}}},
+	}
+	current := now.Truncate(time.Hour)
+	cov := map[string]RollupCoverage{}
+	for _, sl := range slices {
+		def := RollupDefinition(sl.Services, sl.Groups)
+		if err := s.RollUpHours(octx, org, sl.Key, def, sl.Services, sl.Groups, start, current); err != nil {
+			t.Fatal(err)
+		}
+		cov[sl.Key] = RollupCoverage{Definition: def, From: start, Until: current}
+	}
+
+	from := current.Add(-48 * time.Hour)
+	for _, envs := range [][]string{nil, {"production"}} {
+		rctx := octx
+		read := slices
+		name := "all environments"
+		if envs != nil {
+			name = "production"
+			rctx = imclickhouse.WithTableFilters(ctx, org, func(table string) string {
+				if table == "integration_hourly" {
+					return RollupEnvironmentPredicate(envs)
+				}
+				return "(" + EnvironmentExprIn(PrimaryMapOf(table)) + ") IN ('production')"
+			})
+			read = nil
+			for _, sl := range slices {
+				sl.Groups = WithEnvironments(sl.Groups, envs)
+				read = append(read, sl)
+			}
+		}
+		// Live first, with no coverage published, then from the rollups.
+		rollupCoverageMap.Store(nil)
+		s.series, s.sliceStats = seriesCache{}, sliceStatCache{}
+		liveSeries, err := s.IntegrationSeries(rctx, read, from, now, 24)
+		if err != nil {
+			t.Fatal(err)
+		}
+		liveStats, err := s.SliceTraceStatsShared(rctx, read, SliceQuery{From: from, To: now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		SetRollupCoverage(cov)
+		s.series, s.sliceStats = seriesCache{}, sliceStatCache{}
+		for _, sl := range read {
+			if _, _, _, ok := rollupWindow(sl, from, now); !ok {
+				t.Fatalf("%s %s: not read from the rollups", name, sl.Key)
+			}
+		}
+		rolledSeries, err := s.IntegrationSeries(rctx, read, from, now, 24)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rolledStats, err := s.SliceTraceStatsShared(rctx, read, SliceQuery{From: from, To: now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sl := range read {
+			l, r := liveSeries[sl.Key], rolledSeries[sl.Key]
+			if sum(l.Series) == 0 || !within(sum(r.Series), sum(l.Series), 0.03) {
+				t.Errorf("%s %s: sparkline totals %d from rollups, %d from spans", name, sl.Key, sum(r.Series), sum(l.Series))
+			}
+			if l.Samples != r.Samples {
+				t.Errorf("%s %s: p95 over %d spans from rollups, %d from spans", name, sl.Key, r.Samples, l.Samples)
+			}
+			if !within(int(r.P95Ms), int(l.P95Ms), 0.1) {
+				t.Errorf("%s %s: p95 %.1f from rollups, %.1f from spans", name, sl.Key, r.P95Ms, l.P95Ms)
+			}
+			ls, rs := liveStats[sl.Key], rolledStats[sl.Key]
+			if ls.Traces == 0 || !within(int(rs.Traces), int(ls.Traces), 0.03) || !within(int(rs.ErrorTraces), int(ls.ErrorTraces), 0.05) {
+				t.Errorf("%s %s: counts %+v from rollups, %+v from spans", name, sl.Key, rs, ls)
+			}
+			if rs.OpenErrorTraces != ls.OpenErrorTraces || rs.SampleTraceID != ls.SampleTraceID {
+				t.Errorf("%s %s: open errors %d (%s) from rollups, %d (%s) from spans", name, sl.Key, rs.OpenErrorTraces, rs.SampleTraceID, ls.OpenErrorTraces, ls.SampleTraceID)
+			}
+		}
+	}
+
+	// A reader whose member list differs (one who may see only some
+	// members) has another definition and reads spans.
+	partial := IntegrationSlice{Key: slices[0].Key, Services: []string{"hub"}}
+	if _, _, _, ok := rollupWindow(partial, from, now); ok {
+		t.Error("a partial member list was read from the rollups")
+	}
+	// Under a day reads spans.
+	if _, _, _, ok := rollupWindow(slices[0], now.Add(-6*time.Hour), now); ok {
+		t.Error("six hours were read from the rollups")
+	}
+}
+
+func sum(xs []int) int {
+	n := 0
+	for _, x := range xs {
+		n += x
+	}
+	return n
+}
+
+func within(a, b int, tol float64) bool {
+	return math.Abs(float64(a-b)) <= tol*math.Max(float64(b), 1)+1
+}

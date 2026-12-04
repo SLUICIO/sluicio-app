@@ -163,8 +163,20 @@ func (h *Handlers) DetectIntegrationFacets(ctx context.Context, scopes []Integra
 // pass, which is soon enough for something that runs every 15 minutes
 // and describes what an integration IS.
 func (h *Handlers) DetectIntegrationFacetsForOrg(ctx context.Context, orgID uuid.UUID, from, to time.Time) map[uuid.UUID][]string {
-	if h.Integrations == nil || h.Catalog == nil {
+	scopes, err := h.IntegrationScopes(ctx, orgID)
+	if err != nil {
+		h.Logger.Warn("integration facet detection: scopes failed", "err", err)
 		return nil
+	}
+	return h.DetectIntegrationFacets(withOrg(ctx, orgID), scopes, from, to)
+}
+
+// IntegrationScopes is every integration of the org with its persisted
+// members and its conditions: what the facet pass classifies and the
+// hourly rollups count (internal/rollup), the same slice the cards read.
+func (h *Handlers) IntegrationScopes(ctx context.Context, orgID uuid.UUID) ([]IntegrationFacetScope, error) {
+	if h.Integrations == nil || h.Catalog == nil {
+		return nil, nil
 	}
 	// Background tick: no principal, so the org has to be put on the
 	// context or every per-org lookup below (facet mappings above all)
@@ -172,8 +184,7 @@ func (h *Handlers) DetectIntegrationFacetsForOrg(ctx context.Context, orgID uuid
 	ctx = withOrg(ctx, orgID)
 	all, err := h.Integrations.AllMatchersWithIntegration(ctx, orgID)
 	if err != nil {
-		h.Logger.Warn("integration facet detection: matchers failed", "err", err)
-		return nil
+		return nil, err
 	}
 	matchersByIntegration := map[uuid.UUID][]integrations.Matcher{}
 	modeByIntegration := map[uuid.UUID]integrations.RuleMatch{}
@@ -183,8 +194,7 @@ func (h *Handlers) DetectIntegrationFacetsForOrg(ctx context.Context, orgID uuid
 	}
 	members, err := h.Catalog.IntegrationServicesBulk(ctx, orgID)
 	if err != nil {
-		h.Logger.Warn("integration facet detection: membership failed", "err", err)
-		return nil
+		return nil, err
 	}
 
 	scopes := make([]IntegrationFacetScope, 0, len(members))
@@ -198,7 +208,7 @@ func (h *Handlers) DetectIntegrationFacetsForOrg(ctx context.Context, orgID uuid
 			Groups:   AttrGroupsFromMatchers(matchersByIntegration[id], modeByIntegration[id]),
 		})
 	}
-	return h.DetectIntegrationFacets(ctx, scopes, from, to)
+	return scopes, nil
 }
 
 // storedIntegrationFacets returns the persisted classification for a set

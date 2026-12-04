@@ -125,6 +125,12 @@ const recordEnvironmentColumn = "RecordEnvironment"
 // table.
 func EnvironmentExprIn(primaryMap string) string {
 	c := CurrentEnvironmentConfig()
+	return withEnvironmentAliases(environmentCoalesceIn(primaryMap, c), c)
+}
+
+// environmentCoalesceIn is the first-set-wins part of EnvironmentExprIn,
+// before the aliases.
+func environmentCoalesceIn(primaryMap string, c EnvironmentConfig) string {
 	// The configured key is read from its materialized columns once every
 	// stored part holds it (SyncEnvironmentColumns), and from the maps
 	// until then: right either way, and the columns spare every read with
@@ -153,7 +159,29 @@ func EnvironmentExprIn(primaryMap string) string {
 		// conditions (#47).
 		parts = append(parts, "nullIf("+recordEnvironmentColumn+", '')")
 	}
-	raw := "coalesce(" + strings.Join(parts, ", ") + ", '')"
+	return "coalesce(" + strings.Join(parts, ", ") + ", '')"
+}
+
+// environmentRawExprIn is EnvironmentExprIn before the aliases: what the
+// rollup job stores, so an alias change applies to stored hours at once.
+func environmentRawExprIn(primaryMap string) string {
+	return environmentCoalesceIn(primaryMap, CurrentEnvironmentConfig())
+}
+
+// RollupEnvironmentPredicate is "the stored hour's environment is one of
+// envs", over integration_hourly's raw Environment with the aliases
+// applied as they are to spans.
+func RollupEnvironmentPredicate(envs []string) string {
+	lits := make([]string, len(envs))
+	for i, e := range envs {
+		lits[i] = sqlString(e)
+	}
+	return "(" + withEnvironmentAliases("Environment", CurrentEnvironmentConfig()) + ") IN (" + strings.Join(lits, ", ") + ")"
+}
+
+// withEnvironmentAliases maps raw onto canonical names through the
+// configured aliases, compared case-insensitively.
+func withEnvironmentAliases(raw string, c EnvironmentConfig) string {
 	if len(c.Aliases) == 0 {
 		return raw
 	}

@@ -110,6 +110,11 @@ func WithEnvironmentParam(next http.Handler) http.Handler {
 // the canonical environment of the table's rows, which reads the table's
 // own record attributes as well as the resource.
 func environmentPredicate(table string, envs []string) string {
+	// The hourly rollups store each span's environment as a column of
+	// their own, before the aliases.
+	if table == "integration_hourly" {
+		return store.RollupEnvironmentPredicate(envs)
+	}
 	lits := make([]string, len(envs))
 	for i, e := range envs {
 		lits[i] = "'" + strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(e) + "'"
