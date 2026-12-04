@@ -44,3 +44,13 @@ func TestSummary(t *testing.T) {
 		t.Errorf("%+v", a)
 	}
 }
+
+func TestParseMem(t *testing.T) {
+	used, limit := parseMem("584.6MB / 3.221GB")
+	if used < 557 || used > 558 || limit < 3071 || limit > 3072 {
+		t.Errorf("%f of %f MiB", used, limit)
+	}
+	if u, l := parseMem(""); u != 0 || l != 0 {
+		t.Error("no reading is zero")
+	}
+}

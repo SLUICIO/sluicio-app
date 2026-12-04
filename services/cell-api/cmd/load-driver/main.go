@@ -4,7 +4,7 @@
 // (deploy/loadtest/README.md).
 //
 //	load-driver setup -setup setup.json            # environment key, integrations, rules, dashboard
-//	load-driver run -users 5 -duration 10m -env production -out step.json
+//	load-driver run -users 5 -duration 10m -dashboard-env production -out step.json
 //
 // setup applies what seed-load wrote: the environment setting, then the
 // configuration bundle, and waits until ClickHouse has finished
@@ -152,13 +152,15 @@ func resetCell(ctx context.Context, cl *apiClient) {
 type result struct {
 	Label     string          `json:"label"`
 	Users     int             `json:"users"`
-	Envs      []string        `json:"env"`
+	DashEnvs  []string        `json:"dashboard_env"`
+	PageEnvs  []string        `json:"page_env"`
 	Window    string          `json:"range"`
 	Started   time.Time       `json:"started"`
 	Seconds   float64         `json:"seconds"`
 	Volume    volume          `json:"volume"`
 	Endpoints []endpointStats `json:"endpoints"`
 	CH        stepCost        `json:"clickhouse"`
+	Load      []containerLoad `json:"containers"`
 }
 
 func runCmd(ctx context.Context, args []string) {
@@ -166,20 +168,18 @@ func runCmd(ctx context.Context, args []string) {
 	c := commonFlags(fs)
 	users := fs.Int("users", 1, "simulated users; 0 measures the idle cell")
 	duration := fs.Duration("duration", 10*time.Minute, "length of the step")
-	env := fs.String("env", "", "environments to read, comma separated (production); empty reads them all")
+	dashEnv := fs.String("dashboard-env", "", "environments the dashboard reads, comma separated; empty reads them all, as a new dashboard does")
+	pageEnv := fs.String("page-env", "production", "environments the integration page reads; production is what a page opens on")
 	window := fs.String("range", "1h", "time window of the pages")
 	label := fs.String("label", "", "name of the step in the output")
 	out := fs.String("out", "", "write the result as JSON here")
+	runtime := fs.String("runtime", "podman", "container runtime to sample stats from")
+	containers := fs.String("containers", "sluicio-load-clickhouse-1,sluicio-load-cell-api-1,sluicio-load-postgres-1", "containers whose CPU and memory are sampled during the step")
 	_ = fs.Parse(args)
 
-	var envs []string
-	for _, e := range strings.Split(*env, ",") {
-		if e = strings.TrimSpace(e); e != "" {
-			envs = append(envs, e)
-		}
-	}
+	dashEnvs, pageEnvs := splitEnvs(*dashEnv), splitEnvs(*pageEnv)
 	if *label == "" {
-		*label = fmt.Sprintf("%d users, env=%s", *users, *env)
+		*label = fmt.Sprintf("%d users, dashboard env=%s, page env=%s", *users, *dashEnv, *pageEnv)
 	}
 	ch := newCH(c.ch)
 	vol, err := ch.volume(ctx)
@@ -215,18 +215,22 @@ func runCmd(ctx context.Context, args []string) {
 	started := time.Now()
 	runCtx, cancel := context.WithTimeout(ctx, *duration)
 	defer cancel()
+	loads := sampleContainers(runCtx, *runtime, splitEnvs(*containers), 5*time.Second)
 	var wg sync.WaitGroup
 	for n := 0; n < *users; n++ {
 		cl := newClient(c.api, rec)
 		if err := cl.login(ctx, c.email, c.password); err != nil {
 			log.Fatalf("sign in user %d: %v", n, err)
 		}
-		u := &user{n: n, c: cl, window: *window, envs: envs, ids: ids}
+		u := &user{n: n, c: cl, window: *window, dashEnvs: dashEnvs, pageEnvs: pageEnvs, ids: ids}
 		// Users arrive over the first refresh interval, not all at once.
 		delay := time.Duration(n) * refreshEvery / time.Duration(max(*users, 1))
-		wg.Add(2)
+		// Two tabs, each with its own app shell.
+		wg.Add(4)
 		go func() { defer wg.Done(); sleep(runCtx, delay); u.dashboard(runCtx) }()
 		go func() { defer wg.Done(); sleep(runCtx, delay+refreshEvery/2); u.page(runCtx) }()
+		go func() { defer wg.Done(); sleep(runCtx, delay); u.shell(runCtx) }()
+		go func() { defer wg.Done(); sleep(runCtx, delay+shellEvery/2); u.shell(runCtx) }()
 	}
 	log.Printf("%s: %d users for %s over %d integrations (%d spans)", *label, *users, *duration, len(ids), vol.Spans)
 	<-runCtx.Done()
@@ -243,8 +247,8 @@ func runCmd(ctx context.Context, args []string) {
 	}
 	cost.ServerCPUSeconds = round1(cpu1 - cpu0)
 	res := result{
-		Label: *label, Users: *users, Envs: envs, Window: *window, Started: started,
-		Seconds: ended.Sub(started).Seconds(), Volume: vol, Endpoints: rec.summary(), CH: cost,
+		Label: *label, Users: *users, DashEnvs: dashEnvs, PageEnvs: pageEnvs, Window: *window, Started: started,
+		Seconds: ended.Sub(started).Seconds(), Volume: vol, Endpoints: rec.summary(), CH: cost, Load: loads(),
 	}
 	printResult(res)
 	if *out != "" {
@@ -270,9 +274,22 @@ func printResult(r result) {
 		fmt.Printf("  %5.1f%%  %6.1f CPU s  %5d x  p95 %6.0f ms  %8.1f MiB/q  %s\n",
 			q.CPUShare, q.CPUSeconds, q.Count, q.P95ms, q.ReadBytes/float64(max(q.Count, 1))/(1<<20), trim(q.Sample, 140))
 	}
+	for _, l := range r.Load {
+		fmt.Printf("  container %s: CPU avg %.0f%% max %.0f%% (100%% = one core), memory max %.0f of %.0f MiB\n", l.Name, l.CPUAvgPct, l.CPUMaxPct, l.MemMaxMiB, l.MemLimitMB)
+	}
 	for _, f := range ch.FailedSamples {
 		fmt.Printf("  failed: %s\n", trim(f, 300))
 	}
+}
+
+func splitEnvs(s string) []string {
+	var out []string
+	for _, e := range strings.Split(s, ",") {
+		if e = strings.TrimSpace(e); e != "" {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 func trim(s string, n int) string {

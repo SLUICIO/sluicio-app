@@ -3,7 +3,8 @@
 // What one simulated user does: the dashboard open in one tab and an
 // integration's page in another, each read the way the frontend reads
 // them (frontend/src/pages/Health.tsx and the integration page, recorded
-// from a browser against a cell), refreshed every ten seconds.
+// from a browser against a cell), refreshed every ten seconds, and the
+// app shell of each tab polling once a minute.
 //
 // The dashboard reads the names from Postgres, then the numbers a batch
 // of ten integrations at a time, one batch after another, and waits ten
@@ -37,21 +38,38 @@ type pageRead struct {
 	Refresh bool
 }
 
-// integrationPage is the integration overview's reads, in the order the
-// browser sends them.
+// integrationPage is the integration overview's reads, as a browser sends
+// them on opening the page; the ones marked Refresh it reads again every
+// ten seconds. environments asks for every environment (an explicit empty
+// env=) to fill the picker.
 var integrationPage = []pageRead{
 	{"integration", "/api/v1/integrations/{id}?range={range}{env}", true},
-	{"integration environments", "/api/v1/integrations/{id}/environments?range={range}", false},
 	{"integration flow", "/api/v1/integrations/{id}/flow?range={range}{env}", true},
-	{"integration error-breakdown", "/api/v1/integrations/{id}/error-breakdown?range={range}{env}", true},
-	{"integration completion-counts", "/api/v1/integrations/{id}/completion-counts?range={range}{env}", true},
-	{"integration completion-rules", "/api/v1/integrations/{id}/completion-rules", false},
+	{"integration completion-firings", "/api/v1/integrations/{id}/completion-firings?range={range}{env}", true},
+	{"integration error-breakdown", "/api/v1/integrations/{id}/error-breakdown?range={range}{env}", false},
+	{"integration environments", "/api/v1/integrations/{id}/environments?range={range}&env=", false},
+	{"tags", "/api/v1/tags", false},
+}
+
+// dashboardSide is read beside the dashboard's list on every pass.
+var dashboardSide = []pageRead{
+	{"dashboard services", "/api/v1/services?range={range}", true},
+	{"dashboard systems", "/api/v1/systems", true},
+}
+
+// shellPoll is what the app shell of every open tab reads once a minute:
+// the failing-check pill and the pending proposals
+// (components/AppShell.tsx).
+var shellPoll = []pageRead{
+	{"shell errors", "/api/v1/errors?range=1h", true},
+	{"shell proposals", "/api/v1/proposals?state=pending", true},
 }
 
 const (
 	statsBatch   = 10
 	refreshEvery = 10 * time.Second
 	switchEvery  = time.Minute
+	shellEvery   = time.Minute
 )
 
 // fill puts an integration id, the window and the environments into a
@@ -145,8 +163,12 @@ type user struct {
 	n      int
 	c      *apiClient
 	window string
-	envs   []string
-	ids    []string // the integrations their page cycles through
+	// dashEnvs are the dashboard's environments (its own setting, all by
+	// default), pageEnvs the integration page's (production by default:
+	// a page opens on the production environments).
+	dashEnvs []string
+	pageEnvs []string
+	ids      []string // the integrations their page cycles through
 }
 
 func sleep(ctx context.Context, d time.Duration) bool {
@@ -172,14 +194,23 @@ func (u *user) dashboard(ctx context.Context) {
 			} `json:"integrations"`
 			StatsPending bool `json:"stats_pending"`
 		}
-		err := u.c.timed(ctx, "dashboard list", fill("/api/v1/integrations?range={range}&stats=defer{env}", "", u.window, u.envs), &list)
+		var wg sync.WaitGroup
+		for _, r := range dashboardSide {
+			wg.Add(1)
+			go func(r pageRead) {
+				defer wg.Done()
+				_ = u.c.timed(ctx, r.Label, fill(r.Path, "", u.window, nil), nil)
+			}(r)
+		}
+		err := u.c.timed(ctx, "dashboard list", fill("/api/v1/integrations?range={range}&stats=defer{env}", "", u.window, u.dashEnvs), &list)
+		wg.Wait()
 		if err == nil && list.StatsPending {
 			ids := make([]string, len(list.Integrations))
 			for i, in := range list.Integrations {
 				ids[i] = in.ID
 			}
 			for _, b := range batches(ids, statsBatch) {
-				path := fill("/api/v1/integrations/stats?ids="+url.QueryEscape(strings.Join(b, ","))+"&range={range}&series=1{env}", "", u.window, u.envs)
+				path := fill("/api/v1/integrations/stats?ids="+url.QueryEscape(strings.Join(b, ","))+"&range={range}&series=1{env}", "", u.window, u.dashEnvs)
 				if u.c.timed(ctx, "dashboard stats batch", path, nil) == context.Canceled {
 					return
 				}
@@ -213,7 +244,7 @@ func (u *user) page(ctx context.Context) {
 				wg.Add(1)
 				go func(r pageRead) {
 					defer wg.Done()
-					_ = u.c.timed(ctx, r.Label, fill(r.Path, id, u.window, u.envs), nil)
+					_ = u.c.timed(ctx, r.Label, fill(r.Path, id, u.window, u.pageEnvs), nil)
 				}(r)
 			}
 			wg.Wait()
@@ -227,6 +258,18 @@ func (u *user) page(ctx context.Context) {
 			if !sleep(ctx, refreshEvery) {
 				return
 			}
+		}
+	}
+}
+
+// shell runs one tab's app shell poll until ctx ends.
+func (u *user) shell(ctx context.Context) {
+	for ctx.Err() == nil {
+		for _, r := range shellPoll {
+			_ = u.c.timed(ctx, r.Label, r.Path, nil)
+		}
+		if !sleep(ctx, shellEvery) {
+			return
 		}
 	}
 }

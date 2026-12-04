@@ -68,6 +68,9 @@ type bAlertRule struct {
 	Integration        string         `json:"integration"`
 	Source             string         `json:"source"`
 	DisplayOnService   bool           `json:"display_on_service"`
+	// ResolveMode is required by the import: trace rules resolve by hand
+	// (migration 0038).
+	ResolveMode string `json:"resolve_mode"`
 }
 
 type bDashboard struct {
@@ -165,7 +168,7 @@ func buildSetup(est estate, envKey string) setupDoc {
 			first, last := f.Hops[0], f.Hops[len(f.Hops)-1]
 			b.Sections.AlertRules = append(b.Sections.AlertRules, bAlertRule{
 				Name: f.Name + " completes", Signal: "trace", Severity: "warning",
-				EvaluationInterval: "00:01:00", Enabled: true, Integration: f.Slug, Source: "telemetry",
+				EvaluationInterval: "00:01:00", Enabled: true, Integration: f.Slug, Source: "telemetry", ResolveMode: "manual",
 				RuleSpec: map[string]any{
 					"kind":                    "trace_completion",
 					"start_span_name":         first.EntryName,
@@ -181,7 +184,7 @@ func buildSetup(est estate, envKey string) setupDoc {
 		if hasErrorRule(f) {
 			b.Sections.AlertRules = append(b.Sections.AlertRules, bAlertRule{
 				Name: f.Name + " errors", Signal: "trace", Severity: "warning",
-				EvaluationInterval: "00:01:00", Enabled: true, Integration: f.Slug, Source: "telemetry",
+				EvaluationInterval: "00:01:00", Enabled: true, Integration: f.Slug, Source: "telemetry", ResolveMode: "manual",
 				RuleSpec: map[string]any{"kind": "trace_error", "threshold": 20, "window_seconds": 300},
 			})
 		}

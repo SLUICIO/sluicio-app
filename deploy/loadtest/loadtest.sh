@@ -6,7 +6,7 @@
 #
 #   deploy/loadtest/loadtest.sh up                       # start the stack
 #   deploy/loadtest/loadtest.sh estate 6000000 60        # spans, integrations: data + config
-#   deploy/loadtest/loadtest.sh step 5 production        # users, environment ("" = all)
+#   deploy/loadtest/loadtest.sh step 5 "" production     # users, dashboard env, page env ("" = all)
 #   deploy/loadtest/loadtest.sh down                     # stop it, keep the volumes
 #   deploy/loadtest/loadtest.sh destroy                  # remove it and its data
 #
@@ -70,10 +70,11 @@ estate)
     ;;
 step)
     users="${2:?users}"
-    env="${3:-}"
-    tag="$(date +%H%M%S)-u${users}-${env:-all}"
-    "$DRIVER" run -users "$users" -env "$env" -duration "$DURATION" \
-        -label "${LOAD_LABEL:-$users users, env=${env:-all}}" -out "$OUT/$tag.json" | tee "$OUT/$tag.txt"
+    dash="${3:-}"
+    page="${4-production}"
+    tag="$(date +%H%M%S)-u${users}-d${dash:-all}-p${page:-all}"
+    "$DRIVER" run -users "$users" -dashboard-env "$dash" -page-env "$page" -duration "$DURATION" \
+        -label "${LOAD_LABEL:-$users users, dashboard ${dash:-all}, page ${page:-all}}" -out "$OUT/$tag.json" | tee "$OUT/$tag.txt"
     ;;
 down)
     stop_follow
