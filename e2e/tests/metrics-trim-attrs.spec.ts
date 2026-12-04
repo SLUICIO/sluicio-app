@@ -30,7 +30,7 @@ test.describe("Metrics report — attribute breakdown + attribute-scoped trim", 
     test.skip(!metric, "no metric with datapoint attributes in the window");
 
     // 1. The report lists the attribute breakdown on expand.
-    await page.goto("/settings?tab=reports");
+    await page.goto("/usage");
     // The seeder spreads metric points over days — use the 7d window.
     await page.locator("select.toolbar__select").last().selectOption("7d");
     const row = page.getByRole("cell", { name: new RegExp(metric.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) }).first();

@@ -37,7 +37,7 @@ export interface UsageVolumeResponse {
   services: UsageVolumeService[];
 }
 
-// Usage report (Settings → Reports): how much ingested data is actually
+// Usage report (the Usage page): how much ingested data is actually
 // watched by alert rules, and what the unused share costs in storage.
 export interface UsageServiceRow {
   service_name: string;

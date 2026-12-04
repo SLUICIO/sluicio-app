@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// Usage report (2026-07-20): Settings → Reports now spans all three
-// signals. The admin-only /reports/usage endpoint says how much ingested
+// Usage report (2026-07-20): the report spans all three signals. It
+// was Settings → Reports and is now the Usage page's main view; the old
+// Settings link redirects there. The admin-only /reports/usage endpoint says how much ingested
 // data no alert rule watches, and the tab surfaces savings-suggestion
 // cards ("X of Y metrics aren't used in any alert — ≈ Z/day") plus
 // per-service logs/traces coverage tables.
@@ -69,12 +70,15 @@ test.describe("Usage report — savings suggestions + per-signal coverage", () =
     await ctx.close();
   });
 
-  test("reports tab shows savings cards and per-service coverage", async ({ page }) => {
+  test("the Usage page shows savings cards and per-service coverage", async ({ page }) => {
     await logIn(page);
     const report = await (await page.request.get("/api/v1/reports/usage?range=7d")).json();
 
+    // The old Settings tab lands on the Usage page.
     await page.goto("/settings?tab=reports");
+    await expect(page).toHaveURL(/\/usage/);
     await expect(page.getByRole("heading", { name: "Usage report" })).toBeVisible();
+    await expect(page.getByText("integrations & systems")).toBeVisible();
     // Widen to the seeded window (the seeder spreads data over days).
     // Select-and-verify: a change fired mid-hydration is swallowed.
     await expect(async () => {
@@ -104,6 +108,11 @@ test.describe("Usage report — savings suggestions + per-signal coverage", () =
       // so the page read as broken even though it worked.
       await expect(signalTab("Logs")).toHaveAttribute("aria-selected", "true");
       await expect(signalTab("Metrics")).toHaveAttribute("aria-selected", "false");
+      // Rolled up by integration, the same list reads per integration.
+      await page.getByRole("tab", { name: "Integration", exact: true }).click();
+      await expect(page.getByRole("heading", { name: "Logs by integration" })).toBeVisible();
+      await expect(page.getByRole("columnheader", { name: "Integration" })).toBeVisible();
+      await page.getByRole("tab", { name: "Service", exact: true }).click();
     }
     if ((report.traces.services ?? []).length > 0) {
       await signalTab("Traces").click();
@@ -122,7 +131,7 @@ test.describe("Usage report — savings suggestions + per-signal coverage", () =
     const traceSvc = report.traces.services?.[0]?.service_name;
     test.skip(!logSvc || !traceSvc, "no seeded logs/traces on this cell");
 
-    await page.goto("/settings?tab=reports");
+    await page.goto("/usage");
     await expect(async () => {
       await page.locator("select.toolbar__select").last().selectOption("7d");
       await expect(page.locator("select.toolbar__select").last()).toHaveValue("7d");
