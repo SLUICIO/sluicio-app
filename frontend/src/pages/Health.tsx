@@ -18,7 +18,7 @@
 //     items, in items[].position order. The curated case.
 //
 // Data: the integration names from api.listIntegrations(window, { stats:
-// "defer" }), then their numbers a batch at a time from
+// "defer" }), then their numbers in batches, a few at once, from
 // api.integrationStats, refreshed every REFRESH_MS while in view.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -251,7 +251,7 @@ export default function Health() {
       (dashboards.length === 0 || (activeId !== null && envDashSource.join("\u0000") === sourceEnvKey)));
   const envReady = !waitingForRoles && (viewEnv !== null || dashReady);
 
-  // The names first, then the numbers a batch at a time (the same split
+  // The names first, then the numbers in batches (the same split
   // as the Integrations page, lib/integrationStats.ts): the cards are on
   // screen as soon as Postgres answers and fill in top down, instead of
   // the whole page waiting for the slowest telemetry read. Then again

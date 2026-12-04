@@ -2,7 +2,7 @@
 //
 // The deferred half of an integration list: the names come from a
 // Postgres read (`listIntegrations(…, { stats: "defer" })`) and the
-// numbers are filled in afterwards, a batch at a time, from
+// numbers are filled in afterwards, in batches a few at once, from
 // `integrationStats`. The Integrations page and the dashboard both read
 // this way, so the batching, the merge and the stale-pass rule live here
 // once rather than drifting apart in two pages.
@@ -49,15 +49,23 @@ export function prioritise(ids: string[], first: string[]): string[] {
 }
 
 /**
- * Ask for the stats of `ids` one batch after another.
+ * Batches in flight at once. One at a time made a dashboard of thirty
+ * integrations wait for three answers end to end; every request at once
+ * would put the whole slow read back on the cell at the same moment and
+ * undo the point of splitting it. The server already reads a batch's
+ * rows a few at a time, so a small number here is enough.
+ */
+export const STATS_CONCURRENCY = 3;
+
+/**
+ * Ask for the stats of `ids` a few batches at a time.
  *
- * One batch at a time rather than all at once: a burst of parallel
- * requests would put the whole slow read back on the cell at the same
- * moment and undo the point of splitting it. `isCurrent` is checked
- * after every answer, so a pass that a newer one has replaced (a window
- * change, an environment switch) stops writing numbers nobody is
- * looking at. A failed batch is reported done without stats: those rows
- * show a dash rather than taking the page down.
+ * Batches start in order, so the cards on screen (put first by
+ * `prioritise`) are asked for first. `isCurrent` is checked after every
+ * answer, so a pass that a newer one has replaced (a window change, an
+ * environment switch) stops writing numbers nobody is looking at. A
+ * failed batch is reported done without stats: those rows show a dash
+ * rather than taking the page down.
  */
 export async function fillStatsInBatches(
   ids: string[],
@@ -68,17 +76,32 @@ export async function fillStatsInBatches(
     done: (batch: string[]) => void;
   },
   batchSize: number = STATS_BATCH,
+  concurrency: number = STATS_CONCURRENCY,
 ): Promise<void> {
-  for (let i = 0; i < ids.length; i += batchSize) {
-    const batch = ids.slice(i, i + batchSize);
-    try {
-      const stats = await fetchBatch(batch);
-      if (!on.isCurrent()) return;
-      on.stats(stats);
-    } catch {
-      // Left without numbers; see above.
+  const batches: string[][] = [];
+  for (let i = 0; i < ids.length; i += batchSize) batches.push(ids.slice(i, i + batchSize));
+  let next = 0;
+  let stopped = false;
+  const worker = async () => {
+    while (!stopped && next < batches.length) {
+      const batch = batches[next++];
+      try {
+        const stats = await fetchBatch(batch);
+        if (!on.isCurrent()) {
+          stopped = true;
+          return;
+        }
+        on.stats(stats);
+      } catch {
+        // Left without numbers; see above.
+      }
+      if (!on.isCurrent()) {
+        stopped = true;
+        return;
+      }
+      on.done(batch);
     }
-    if (!on.isCurrent()) return;
-    on.done(batch);
-  }
+  };
+  const workers = Math.max(1, Math.min(concurrency, batches.length));
+  await Promise.all(Array.from({ length: workers }, worker));
 }
