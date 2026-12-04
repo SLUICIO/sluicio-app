@@ -92,9 +92,12 @@ func PrimaryMapOf(table string) string {
 	return ""
 }
 
-// defaultEnvironmentKeys are OpenTelemetry's environment attribute, new
-// name first (it replaced the old one in semantic conventions v1.27).
-var defaultEnvironmentKeys = []string{"deployment.environment.name", "deployment.environment"}
+// recordEnvironmentColumn is OpenTelemetry's environment attribute
+// (deployment.environment.name, then deployment.environment, which it
+// replaced in semantic conventions v1.27) read on the record's own
+// attribute map, materialized on traces, logs and metrics by migration
+// 0013.
+const recordEnvironmentColumn = "RecordEnvironment"
 
 // EnvironmentExprIn is the SQL for a row's environment on the table whose
 // record-level attribute map is primaryMap (SpanAttributes, LogAttributes,
@@ -128,13 +131,16 @@ func EnvironmentExprIn(primaryMap string) string {
 	}
 	parts = append(parts, "nullIf(Environment, '')")
 	if primaryMap != "" {
-		keys := defaultEnvironmentKeys
 		if c.Key != "" {
-			keys = append([]string{c.Key}, keys...)
+			parts = append(parts, "nullIf("+primaryMap+"["+sqlString(c.Key)+"], '')")
 		}
-		for _, k := range keys {
-			parts = append(parts, "nullIf("+primaryMap+"["+sqlString(k)+"], '')")
-		}
+		// OpenTelemetry's keys on the record are materialized at insert
+		// (migration 0013), so a cell without a configured key resolves
+		// the environment from LowCardinality columns alone and never
+		// opens a map. That matters because the environment table filter
+		// runs over every row in the window, before the query's own
+		// conditions (#47).
+		parts = append(parts, "nullIf("+recordEnvironmentColumn+", '')")
 	}
 	raw := "coalesce(" + strings.Join(parts, ", ") + ", '')"
 	if len(c.Aliases) == 0 {

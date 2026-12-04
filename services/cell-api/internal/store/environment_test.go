@@ -15,8 +15,9 @@ func TestEnvironmentExpr(t *testing.T) {
 		t.Errorf("resource only: %s", got)
 	}
 	// The resource first, then the record: a metric labelled per data
-	// point still has an environment.
-	want := "coalesce(nullIf(Environment, ''), nullIf(MetricAttributes['deployment.environment.name'], ''), nullIf(MetricAttributes['deployment.environment'], ''), '')"
+	// point still has an environment. Without a configured key both are
+	// materialized columns, so no map is read per row (#47).
+	want := "coalesce(nullIf(Environment, ''), nullIf(RecordEnvironment, ''), '')"
 	if got := EnvironmentExprIn(MetricsPrimaryMap); got != want {
 		t.Errorf("default on metrics:\n got %s\nwant %s", got, want)
 	}
@@ -25,7 +26,7 @@ func TestEnvironmentExpr(t *testing.T) {
 	// and the defaults still apply where it is absent.
 	SetEnvironmentConfig(EnvironmentConfig{Key: "environment"})
 	want = "coalesce(nullIf(ResourceAttributes['environment'], ''), nullIf(Environment, ''), " +
-		"nullIf(SpanAttributes['environment'], ''), nullIf(SpanAttributes['deployment.environment.name'], ''), nullIf(SpanAttributes['deployment.environment'], ''), '')"
+		"nullIf(SpanAttributes['environment'], ''), nullIf(RecordEnvironment, ''), '')"
 	if got := EnvironmentExprIn(SpansPrimaryMap); got != want {
 		t.Errorf("custom key on spans:\n got %s\nwant %s", got, want)
 	}

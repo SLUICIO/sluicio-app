@@ -76,6 +76,12 @@ func TestReadsAcrossUpgrade(t *testing.T) {
 		VALUES (now64(9), 'old', 's', 'op', 'svc', 'Error', 'o')`); err != nil {
 		t.Fatal(err)
 	}
+	// A span that names its environment on the record only, read through
+	// the column 0013 materializes from it.
+	if err := conn.Exec(ctx, `INSERT INTO traces (Timestamp, TraceId, SpanId, SpanName, ServiceName, StatusCode, OrganizationId, SpanAttributes)
+		VALUES (now64(9), 'old-env', 's', 'op', 'svc', 'Ok', 'o', map('deployment.environment', 'staging'))`); err != nil {
+		t.Fatal(err)
+	}
 	for ; i < len(files); i++ {
 		apply(files[i])
 	}
@@ -86,5 +92,12 @@ func TestReadsAcrossUpgrade(t *testing.T) {
 	}
 	if typ != "" || msg != "" || env != "" {
 		t.Errorf("old row: %q %q %q", typ, msg, env)
+	}
+	var recEnv string
+	if err := conn.QueryRow(ctx, `SELECT RecordEnvironment FROM traces WHERE TraceId = 'old-env'`).Scan(&recEnv); err != nil {
+		t.Fatalf("an old row is unreadable through RecordEnvironment: %v", err)
+	}
+	if recEnv != "staging" {
+		t.Errorf("old row's record environment: %q", recEnv)
 	}
 }
