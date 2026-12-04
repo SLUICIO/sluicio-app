@@ -1539,7 +1539,7 @@ type SignalUsageRow struct {
 // RowsByService counts rows per service in the window for one signal
 // table ("logs" or "traces"). Backs the usage report.
 func (s *Store) RowsByService(ctx context.Context, table string, from, to time.Time) ([]SignalUsageRow, error) {
-	if table != "logs" && table != "traces" {
+	if table != "logs" && table != "traces" && table != "metrics" {
 		return nil, fmt.Errorf("rows by service: unsupported table %q", table)
 	}
 	q := fmt.Sprintf(`

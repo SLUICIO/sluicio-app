@@ -463,7 +463,7 @@ var (
 	}
 
 	usageReportOut = outSchema(map[string]any{
-		"metrics": usageSignalOut(false),
+		"metrics": usageSignalOut(true),
 		"logs":    usageSignalOut(true),
 		"traces":  usageSignalOut(true),
 		"window":  windowOut,

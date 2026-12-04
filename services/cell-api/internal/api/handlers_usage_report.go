@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 //
-// The usage report behind Settings → Reports: for each signal, how much
+// The usage report behind the Usage page: for each signal, how much
 // of what's being ingested is actually USED (watched by an alert rule /
 // health check), and what the unused share costs in storage — the nudge
 // that gets admins trimming. Estimates use the table's average
@@ -19,7 +19,8 @@ import (
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/api/middleware"
 )
 
-// UsageServiceRow is one service's footprint for logs/traces.
+// UsageServiceRow is one service's footprint for one signal: rows are
+// spans, log records or metric data points.
 type UsageServiceRow struct {
 	ServiceName string `json:"service_name"`
 	Rows        uint64 `json:"rows"`
@@ -68,6 +69,7 @@ func (h *Handlers) usageReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	watchedMetrics := map[string]bool{}
+	metricServices := map[string]bool{}
 	logServices := map[string]bool{}
 	traceServices := map[string]bool{}
 	for _, rule := range rules {
@@ -75,6 +77,9 @@ func (h *Handlers) usageReport(w http.ResponseWriter, r *http.Request) {
 		case "metric":
 			if rule.Spec.MetricName != "" {
 				watchedMetrics[rule.Spec.MetricName] = true
+			}
+			if rule.ServiceName != "" {
+				metricServices[rule.ServiceName] = true
 			}
 		case "log":
 			if rule.ServiceName != "" {
@@ -108,19 +113,23 @@ func (h *Handlers) usageReport(w http.ResponseWriter, r *http.Request) {
 		metricsRep.EstBytesPer30d = metricsRep.EstBytesPerDay * 30
 	}
 
-	// Logs + traces: per-service rows vs rule coverage.
-	signalRep := func(table string, covered map[string]bool) UsageSignalReport {
-		rep := UsageSignalReport{}
+	// Per-service rows vs rule coverage. For logs and traces they are the
+	// section's counts; for metrics, whose counts are the catalog's above,
+	// they are only the breakdown the Usage page groups by service or
+	// integration beside the other signals.
+	serviceRows := func(rep *UsageSignalReport, table string, covered map[string]bool, counts bool) {
 		rows, rerr := h.Store.RowsByService(r.Context(), table, tr.From, tr.To)
 		if rerr != nil {
 			h.Logger.Warn("usage report: rows by service failed", "table", table, "err", rerr)
-			return rep
+			return
 		}
 		avg, _ := h.Store.TableAvgRowBytes(r.Context(), table)
-		rep.Total = len(rows)
+		if counts {
+			rep.Total = len(rows)
+		}
 		for _, sr := range rows {
 			cov := covered[sr.ServiceName]
-			if !cov {
+			if !cov && counts {
 				rep.Unused++
 				rep.UnusedRows += sr.Rows
 			}
@@ -140,15 +149,20 @@ func (h *Handlers) usageReport(w http.ResponseWriter, r *http.Request) {
 			}
 			return rep.Services[i].Rows > rep.Services[j].Rows
 		})
-		rep.EstBytesPerDay = perDay(rep.UnusedRows, avg)
-		rep.EstBytesPer30d = rep.EstBytesPerDay * 30
-		return rep
+		if counts {
+			rep.EstBytesPerDay = perDay(rep.UnusedRows, avg)
+			rep.EstBytesPer30d = rep.EstBytesPerDay * 30
+		}
 	}
+	serviceRows(&metricsRep, "metrics", metricServices, false)
+	var logsRep, tracesRep UsageSignalReport
+	serviceRows(&logsRep, "logs", logServices, true)
+	serviceRows(&tracesRep, "traces", traceServices, true)
 
 	httpserver.WriteJSON(w, http.StatusOK, UsageReportResponse{
 		Window:  tr.Window(),
 		Metrics: metricsRep,
-		Logs:    signalRep("logs", logServices),
-		Traces:  signalRep("traces", traceServices),
+		Logs:    logsRep,
+		Traces:  tracesRep,
 	})
 }

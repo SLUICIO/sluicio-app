@@ -12,9 +12,8 @@ import type { Integration, MetricCatalogEntry, UsageReportResponse, UsageSignalR
 import MetricAttributesInline from "../metrics/MetricAttributesInline";
 import TrimIngestionPanel from "../metrics/TrimIngestionPanel";
 import { formatBytes } from "../../lib/format";
-import { groupByIntegration } from "../../lib/usageGrouping";
+import { type GroupBy, groupSignal, groupSignals, signalTotal } from "../../lib/usageGrouping";
 
-type GroupBy = "service" | "integration";
 
 // "Unused metrics" report: every metric Sluicio is ingesting + storing
 // that no health check / alert references (rule_count === 0). These are
@@ -35,120 +34,204 @@ const REPORTS_PAGE = 60;
 // One savings-suggestion card: "we found X <things> not used in any
 // alert — trimming could save ≈ Y/day (≈ Z/month)". Sizes come from the
 // usage report's compressed-bytes estimate, so they're approximations.
-function SavingsCard({ title, noun, rep }: { title: string; noun: string; rep: UsageSignalReport }) {
+function SavingsCard({
+  title,
+  noun,
+  rep,
+  onTrim,
+}: {
+  title: string;
+  noun: string;
+  rep: UsageSignalReport;
+  onTrim: () => void;
+}) {
   if (rep.total === 0) return null;
   return (
-    <div className="card" style={{ padding: "12px 14px", flex: "1 1 220px", minWidth: 220 }}>
-      <div style={{ fontWeight: 600, marginBottom: 4 }}>{title}</div>
+    <div className="card" style={{ padding: "12px 14px", flex: "1 1 220px", minWidth: 220, display: "flex", flexDirection: "column", gap: 8 }}>
+      <div style={{ fontWeight: 600 }}>{title}</div>
       {rep.unused === 0 ? (
         <div className="muted" style={{ fontSize: 13 }}>
           All {rep.total.toLocaleString()} {noun} are covered by alert rules. 🟢
         </div>
       ) : (
-        <div style={{ fontSize: 13.5 }}>
-          We found <strong>{rep.unused.toLocaleString()}</strong> of {rep.total.toLocaleString()} {noun} that aren't
-          used in any alert. Trimming them could save{" "}
-          <strong>≈ {formatBytes(rep.est_bytes_per_day)}/day</strong>{" "}
-          <span className="muted">(≈ {formatBytes(rep.est_bytes_per_30d)}/month)</span>.
-        </div>
+        <>
+          <div style={{ fontSize: 13.5 }}>
+            <strong>{rep.unused.toLocaleString()}</strong> of {rep.total.toLocaleString()} {noun} aren't used in any
+            alert. Trimming them could save <strong>≈ {formatBytes(rep.est_bytes_per_day)}/day</strong>{" "}
+            <span className="muted">(≈ {formatBytes(rep.est_bytes_per_30d)}/month)</span>.
+          </div>
+          <div style={{ marginTop: "auto" }}>
+            <button type="button" className="btn btn--sm" onClick={onTrim}>
+              Show trim suggestion
+            </button>
+          </div>
+        </>
       )}
     </div>
   );
 }
 
-// Per-service breakdown for logs/traces: who produces the data, how big
-// it is, and whether any alert rule of that signal watches the service.
-// Grouped by integration, a row is the integration's member services with
-// data, and "watched" says how many of them a rule covers.
-function SignalServicesSection({
-  title,
-  signal,
+// The breakdown tables share one look for every signal: the same frame,
+// height and number columns, and a total row. Grouped by integration, a
+// service in several integrations counts in each, so the total is the
+// services' own sum, each service once.
+const TABLE_FRAME: React.CSSProperties = { maxHeight: 420, overflow: "auto", border: "1px solid var(--border)", borderRadius: 6 };
+// The total row stays at the bottom of the frame while the rows scroll.
+const TOTAL_ROW: React.CSSProperties = { fontWeight: 600, position: "sticky", bottom: 0, background: "var(--surface)", boxShadow: "0 -1px 0 var(--border)" };
+
+function GroupCell({ name, groupBy }: { name: string; groupBy: GroupBy }) {
+  return groupBy === "service" ? (
+    <td className="mono" style={{ fontSize: 12.5 }}>{name}</td>
+  ) : (
+    <td>{name}</td>
+  );
+}
+
+function Watched({ covered, services }: { covered: number; services: number }) {
+  if (covered === services) return <span className="muted">✓ covered</span>;
+  return (
+    <span className="badge sev-warning">{covered === 0 ? "not covered" : `${covered} of ${services} covered`}</span>
+  );
+}
+
+function totalLabel(groupBy: GroupBy) {
+  return groupBy === "integration" ? "Total (each service once)" : "Total";
+}
+
+// One signal per service or per integration: rows, size, alert coverage.
+function SignalTable({
   rep,
+  rowsLabel,
   groupBy,
   integrations,
 }: {
-  title: string;
-  signal: string;
   rep: UsageSignalReport;
+  rowsLabel: string;
   groupBy: GroupBy;
   integrations: Integration[];
 }) {
-  const services = useMemo(() => rep.services ?? [], [rep.services]);
-  const groups = useMemo(
-    () => (groupBy === "integration" ? groupByIntegration(services, integrations) : []),
-    [groupBy, services, integrations],
+  const rows = useMemo(() => groupSignal(rep.services ?? [], groupBy, integrations), [rep.services, groupBy, integrations]);
+  const total = signalTotal(rep.services);
+  if (rows.length === 0) return <div className="placeholder">Nothing stored in this window.</div>;
+  return (
+    <div style={TABLE_FRAME}>
+      <table className="table">
+        <thead>
+          <tr>
+            <th>{groupBy === "service" ? "Service" : "Integration"}</th>
+            {groupBy === "integration" && <th className="num">Services</th>}
+            <th className="num">{rowsLabel}</th>
+            <th className="num">Est. size</th>
+            <th>Watched by alerts</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.group}>
+              <GroupCell name={r.group} groupBy={groupBy} />
+              {groupBy === "integration" && <td className="num">{r.services}</td>}
+              <td className="num">{r.rows.toLocaleString()}</td>
+              <td className="num">{formatBytes(r.est_bytes)}</td>
+              <td>
+                <Watched covered={r.covered} services={r.services} />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot style={TOTAL_ROW}>
+          <tr>
+            <td>{totalLabel(groupBy)}</td>
+            {groupBy === "integration" && <td className="num">{total.services}</td>}
+            <td className="num">{total.rows.toLocaleString()}</td>
+            <td className="num">{formatBytes(total.est_bytes)}</td>
+            <td>
+              <Watched covered={total.covered} services={total.services} />
+            </td>
+          </tr>
+        </tfoot>
+      </table>
+    </div>
   );
-  if (services.length === 0) return null;
+}
+
+// A breakdown's heading and note above its table, the same for each signal.
+function BreakdownSection({
+  title,
+  note,
+  groupBy,
+  children,
+}: {
+  title: string;
+  note: string;
+  groupBy: GroupBy;
+  children: React.ReactNode;
+}) {
   return (
     <div style={{ marginTop: 22 }}>
       <h2 style={{ marginBottom: 4 }}>{title}</h2>
       <p className="muted" style={{ fontSize: 13.5, marginTop: 0 }}>
+        {note}{" "}
         {groupBy === "integration"
-          ? `Each integration's member services, added up; a service in several integrations counts in each. Watched means a ${signal} alert rule covers the service.`
-          : `Services without a ${signal} alert rule are listed first — their ${signal}s are stored but never evaluated.`}{" "}
-        Sizes are estimated from the table's average compressed row size.
+          ? "A service in several integrations counts in each; the total counts every service once."
+          : "Sizes are estimated from each table's average compressed row size."}
       </p>
-      <div style={{ maxHeight: 320, overflow: "auto", border: "1px solid var(--border)", borderRadius: 6 }}>
-        {groupBy === "integration" ? (
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Integration</th>
-                <th className="num">Services</th>
-                <th className="num">Rows</th>
-                <th className="num">Est. size</th>
-                <th>Watched by alerts</th>
-              </tr>
-            </thead>
-            <tbody>
-              {groups.map((g) => (
-                <tr key={g.group}>
-                  <td>{g.group}</td>
-                  <td className="num">{g.services}</td>
-                  <td className="num">{g.rows.toLocaleString()}</td>
-                  <td className="num">{formatBytes(g.est_bytes)}</td>
-                  <td>
-                    {g.covered === g.services ? (
-                      <span className="muted">✓ covered</span>
-                    ) : (
-                      <span className="badge sev-warning">
-                        {g.covered === 0 ? "not covered" : `${g.covered} of ${g.services} covered`}
-                      </span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : (
-          <table className="table">
-            <thead>
-              <tr>
-                <th>Service</th>
-                <th className="num">Rows</th>
-                <th className="num">Est. size</th>
-                <th>Watched by alerts</th>
-              </tr>
-            </thead>
-            <tbody>
-              {services.map((s) => (
-                <tr key={s.service_name}>
-                  <td className="mono" style={{ fontSize: 12.5 }}>{s.service_name}</td>
-                  <td className="num">{s.rows.toLocaleString()}</td>
-                  <td className="num">{formatBytes(s.est_bytes)}</td>
-                  <td>
-                    {s.covered ? (
-                      <span className="muted">✓ covered</span>
-                    ) : (
-                      <span className="badge sev-warning">not covered</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
+      {children}
+    </div>
+  );
+}
+
+// Every signal side by side per service or per integration.
+function AllSignalsTable({
+  report,
+  groupBy,
+  integrations,
+}: {
+  report: UsageReportResponse;
+  groupBy: GroupBy;
+  integrations: Integration[];
+}) {
+  const rows = useMemo(() => groupSignals(report, groupBy, integrations), [report, groupBy, integrations]);
+  const spans = signalTotal(report.traces.services);
+  const points = signalTotal(report.metrics.services);
+  const logs = signalTotal(report.logs.services);
+  const services = groupSignals(report, "service", []).length;
+  if (rows.length === 0) return <div className="placeholder">Nothing stored in this window.</div>;
+  return (
+    <div style={TABLE_FRAME}>
+      <table className="table">
+        <thead>
+          <tr>
+            <th>{groupBy === "service" ? "Service" : "Integration"}</th>
+            {groupBy === "integration" && <th className="num">Services</th>}
+            <th className="num">Spans</th>
+            <th className="num">Metric data points</th>
+            <th className="num">Log records</th>
+            <th className="num">Est. size</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.group}>
+              <GroupCell name={r.group} groupBy={groupBy} />
+              {groupBy === "integration" && <td className="num">{r.services}</td>}
+              <td className="num">{r.spans.toLocaleString()}</td>
+              <td className="num">{r.metric_points.toLocaleString()}</td>
+              <td className="num">{r.logs.toLocaleString()}</td>
+              <td className="num">{formatBytes(r.est_bytes)}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot style={TOTAL_ROW}>
+          <tr>
+            <td>{totalLabel(groupBy)}</td>
+            {groupBy === "integration" && <td className="num">{services}</td>}
+            <td className="num">{spans.rows.toLocaleString()}</td>
+            <td className="num">{points.rows.toLocaleString()}</td>
+            <td className="num">{logs.rows.toLocaleString()}</td>
+            <td className="num">{formatBytes(spans.est_bytes + points.est_bytes + logs.est_bytes)}</td>
+          </tr>
+        </tfoot>
+      </table>
     </div>
   );
 }
@@ -159,6 +242,16 @@ export default function UsageReport() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [trimOpen, setTrimOpen] = useState(false);
+  // The signal the trim panel opens on: a savings card opens it on its own.
+  const [trimSignal, setTrimSignal] = useState<"metrics" | "logs" | "traces">("metrics");
+  // A savings card opens it with its suggestion picked; the other buttons
+  // open it empty.
+  const [trimSuggest, setTrimSuggest] = useState(false);
+  const openTrim = (sig: "metrics" | "logs" | "traces", suggest = false) => {
+    setTrimSignal(sig);
+    setTrimSuggest(suggest);
+    setTrimOpen(true);
+  };
   const [renderCount, setRenderCount] = useState(REPORTS_PAGE);
   // Expanded metric rows showing the attribute breakdown (keys → top
   // values with datapoint counts) — what feeds attribute-scoped trims.
@@ -173,8 +266,8 @@ export default function UsageReport() {
   // all three signals are visible at once. Only the long per-signal
   // lists are tabbed, because three scrolling tables stacked on one page
   // is how you end up never reading the second two.
-  const [signal, setSignal] = useState<"metrics" | "logs" | "traces">("metrics");
-  // Logs and traces can be read per service or rolled up per integration.
+  const [signal, setSignal] = useState<"all" | "metrics" | "logs" | "traces">("all");
+  // Every breakdown can be read per service or rolled up per integration.
   // The membership comes from the list without its numbers (stats=defer),
   // a Postgres read.
   const [groupBy, setGroupBy] = useState<GroupBy>("service");
@@ -222,7 +315,7 @@ export default function UsageReport() {
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap", marginBottom: 8 }}>
         <h2 style={{ margin: 0 }}>Usage report</h2>
         <div style={{ display: "flex", gap: 8 }}>
-          <button type="button" className="btn" onClick={() => setTrimOpen(true)}>✂ Trim ingestion</button>
+          <button type="button" className="btn" onClick={() => openTrim(signal === "all" ? "metrics" : signal)}>✂ Trim ingestion</button>
           <select className="toolbar__select" value={range} onChange={(e) => setRange(e.target.value)}>
             {REPORT_RANGES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
           </select>
@@ -237,14 +330,15 @@ export default function UsageReport() {
 
       {report && (
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", margin: "10px 0 18px" }}>
-          <SavingsCard title="Metrics" noun="metrics" rep={report.metrics} />
-          <SavingsCard title="Logs" noun="services shipping logs" rep={report.logs} />
-          <SavingsCard title="Traces" noun="services shipping traces" rep={report.traces} />
+          <SavingsCard title="Metrics" noun="metrics" rep={report.metrics} onTrim={() => openTrim("metrics", true)} />
+          <SavingsCard title="Logs" noun="services shipping logs" rep={report.logs} onTrim={() => openTrim("logs", true)} />
+          <SavingsCard title="Traces" noun="services shipping traces" rep={report.traces} onTrim={() => openTrim("traces", true)} />
         </div>
       )}
 
       <div className="level-seg" role="tablist" aria-label="Signal breakdown" style={{ marginBottom: 14 }}>
         {([
+          ["all", "All signals"],
           ["metrics", "Metrics"],
           ["logs", "Logs"],
           ["traces", "Traces"],
@@ -262,24 +356,42 @@ export default function UsageReport() {
         ))}
       </div>
 
-      {signal !== "metrics" && (
-        <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 4, flexWrap: "wrap" }}>
-          <span className="muted" style={{ fontSize: 12.5 }}>Group by</span>
-          <div className="level-seg" role="tablist" aria-label="Group by">
-            {(["service", "integration"] as GroupBy[]).map((g) => (
-              <button
-                key={g}
-                type="button"
-                role="tab"
-                aria-selected={groupBy === g}
-                className={`level-seg__btn${groupBy === g ? " is-active" : ""}`}
-                onClick={() => setGroupBy(g)}
-              >
-                {g === "service" ? "Service" : "Integration"}
-              </button>
-            ))}
-          </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 4, flexWrap: "wrap" }}>
+        <span className="muted" style={{ fontSize: 12.5 }}>Group by</span>
+        <div className="level-seg" role="tablist" aria-label="Group by">
+          {(["service", "integration"] as GroupBy[]).map((g) => (
+            <button
+              key={g}
+              type="button"
+              role="tab"
+              aria-selected={groupBy === g}
+              className={`level-seg__btn${groupBy === g ? " is-active" : ""}`}
+              onClick={() => setGroupBy(g)}
+            >
+              {g === "service" ? "Service" : "Integration"}
+            </button>
+          ))}
         </div>
+      </div>
+
+      {signal === "all" && report && (
+        <BreakdownSection
+          title={`All signals by ${groupBy}`}
+          note="Spans, metric data points and log records each service stored in the window."
+          groupBy={groupBy}
+        >
+          <AllSignalsTable report={report} groupBy={groupBy} integrations={integrations} />
+        </BreakdownSection>
+      )}
+
+      {signal === "metrics" && report && (
+        <BreakdownSection
+          title={`Metrics by ${groupBy}`}
+          note="Metric data points each service stored. Watched means a metric health check is bound to the service."
+          groupBy={groupBy}
+        >
+          <SignalTable rep={report.metrics} rowsLabel="Data points" groupBy={groupBy} integrations={integrations} />
+        </BreakdownSection>
       )}
 
       {signal === "metrics" && (
@@ -288,7 +400,7 @@ export default function UsageReport() {
         <p className="muted" style={{ fontSize: 13.5, marginTop: 0 }}>
           These metrics are being ingested and stored, but no health check or alert rule references them — the prime
           candidates to trim. Open{" "}
-          <button type="button" className="btn btn--link" style={{ padding: 0 }} onClick={() => setTrimOpen(true)}>
+          <button type="button" className="btn btn--link" style={{ padding: 0 }} onClick={() => openTrim("metrics")}>
             Trim ingestion
           </button>{" "}
           to generate a collector config that drops the ones you don't need.
@@ -307,7 +419,7 @@ export default function UsageReport() {
               (highest series count first).
             </div>
             <div
-              style={{ maxHeight: 460, overflow: "auto", border: "1px solid var(--border)", borderRadius: 6 }}
+              style={TABLE_FRAME}
               onScroll={onScroll}
             >
               <table className="table">
@@ -363,25 +475,25 @@ export default function UsageReport() {
       )}
 
       {signal === "logs" && report && (
-        <SignalServicesSection
-          title={groupBy === "integration" ? "Logs by integration" : "Logs by service"}
-          signal="log"
-          rep={report.logs}
+        <BreakdownSection
+          title={`Logs by ${groupBy}`}
+          note="Log records each service stored. Services without a log alert rule store logs nobody evaluates."
           groupBy={groupBy}
-          integrations={integrations}
-        />
+        >
+          <SignalTable rep={report.logs} rowsLabel="Log records" groupBy={groupBy} integrations={integrations} />
+        </BreakdownSection>
       )}
       {signal === "traces" && report && (
-        <SignalServicesSection
-          title={groupBy === "integration" ? "Traces by integration" : "Traces by service"}
-          signal="trace"
-          rep={report.traces}
+        <BreakdownSection
+          title={`Traces by ${groupBy}`}
+          note="Spans each service stored. Services without a trace alert rule store spans nobody evaluates."
           groupBy={groupBy}
-          integrations={integrations}
-        />
+        >
+          <SignalTable rep={report.traces} rowsLabel="Spans" groupBy={groupBy} integrations={integrations} />
+        </BreakdownSection>
       )}
 
-      {trimOpen && <TrimIngestionPanel window={range} onClose={() => setTrimOpen(false)} />}
+      {trimOpen && <TrimIngestionPanel window={range} signal={trimSignal} suggest={trimSuggest} onClose={() => setTrimOpen(false)} />}
     </div>
   );
 }

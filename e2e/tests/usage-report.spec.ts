@@ -90,6 +90,9 @@ test.describe("Usage report — savings suggestions + per-signal coverage", () =
       await expect(page.getByText(/aren't used in any alert/).first()).toBeVisible();
       await expect(page.getByText(/could save/).first()).toBeVisible();
     }
+    // The page opens on every signal per service, with a total row.
+    await expect(page.getByRole("heading", { name: "All signals by service" })).toBeVisible();
+    await expect(page.getByRole("cell", { name: "Total", exact: true })).toBeVisible();
     // The three per-signal breakdowns are behind a tab strip; only the
     // summary cards above it are always on screen. Each list has to be
     // selected before it exists in the DOM.
