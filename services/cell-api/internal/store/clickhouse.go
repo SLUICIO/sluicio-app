@@ -22,7 +22,8 @@ import (
 type Store struct {
 	conn driver.Conn
 
-	errorStats errorStatsCache
+	errorStats   errorStatsCache
+	errorHistory errorHistoryCache
 }
 
 // New returns a Store backed by the given ClickHouse connection.

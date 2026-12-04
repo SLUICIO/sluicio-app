@@ -150,3 +150,87 @@ func TestErrorStatsCacheDropsStaleKeys(t *testing.T) {
 		t.Fatal("new key missing")
 	}
 }
+
+// The lookback splits at midnight UTC: whole days before yesterday are
+// history, yesterday and today are read fresh, and the window starts at
+// the midnight before the lookback rather than inside a day.
+func TestErrorWindow(t *testing.T) {
+	now := time.Date(2026, 12, 4, 17, 46, 7, 0, time.UTC)
+	start, histEnd := errorWindow(now, 30*24*time.Hour)
+	if want := time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC); !start.Equal(want) {
+		t.Errorf("start = %s, want %s", start, want)
+	}
+	if want := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC); !histEnd.Equal(want) {
+		t.Errorf("histEnd = %s, want %s", histEnd, want)
+	}
+	// Too short for a whole past day: no history, all fresh.
+	start, histEnd = errorWindow(now, 36*time.Hour)
+	if !start.Equal(histEnd) {
+		t.Errorf("a 36 h lookback has history: %s to %s", start, histEnd)
+	}
+}
+
+// Two windows' stats add up per service, keeping the earliest first error
+// and the latest last error with its sample.
+func TestMergeErrorStats(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	hist := []ServiceErrorStat{
+		{ServiceName: "orders", ErrorTraces: 4, FirstErrorAt: t0, LastErrorAt: t0.Add(time.Hour), SampleTraceID: "old"},
+		{ServiceName: "billing", ErrorTraces: 1, FirstErrorAt: t0, LastErrorAt: t0, SampleTraceID: "b"},
+	}
+	fresh := []ServiceErrorStat{
+		{ServiceName: "orders", ErrorTraces: 2, FirstErrorAt: t0.Add(72 * time.Hour), LastErrorAt: t0.Add(80 * time.Hour), SampleTraceID: "new"},
+		{ServiceName: "stock", ErrorTraces: 7, FirstErrorAt: t0.Add(70 * time.Hour), LastErrorAt: t0.Add(71 * time.Hour), SampleTraceID: "s"},
+	}
+	got := map[string]ServiceErrorStat{}
+	for _, st := range mergeErrorStats(hist, fresh) {
+		got[st.ServiceName] = st
+	}
+	o := got["orders"]
+	if len(got) != 3 || o.ErrorTraces != 6 || !o.FirstErrorAt.Equal(t0) || !o.LastErrorAt.Equal(t0.Add(80*time.Hour)) || o.SampleTraceID != "new" {
+		t.Errorf("merged = %+v", got)
+	}
+	if got["billing"].ErrorTraces != 1 || got["stock"].ErrorTraces != 7 {
+		t.Errorf("one-sided services: %+v", got)
+	}
+}
+
+// The stored days are read once and reused while they are the days asked
+// for; the next day asks for other days and reads again. A failure is not
+// kept.
+func TestErrorHistoryReadOncePerDay(t *testing.T) {
+	var c errorHistoryCache
+	now := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	var reads atomic.Int32
+	read := func() ([]ServiceErrorStat, error) {
+		reads.Add(1)
+		return []ServiceErrorStat{{ServiceName: "orders", ErrorTraces: 3}}, nil
+	}
+	from, to := errorWindow(now, 30*24*time.Hour)
+	for i := 0; i < 5; i++ {
+		got, err := c.get("k", from, to, now.Add(time.Duration(i)*time.Hour), read)
+		if err != nil || len(got) != 1 {
+			t.Fatalf("get = %v, %v", got, err)
+		}
+	}
+	if n := reads.Load(); n != 1 {
+		t.Fatalf("reads within a day = %d, want 1", n)
+	}
+	next := now.Add(24 * time.Hour)
+	from2, to2 := errorWindow(next, 30*24*time.Hour)
+	if _, err := c.get("k", from2, to2, next, read); err != nil {
+		t.Fatal(err)
+	}
+	if n := reads.Load(); n != 2 {
+		t.Fatalf("reads on the next day = %d, want 2", n)
+	}
+	if _, err := c.get("fail", from, to, now, func() ([]ServiceErrorStat, error) { return nil, errors.New("boom") }); err == nil {
+		t.Fatal("a failed read answered")
+	}
+	if _, err := c.get("fail", from, to, now, read); err != nil {
+		t.Fatal(err)
+	}
+	if n := reads.Load(); n != 3 {
+		t.Fatalf("a failed read was kept: reads = %d, want 3", n)
+	}
+}

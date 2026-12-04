@@ -70,14 +70,148 @@ func (c *errorStatsCache) get(key string, now func() time.Time, read func() ([]S
 	return append([]ServiceErrorStat(nil), stats...), nil
 }
 
+// errorWindow splits an open-error lookback ending at now into whole days
+// that are over (from start up to histEnd) and the rest (histEnd to now).
+// The window starts at midnight UTC on its first day, so it is up to a day
+// longer than the lookback: an unacknowledged error stays visible a few
+// hours longer rather than shorter. Yesterday stays in the fresh part, so
+// spans that arrive late are still counted on the next read. A lookback
+// of under two days has no history: histEnd equals start.
+func errorWindow(now time.Time, lookback time.Duration) (start, histEnd time.Time) {
+	day := func(t time.Time) time.Time { return t.UTC().Truncate(24 * time.Hour) }
+	start = day(now.Add(-lookback))
+	histEnd = day(now).Add(-24 * time.Hour)
+	if !histEnd.After(start) {
+		histEnd = start
+	}
+	return start, histEnd
+}
+
+// mergeErrorStats combines the stats of two disjoint windows per service.
+// Distinct error traces are added, so a trace with error spans on both
+// sides of the boundary counts twice; that boundary is midnight two days
+// ago, and the count is a badge, not a bill.
+func mergeErrorStats(a, b []ServiceErrorStat) []ServiceErrorStat {
+	by := make(map[string]ServiceErrorStat, len(a)+len(b))
+	order := make([]string, 0, len(a)+len(b))
+	for _, list := range [][]ServiceErrorStat{a, b} {
+		for _, st := range list {
+			cur, ok := by[st.ServiceName]
+			if !ok {
+				by[st.ServiceName] = st
+				order = append(order, st.ServiceName)
+				continue
+			}
+			cur.ErrorTraces += st.ErrorTraces
+			if st.FirstErrorAt.Before(cur.FirstErrorAt) {
+				cur.FirstErrorAt = st.FirstErrorAt
+			}
+			if st.LastErrorAt.After(cur.LastErrorAt) {
+				cur.LastErrorAt, cur.SampleTraceID = st.LastErrorAt, st.SampleTraceID
+			}
+			by[st.ServiceName] = cur
+		}
+	}
+	out := make([]ServiceErrorStat, 0, len(order))
+	for _, n := range order {
+		out = append(out, by[n])
+	}
+	return out
+}
+
+// errorHistoryCache keeps, per key, the open-error stats of the whole days
+// before yesterday. They no longer change, so they are read once a day
+// rather than on every refresh: the scan over thirty days was the largest
+// single cost on a busy cell, and with this a read covers two days.
+type errorHistoryCache struct {
+	mu      sync.Mutex
+	entries map[string]*errorHistoryEntry
+}
+
+type errorHistoryEntry struct {
+	mu       sync.Mutex
+	from, to time.Time
+	stats    []ServiceErrorStat
+	used     time.Time
+}
+
+// errorHistoryIdle is how long a key nobody asks for is kept.
+const errorHistoryIdle = 48 * time.Hour
+
+// get answers from the stored days when they are the ones asked for, and
+// reads them once otherwise while other askers for the key wait. A failed
+// read is not kept.
+func (c *errorHistoryCache) get(key string, from, to, now time.Time, read func() ([]ServiceErrorStat, error)) ([]ServiceErrorStat, error) {
+	c.mu.Lock()
+	if c.entries == nil {
+		c.entries = map[string]*errorHistoryEntry{}
+	}
+	e, ok := c.entries[key]
+	if !ok {
+		for k, old := range c.entries {
+			if old.mu.TryLock() {
+				idle := now.Sub(old.used) >= errorHistoryIdle
+				old.mu.Unlock()
+				if idle {
+					delete(c.entries, k)
+				}
+			}
+		}
+		e = &errorHistoryEntry{}
+		c.entries[key] = e
+	}
+	c.mu.Unlock()
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.used = now
+	if e.stats != nil && e.from.Equal(from) && e.to.Equal(to) {
+		return e.stats, nil
+	}
+	stats, err := read()
+	if err != nil {
+		return nil, err
+	}
+	if stats == nil {
+		stats = []ServiceErrorStat{}
+	}
+	e.from, e.to, e.stats = from, to, stats
+	return stats, nil
+}
+
+// recentErrorStats reads the open-error stats of the lookback ending now
+// as stored whole days plus a fresh read of yesterday and today.
+func (s *Store) recentErrorStats(key string, lookback time.Duration, read func(from, to time.Time) ([]ServiceErrorStat, error)) ([]ServiceErrorStat, error) {
+	now := time.Now().UTC()
+	start, histEnd := errorWindow(now, lookback)
+	var hist []ServiceErrorStat
+	if histEnd.After(start) {
+		h, err := s.errorHistory.get(key, start, histEnd, now, func() ([]ServiceErrorStat, error) {
+			// The read is inclusive at both ends; stop just short of the
+			// fresh part so a span at midnight is counted once.
+			return read(start, histEnd.Add(-time.Nanosecond))
+		})
+		if err != nil {
+			return nil, err
+		}
+		hist = h
+	}
+	fresh, err := read(histEnd, now)
+	if err != nil {
+		return nil, err
+	}
+	return mergeErrorStats(hist, fresh), nil
+}
+
 // RecentErrorTraceStats is ErrorTraceStatsByService over the last
 // lookback, shared for a few seconds by every reader with the same
 // telemetry filter (organization and environments).
 func (s *Store) RecentErrorTraceStats(ctx context.Context, lookback time.Duration) ([]ServiceErrorStat, error) {
 	key := fmt.Sprintf("all|%s|%s", lookback, imclickhouse.TableFilterKey(ctx))
 	return s.errorStats.get(key, time.Now, func() ([]ServiceErrorStat, error) {
-		to := time.Now().UTC()
-		return s.ErrorTraceStatsByService(ctx, to.Add(-lookback), to)
+		return s.recentErrorStats(key, lookback, func(from, to time.Time) ([]ServiceErrorStat, error) {
+			return s.ErrorTraceStatsByService(ctx, from, to)
+		})
 	})
 }
 
@@ -89,7 +223,8 @@ func (s *Store) RecentErrorTraceStatsScoped(ctx context.Context, services []stri
 	}
 	key := fmt.Sprintf("scoped|%s|%s|%q|%#v", lookback, imclickhouse.TableFilterKey(ctx), strings.Join(services, "\x00"), groups)
 	return s.errorStats.get(key, time.Now, func() ([]ServiceErrorStat, error) {
-		to := time.Now().UTC()
-		return s.ErrorTraceStatsScoped(ctx, services, to.Add(-lookback), to, groups)
+		return s.recentErrorStats(key, lookback, func(from, to time.Time) ([]ServiceErrorStat, error) {
+			return s.ErrorTraceStatsScoped(ctx, services, from, to, groups)
+		})
 	})
 }
