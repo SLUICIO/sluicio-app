@@ -3,8 +3,15 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.226 — 2026-12-03
+
+- feat(trace-completion): a rule for all environments, or only some (854ea92)
+- fix(alerts): pausing a check keeps its environments, system and source (e05f813)
+- fix(auth): the setup page keeps the code from its link (b1307a6)
+
 ## v0.11.225 — 2026-12-02
 
+- release v0.11.225 - refresh internal changelog (249472d)
 - feat(search): the top-bar search answers as you type, with Ctrl+K (2be3dba)
 - perf(search): names answer at once, telemetry beside them (d850076)
 - fix(rbac): the top-bar search finds only what its pages show (4c1caf6)
