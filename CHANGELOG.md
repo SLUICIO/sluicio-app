@@ -3,8 +3,13 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.230 — 2026-12-04
+
+- perf(dashboard): ask for integration stats a few batches at once (476d2a0)
+
 ## v0.11.229 — 2026-12-04
 
+- release v0.11.229 - refresh internal changelog (ba02237)
 - perf(integrations): read an integration's numbers side by side (ce2cc41)
 - perf(environment): materialize a cell's configured environment key (ff8a4c4)
 
