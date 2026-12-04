@@ -3,8 +3,13 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.237 — 2026-12-04
+
+- feat(usage): every signal by service or integration, totals, trim suggestions (a67d8ac)
+
 ## v0.11.236 — 2026-12-04
 
+- release v0.11.236 - refresh internal changelog (6c4707f)
 - test(integrations): a clone does not copy the rollup state (2bbd88f)
 
 ## v0.11.235 — 2026-12-04
