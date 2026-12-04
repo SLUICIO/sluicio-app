@@ -115,11 +115,17 @@ limits)
     # 2 CPUs / 3 GB and at 4 CPUs / 8 GB, then the other dimensions at the
     # small size. Needs LOAD_LICENSE_ENV_FILE for the month of retention.
     : "${LOAD_LICENSE_ENV_FILE:?a month of retention needs a licence}"
+    # Volumes stop at 100M: 200M spans with customer-sized attribute maps
+    # need about 35 GB of traces plus room to merge, more than a
+    # developer's container VM usually has. LOAD_VOLUMES overrides them.
+    vols="${LOAD_VOLUMES:-1000000 3000000 6000000 15000000 40000000 100000000}"
     LOAD_CH_CPUS=2 LOAD_CH_MEMORY=3g "$0" up
-    RAMP_TAG=ch2x3 deploy/loadtest/ramp.sh volume
+    # shellcheck disable=SC2086
+    RAMP_TAG=ch2x3 deploy/loadtest/ramp.sh volume $vols
     RAMP_TAG=ch2x3 deploy/loadtest/ramp.sh users
     LOAD_CH_CPUS=4 LOAD_CH_MEMORY=8g "$0" up
-    RAMP_TAG=ch4x8 deploy/loadtest/ramp.sh volume
+    # shellcheck disable=SC2086
+    RAMP_TAG=ch4x8 deploy/loadtest/ramp.sh volume $vols
     RAMP_TAG=ch4x8 deploy/loadtest/ramp.sh users
     LOAD_CH_CPUS=2 LOAD_CH_MEMORY=3g "$0" up
     for d in integrations ingest-spans ingest-logs ingest-points cardinality; do
