@@ -3,8 +3,14 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.235 — 2026-12-04
+
+- feat(usage): the usage report becomes the Usage page (c3f0c81)
+- feat(dashboard): hourly rollups for a day or more of an integration (ee3a67f)
+
 ## v0.11.234 — 2026-12-04
 
+- release v0.11.234 - refresh internal changelog (579af21)
 - perf(dashboard): keep long windows' card numbers longer (25a3dfa)
 - perf(dashboard): one read for every card's sparkline and p95, shared (a1f83a6)
 
