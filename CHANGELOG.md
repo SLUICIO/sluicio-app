@@ -3,8 +3,14 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.229 — 2026-12-04
+
+- perf(integrations): read an integration's numbers side by side (ce2cc41)
+- perf(environment): materialize a cell's configured environment key (ff8a4c4)
+
 ## v0.11.228 — 2026-12-04
 
+- release v0.11.228 - refresh internal changelog (d75239b)
 - perf(facets): the background facet pass reads keys on one thread (50f6bb7)
 - perf(environment): resolve the record's environment at insert (2f0f380)
 
