@@ -234,3 +234,27 @@ func TestErrorHistoryReadOncePerDay(t *testing.T) {
 		t.Fatalf("a failed read was kept: reads = %d, want 3", n)
 	}
 }
+
+// The same predicate built for two requests is one cache key. Member is a
+// pointer, and keying by %#v printed its address, so neither the shared
+// read nor the stored days ever answered an integration with conditions.
+func TestGroupsKeyIsByValue(t *testing.T) {
+	build := func(v string) [][]LogAttrFilter {
+		m := 0
+		return [][]LogAttrFilter{{
+			{Key: "service.name", Op: AttrOpEq, Value: "b2b-hub", Descendants: true, Member: &m},
+			{Key: "http.route", Op: AttrOpEq, Value: v, Descendants: true, Member: &m},
+		}}
+	}
+	if a, b := groupsKey(build("/orders")), groupsKey(build("/orders")); a != b {
+		t.Errorf("one predicate, two keys:\n%s\n%s", a, b)
+	}
+	if groupsKey(build("/orders")) == groupsKey(build("/invoices")) {
+		t.Error("two predicates share a key")
+	}
+	one, two := 0, 1
+	if groupsKey([][]LogAttrFilter{{{Key: "k", Op: AttrOpEq, Value: "v", Member: &one}}}) ==
+		groupsKey([][]LogAttrFilter{{{Key: "k", Op: AttrOpEq, Value: "v", Member: &two}}}) {
+		t.Error("members 0 and 1 share a key")
+	}
+}

@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -215,13 +216,27 @@ func (s *Store) RecentErrorTraceStats(ctx context.Context, lookback time.Duratio
 	})
 }
 
+// groupsKey renders an integration's predicate by value for a cache key.
+// Not with %#v: a filter's Member is a pointer, and %#v prints its address,
+// so the same predicate built for two requests gave two keys and neither
+// cache ever answered an integration with conditions.
+func groupsKey(groups [][]LogAttrFilter) string {
+	b, err := json.Marshal(groups)
+	if err != nil {
+		// Every field marshals; an error would mean a new field that does
+		// not, and a key that never matches is slow but never wrong.
+		return fmt.Sprintf("unkeyable-%p", &groups)
+	}
+	return string(b)
+}
+
 // RecentErrorTraceStatsScoped is ErrorTraceStatsScoped over the last
 // lookback, shared the same way by readers of the same slice.
 func (s *Store) RecentErrorTraceStatsScoped(ctx context.Context, services []string, lookback time.Duration, groups [][]LogAttrFilter) ([]ServiceErrorStat, error) {
 	if len(services) == 0 {
 		return nil, nil
 	}
-	key := fmt.Sprintf("scoped|%s|%s|%q|%#v", lookback, imclickhouse.TableFilterKey(ctx), strings.Join(services, "\x00"), groups)
+	key := fmt.Sprintf("scoped|%s|%s|%q|%s", lookback, imclickhouse.TableFilterKey(ctx), strings.Join(services, "\x00"), groupsKey(groups))
 	return s.errorStats.get(key, time.Now, func() ([]ServiceErrorStat, error) {
 		return s.recentErrorStats(key, lookback, func(from, to time.Time) ([]ServiceErrorStat, error) {
 			return s.ErrorTraceStatsScoped(ctx, services, from, to, groups)
