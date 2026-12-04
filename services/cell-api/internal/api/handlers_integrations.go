@@ -345,15 +345,13 @@ func (h *Handlers) buildIntegrationSummaries(
 	}
 
 	summaries := make([]IntegrationSummary, 0, len(rows))
-	// Each row's sparkline and p95, read concurrently and indexed like
-	// summaries; see the loop.
-	type seriesResult struct {
-		series []int
-		p95    *float64
+	// Each row's sparkline and p95, read for every row at once after the
+	// loop; idx is the row's place in summaries.
+	type seriesRow struct {
+		idx   int
+		slice store.IntegrationSlice
 	}
-	seriesOut := make([]seriesResult, len(rows))
-	var seriesWG sync.WaitGroup
-	seriesSem := make(chan struct{}, summaryReadConcurrency)
+	var seriesRows []seriesRow
 	// Status is settled after the loop, once every row's slice has been
 	// read in one batched query (see integrationRollupStatus). Each entry
 	// is a row waiting for it.
@@ -484,34 +482,11 @@ func (h *Handlers) buildIntegrationSummaries(
 		// Per-integration traffic sparkline (opt-in): distinct traces
 		// bucketed across the window over the integration's services.
 		if wantSeries {
-			// Read beside the loop, a few rows at a time, and filled in
-			// below: two reads a row one after the other made a batch of
-			// ten cost twenty round trips end to end.
-			idx, id, names, attrs := len(summaries), integ.ID, matchedNames, integAttrs
-			seriesWG.Add(1)
-			go func() {
-				defer seriesWG.Done()
-				seriesSem <- struct{}{}
-				defer func() { <-seriesSem }()
-				var out seriesResult
-				// The integration's own slice (and environment, when the
-				// read is narrowed to one), not its members' whole traffic.
-				s, sErr := h.Store.IntegrationTrafficSeries(r.Context(), names, tr.From, tr.To, 24, attrs)
-				if sErr != nil {
-					h.Logger.Warn("integration traffic series failed", "integration", id, "err", sErr)
-				}
-				out.series = s
-				// The dashboard's p95 card. Absent when no span was timed,
-				// rather than a zero that reads as "instant".
-				if len(names) > 0 {
-					if ms, samples, lErr := h.Store.LatencyMsForServices(r.Context(), names, 0.95, tr.From, tr.To, attrs); lErr != nil {
-						h.Logger.Warn("integration p95 failed", "integration", id, "err", lErr)
-					} else if samples > 0 {
-						out.p95 = &ms
-					}
-				}
-				seriesOut[idx] = out
-			}()
+			// The integration's own slice (and environment, when the read
+			// is narrowed to one), not its members' whole traffic.
+			seriesRows = append(seriesRows, seriesRow{idx: len(summaries), slice: store.IntegrationSlice{
+				Key: integ.ID.String(), Services: matchedNames, Groups: integAttrs,
+			}})
 		}
 		integTags := integTagsFor(tagsByIntegration, integ.ID)
 		valuesByKey := metadataValuesFor(bulkValues, keyByFieldID, integ.ID)
@@ -563,6 +538,27 @@ func (h *Handlers) buildIntegrationSummaries(
 		})
 	}
 
+	// Every row's sparkline and p95 in one read, shared between readers,
+	// beside the batched reads below: one query and one pass per row where
+	// this used to be two queries a row.
+	var seriesByKey map[string]store.SeriesStat
+	var seriesDone chan struct{}
+	if len(seriesRows) > 0 {
+		seriesDone = make(chan struct{})
+		go func() {
+			defer close(seriesDone)
+			sl := make([]store.IntegrationSlice, len(seriesRows))
+			for i, sr := range seriesRows {
+				sl[i] = sr.slice
+			}
+			m, err := h.Store.IntegrationSeries(r.Context(), sl, tr.From, tr.To, 24)
+			if err != nil {
+				h.Logger.Warn("integration sparklines failed", "integrations", len(sl), "err", err)
+			}
+			seriesByKey = m
+		}()
+	}
+
 	// Per-environment status, one chip per environment on the list (#40):
 	// every row's slice split by environment in one batched read, plus
 	// the environments a row declares and has no traffic in.
@@ -592,11 +588,22 @@ func (h *Handlers) buildIntegrationSummaries(
 		}
 	}
 
-	// The sparklines were read beside the batched reads above.
-	seriesWG.Wait()
-	if wantSeries {
-		for i := range summaries {
-			summaries[i].TrafficSeries, summaries[i].P95DurationMs = seriesOut[i].series, seriesOut[i].p95
+	if seriesDone != nil {
+		<-seriesDone
+		for _, sr := range seriesRows {
+			st, ok := seriesByKey[sr.slice.Key]
+			if !ok {
+				// A failed read draws a flat line rather than no card.
+				st = store.SeriesStat{Series: make([]int, 24)}
+			}
+			sum := &summaries[sr.idx]
+			sum.TrafficSeries = st.Series
+			// The dashboard's p95 card. Absent when no span was timed,
+			// rather than a zero that reads as "instant".
+			if st.Samples > 0 {
+				p95 := st.P95Ms
+				sum.P95DurationMs = &p95
+			}
 		}
 	}
 
@@ -2220,11 +2227,6 @@ func metadataValuesFor(bulk map[uuid.UUID]map[uuid.UUID]string, keyByFieldID map
 	}
 	return out
 }
-
-// summaryReadConcurrency is how many rows of one list or stats request
-// read their sparkline and p95 at once. A few, not all: a cell's
-// ClickHouse is often a small box shared with ingest.
-const summaryReadConcurrency = 4
 
 // maxStatsIDs bounds one stats request. The caller asks in batches so
 // the rows fill in as the answers arrive; an unbounded list would put

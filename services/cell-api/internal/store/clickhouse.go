@@ -24,6 +24,7 @@ type Store struct {
 
 	errorStats   errorStatsCache
 	errorHistory errorHistoryCache
+	series       seriesCache
 }
 
 // New returns a Store backed by the given ClickHouse connection.
