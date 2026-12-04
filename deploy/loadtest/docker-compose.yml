@@ -5,8 +5,8 @@
 # their own and under a project name of their own, so it never touches a
 # development cell. ClickHouse and cell-api are held to a share of a small
 # host, roughly what one of two cells on a 4 vCPU / 7.5 GB box gets.
-# Change the limits with LOAD_CH_CPUS, LOAD_CH_MEMORY, LOAD_API_CPUS and
-# LOAD_API_MEMORY.
+# Change the limits with LOAD_CH_CPUS, LOAD_CH_MEMORY, LOAD_API_CPUS,
+# LOAD_API_MEMORY, LOAD_INGEST_CPUS and LOAD_INGEST_MEMORY.
 #
 #   podman compose -p sluicio-load -f deploy/loadtest/docker-compose.yml up -d --build
 #
@@ -79,14 +79,16 @@ services:
     ports:
       - "18081:8081"
 
-  # Not needed to write the estate (seed-load inserts directly); here so a
-  # test can confirm that a span through OTLP lands as seed-load's do.
+  # The history is written straight into ClickHouse; live traffic in a
+  # ramp (ramp.sh) comes through here, as a customer's collectors send it.
   cell-ingest:
     build:
       context: ../..
       dockerfile: services/cell-ingest/Dockerfile
     depends_on: [postgres, clickhouse]
     restart: on-failure
+    cpus: ${LOAD_INGEST_CPUS:-1}
+    mem_limit: ${LOAD_INGEST_MEMORY:-512m}
     environment:
       POSTGRES_DSN: postgres://controlplane:controlplane@postgres:5432/controlplane?sslmode=disable
       CLICKHOUSE_ENDPOINT: clickhouse:9000

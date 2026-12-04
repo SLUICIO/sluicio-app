@@ -37,8 +37,9 @@ var jobClasses = []jobClass{
 	{"catalog: discover services (30 s)", `position(query, 'AS FirstSeen') > 0`, true},
 	// catalog.Reconciler: DistinctAttributeKeys.
 	{"catalog: attribute keys", `match(query, 'AS source') AND match(query, 'mapKeys\\(SpanAttributes\\)')`, true},
-	// tracecompletion.Evaluator, every 30 s.
-	{"completion evaluator (30 s)", `match(query, 'AS has_start|s0_0_has')`, true},
+	// tracecompletion.Evaluator every 30 s, and the integration page's
+	// completion status, which asks the same question.
+	{"completion evaluator (30 s) + page status", `match(query, 'AS has_start|s0_0_has')`, false},
 	// alerting.Engine trace_error rules (the TraceErrorQuery adapter).
 	{"alert engine: error rules (1 min)", `match(query, 'uniqExactIf\\(TraceId, StatusCode = .Error.\\)\\)\\s+FROM traces\\s+WHERE Timestamp')`, true},
 	// RecentErrorTraceStats over 30 days: errornotify.Notifier and the

@@ -8,6 +8,7 @@
 #   deploy/loadtest/loadtest.sh estate 6000000 60        # spans, integrations: data + config
 #   deploy/loadtest/loadtest.sh step 5 "" production     # users, dashboard env, page env ("" = all)
 #   deploy/loadtest/loadtest.sh matrix                   # every step of the report, in order (hours)
+#   deploy/loadtest/loadtest.sh limits                   # every ramp of ramp.sh on two sizes (most of a day)
 #   deploy/loadtest/loadtest.sh down                     # stop it, keep the volumes
 #   deploy/loadtest/loadtest.sh destroy                  # remove it and its data
 #
@@ -108,6 +109,22 @@ matrix)
     "$0" estate 15000000 60
     sleep 60
     LOAD_DURATION=45m LOAD_LABEL="15000000 spans, 5 users, 45 minutes" "$0" step 5 "" production
+    ;;
+limits)
+    # Where one cell's limit is: volume and users first, on ClickHouse at
+    # 2 CPUs / 3 GB and at 4 CPUs / 8 GB, then the other dimensions at the
+    # small size. Needs LOAD_LICENSE_ENV_FILE for the month of retention.
+    : "${LOAD_LICENSE_ENV_FILE:?a month of retention needs a licence}"
+    LOAD_CH_CPUS=2 LOAD_CH_MEMORY=3g "$0" up
+    RAMP_TAG=ch2x3 deploy/loadtest/ramp.sh volume
+    RAMP_TAG=ch2x3 deploy/loadtest/ramp.sh users
+    LOAD_CH_CPUS=4 LOAD_CH_MEMORY=8g "$0" up
+    RAMP_TAG=ch4x8 deploy/loadtest/ramp.sh volume
+    RAMP_TAG=ch4x8 deploy/loadtest/ramp.sh users
+    LOAD_CH_CPUS=2 LOAD_CH_MEMORY=3g "$0" up
+    for d in integrations ingest-spans ingest-logs ingest-points cardinality; do
+        RAMP_TAG=ch2x3 deploy/loadtest/ramp.sh "$d"
+    done
     ;;
 down)
     stop_follow

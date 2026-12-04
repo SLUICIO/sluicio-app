@@ -174,20 +174,25 @@ func resetCell(ctx context.Context, cl *apiClient) {
 
 // result is one step, written as JSON for the report.
 type result struct {
-	Label     string          `json:"label"`
-	Users     int             `json:"users"`
-	DashEnvs  []string        `json:"dashboard_env"`
-	PageEnvs  []string        `json:"page_env"`
-	Window    string          `json:"range"`
-	Started   time.Time       `json:"started"`
-	Seconds   float64         `json:"seconds"`
-	Volume    volume          `json:"volume"`
-	Endpoints []endpointStats `json:"endpoints"`
-	CH        stepCost        `json:"clickhouse"`
-	Load      []containerLoad `json:"containers"`
-	Jobs      []jobCost       `json:"jobs"`
-	Overlap   []overlapStats  `json:"overlap"`
-	Timeline  []request       `json:"timeline"`
+	Label     string               `json:"label"`
+	Users     int                  `json:"users"`
+	DashEnvs  []string             `json:"dashboard_env"`
+	PageEnvs  []string             `json:"page_env"`
+	Window    string               `json:"range"`
+	Started   time.Time            `json:"started"`
+	Seconds   float64              `json:"seconds"`
+	Volume    volume               `json:"volume"`
+	Endpoints []endpointStats      `json:"endpoints"`
+	CH        stepCost             `json:"clickhouse"`
+	Load      []containerLoad      `json:"containers"`
+	Jobs      []jobCost            `json:"jobs"`
+	Overlap   []overlapStats       `json:"overlap"`
+	Timeline  []request            `json:"timeline"`
+	Verdict   verdict              `json:"verdict"`
+	Ingest    *ingestStats         `json:"ingest,omitempty"`
+	Parts     []partsSample        `json:"parts"`
+	Lag       map[string][]float64 `json:"ingest_lag_seconds"`
+	Runs      map[string]string    `json:"background_longest_run"`
 }
 
 func runCmd(ctx context.Context, args []string) {
@@ -201,8 +206,20 @@ func runCmd(ctx context.Context, args []string) {
 	label := fs.String("label", "", "name of the step in the output")
 	out := fs.String("out", "", "write the result as JSON here")
 	runtime := fs.String("runtime", "podman", "container runtime to sample stats from")
-	containers := fs.String("containers", "sluicio-load-clickhouse-1,sluicio-load-cell-api-1,sluicio-load-postgres-1", "containers whose CPU and memory are sampled during the step")
+	containers := fs.String("containers", "sluicio-load-clickhouse-1,sluicio-load-cell-api-1,sluicio-load-cell-ingest-1,sluicio-load-postgres-1", "containers whose CPU, memory, restarts and OOM kills are watched during the step")
+	ingestPath := fs.String("ingest-stats", "", "the live OTLP sender's counters (seed-load -stats), to judge ingest by")
+	var lim limits
+	fs.DurationVar(&lim.dashboardP95, "max-dashboard-p95", 3*time.Second, "a whole dashboard pass at p95 must be faster than this")
+	fs.DurationVar(&lim.pageP95, "max-page-p95", 2*time.Second, "an integration page's detail at p95 must be faster than this")
+	fs.DurationVar(&lim.maxLag, "max-ingest-lag", 30*time.Second, "ingest lag must stay under this")
+	skip := fs.String("skip", "", "criteria to record but not judge, comma separated: those a ramp's baseline already breaks")
 	_ = fs.Parse(args)
+	lim.skip = map[string]bool{}
+	for _, n := range strings.Split(*skip, ",") {
+		if n = strings.TrimSpace(n); n != "" {
+			lim.skip[n] = true
+		}
+	}
 
 	dashEnvs, pageEnvs := splitEnvs(*dashEnv), splitEnvs(*pageEnv)
 	if *label == "" {
@@ -239,10 +256,23 @@ func runCmd(ctx context.Context, args []string) {
 	if err != nil {
 		log.Fatalf("clickhouse: %v", err)
 	}
+	ev0, _ := ch.serverEvents(ctx)
+	watched := splitEnvs(*containers)
+	before := map[string]containerState{}
+	for _, n := range watched {
+		if st, err := inspect(*runtime, n); err == nil {
+			before[n] = st
+		}
+	}
+	var ingest0 *ingestStats
+	if *ingestPath != "" {
+		ingest0, _ = readIngestStats(*ingestPath)
+	}
 	started := time.Now()
 	runCtx, cancel := context.WithTimeout(ctx, *duration)
 	defer cancel()
-	loads := sampleContainers(runCtx, *runtime, splitEnvs(*containers), 5*time.Second)
+	loads := sampleContainers(runCtx, *runtime, watched, 5*time.Second)
+	smp := ch.sample(runCtx, 15*time.Second)
 	var wg sync.WaitGroup
 	for n := 0; n < *users; n++ {
 		cl := newClient(c.api, rec)
@@ -281,17 +311,47 @@ func runCmd(ctx context.Context, args []string) {
 	if err != nil {
 		log.Fatalf("background: %v", err)
 	}
+	ev1, _ := ch.serverEvents(context.Background())
+	after := map[string]containerState{}
+	for _, n := range watched {
+		if st, err := inspect(*runtime, n); err == nil {
+			after[n] = st
+		}
+	}
+	var ingestDelta *ingestStats
+	if ingest0 != nil {
+		if ingest1, err := readIngestStats(*ingestPath); err == nil {
+			d := ingest1.minus(*ingest0)
+			ingestDelta = &d
+		}
+	}
+	fails, _ := ch.failures(context.Background(), started, ended)
+	runs, err := ch.longestRuns(context.Background(), started, ended)
+	if err != nil {
+		log.Printf("background runs: %v", err)
+	}
+	smp.mu.Lock()
+	lag, parts := smp.lag, smp.parts
+	smp.mu.Unlock()
 	res := result{
 		Label: *label, Users: *users, DashEnvs: dashEnvs, PageEnvs: pageEnvs, Window: *window, Started: started,
 		Seconds: ended.Sub(started).Seconds(), Volume: vol, Endpoints: rec.summary(), CH: cost, Load: loads(), Timeline: rec.timeline,
 		Jobs: jobs, Overlap: overlaps(rec.timeline, bg),
+		Ingest: ingestDelta, Parts: parts, Lag: lag, Runs: map[string]string{},
 	}
+	for j, d := range runs {
+		res.Runs[j] = d.Round(time.Second).String()
+	}
+	res.Verdict = judge(res, lim, lag, parts, ingestDelta, ev0, ev1, fails, before, after, runs)
 	printResult(res)
 	if *out != "" {
 		b, _ := json.MarshalIndent(res, "", "  ")
 		if err := os.WriteFile(*out, b, 0o644); err != nil {
 			log.Fatal(err)
 		}
+	}
+	if !res.Verdict.Pass {
+		os.Exit(3)
 	}
 }
 
@@ -326,6 +386,26 @@ func printResult(r result) {
 	}
 	for _, l := range r.Load {
 		fmt.Printf("  container %s: CPU avg %.0f%% max %.0f%% (100%% = one core), memory max %.0f of %.0f MiB\n", l.Name, l.CPUAvgPct, l.CPUMaxPct, l.MemMaxMiB, l.MemLimitMB)
+	}
+	fmt.Println()
+	for _, c := range r.Verdict.Checks {
+		mark := "ok  "
+		if !c.Pass {
+			mark = "FAIL"
+		}
+		if c.Skipped {
+			mark = "skip"
+		}
+		detail := ""
+		if c.Detail != "" {
+			detail = " - " + c.Detail
+		}
+		fmt.Printf("  %s %-24s %s (limit: %s)%s\n", mark, c.Name, c.Value, c.Limit, detail)
+	}
+	if r.Verdict.Pass {
+		fmt.Println("VERDICT: holds")
+	} else {
+		fmt.Printf("VERDICT: breaks (%s)\n", strings.Join(r.Verdict.Failed, ", "))
 	}
 	for _, f := range ch.FailedSamples {
 		fmt.Printf("  failed: %s\n", trim(f, 300))

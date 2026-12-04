@@ -31,6 +31,7 @@ import (
 	"os/signal"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	imclickhouse "github.com/sluicio/sluicio-app/pkg/clickhouse"
@@ -70,10 +71,21 @@ func main() {
 	noBackfill := flag.Bool("no-backfill", false, "write no history")
 	follow := flag.Bool("follow", false, "after the history, keep writing live traffic at the same rate until interrupted")
 	setupOut := flag.String("setup-out", "", "write the configuration (bundle and environment setting) to this file")
+	dataSeed := flag.Uint64("data-seed", 0, "seed of the rows, apart from the estate's (0 = -seed); a different one appends new traces to an estate already written")
+	var oc otlpConfig
+	flag.StringVar(&oc.base, "otlp", "", "with -follow: send live traffic to this cell-ingest over OTLP/HTTP (http://127.0.0.1:14318) instead of into ClickHouse")
+	flag.Float64Var(&oc.spanRate, "span-rate", 0, "with -otlp: spans per second (0 = the history's average rate)")
+	flag.Float64Var(&oc.logRate, "log-rate", 0, "with -otlp: log lines per second beyond the spans' own")
+	flag.IntVar(&oc.series, "series", 0, "with -otlp: metric series, each reporting once per -metric-every")
+	flag.DurationVar(&oc.metricEvery, "metric-every", time.Minute, "with -otlp: how often each metric series reports")
+	flag.IntVar(&oc.collectors, "collectors", 4, "with -otlp: collectors sending, one request per signal per second each")
+	flag.StringVar(&oc.statsPath, "stats", "", "with -otlp: write the sender's counters here every ten seconds")
 	flag.Parse()
 	cfg.seed = *seed
-
 	est := buildEstate(cfg.integrations, cfg.seed)
+	if *dataSeed != 0 {
+		cfg.seed = *dataSeed
+	}
 	if *setupOut != "" {
 		b, _ := json.MarshalIndent(buildSetup(est, cfg.envKey), "", "  ")
 		if err := os.WriteFile(*setupOut, b, 0o644); err != nil {
@@ -85,8 +97,15 @@ func main() {
 		return
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if oc.base != "" && *noBackfill && *follow {
+		if oc.spanRate == 0 {
+			oc.spanRate = float64(cfg.spans) / float64(cfg.days*86400)
+		}
+		otlpLive(ctx, est, cfg, oc)
+		return
+	}
 	conn, err := imclickhouse.Open(ctx, imclickhouse.Config{Endpoint: *addr, Database: "telemetry"})
 	if err != nil {
 		log.Fatalf("clickhouse: %v", err)

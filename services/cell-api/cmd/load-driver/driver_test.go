@@ -3,6 +3,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -71,5 +72,45 @@ func TestOverlaps(t *testing.T) {
 	got := o[0]
 	if got.Overlapped != 2 || got.Clear != 2 || got.OverlapP95 != 900 || got.ClearP95 != 120 || got.ByJobP50["facet pass"] != 500 {
 		t.Errorf("%+v", got)
+	}
+}
+
+func TestJudge(t *testing.T) {
+	lim := limits{dashboardP95: 3 * time.Second, pageP95: 2 * time.Second, maxLag: 30 * time.Second}
+	r := result{Seconds: 300, Endpoints: []endpointStats{
+		{Endpoint: "dashboard pass", Count: 100, P95: 2500},
+		{Endpoint: "integration", Count: 100, P95: 2100},
+	}}
+	lag := map[string][]float64{"traces": {1, 1, 2, 2, 3, 3}}
+	parts := []partsSample{{Total: 100, MaxInOne: 20}, {Total: 120, MaxInOne: 25}}
+	runs := map[string]time.Duration{"facet pass (15 min)": 4 * time.Minute}
+	v := judge(r, lim, lag, parts, nil, nil, nil, nil, nil, nil, runs)
+	if v.Pass || len(v.Failed) != 1 || v.Failed[0] != "integration page p95" {
+		t.Fatalf("only the page is over its limit: %+v", v)
+	}
+
+	// Lag that grows past the limit, a memory error and an OOM kill.
+	lag["traces"] = []float64{1, 2, 10, 20, 40, 60}
+	v = judge(r, lim, lag, parts, nil, nil, nil, map[string]int{"Select 241": 2},
+		map[string]containerState{"ch": {Running: true}}, map[string]containerState{"ch": {Restarts: 1, OOMKilled: true, Running: true}}, runs)
+	failed := strings.Join(v.Failed, ",")
+	for _, want := range []string{"ingest lag traces", "ClickHouse memory"} {
+		if !strings.Contains(failed, want) {
+			t.Errorf("%s should fail: %s", want, failed)
+		}
+	}
+
+	// A criterion the baseline already breaks is not judged.
+	lim.skip = map[string]bool{"integration page p95": true}
+	if v := judge(r, lim, nil, parts, nil, nil, nil, nil, nil, nil, map[string]time.Duration{}); !v.Pass {
+		t.Errorf("a skipped criterion decides nothing: %+v", v.Failed)
+	}
+	lim.skip = nil
+
+	// A background job that overran its interval.
+	runs["alert engine: error rules (1 min)"] = 90 * time.Second
+	v = judge(r, lim, nil, nil, nil, nil, nil, nil, nil, nil, runs)
+	if !strings.Contains(strings.Join(v.Failed, ","), "background jobs in time") {
+		t.Errorf("an alert pass of 90 s overruns its minute: %+v", v.Failed)
 	}
 }
