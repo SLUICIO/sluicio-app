@@ -2685,6 +2685,12 @@ func (s *Store) ServiceProfile(ctx context.Context, resolver facetmappings.Resol
 //
 // All services in one call must share a resolver. The caller groups by
 // resolver first; see classifyServiceFacetsBulk.
+//
+// LIMIT BY cannot stop a read early, so this reads every span of the
+// services in the window: the facet pass asks for two weeks of them every
+// fifteen minutes. It therefore reads only the maps' keys, and runs on one
+// thread so that a background pass does not take every core from the
+// pages people are waiting on.
 func (s *Store) ServiceProfiles(ctx context.Context, resolver facetmappings.Resolver, services []string, from, to time.Time) (map[string]ServiceProfileRow, error) {
 	if len(services) == 0 {
 		return map[string]ServiceProfileRow{}, nil
@@ -2697,15 +2703,15 @@ func (s *Store) ServiceProfiles(ctx context.Context, resolver facetmappings.Reso
 		SELECT
 		    ServiceName,
 		    groupUniqArray(SpanKind) AS kinds,
-		    arrayDistinct(arrayFlatten(groupArray(mapKeys(ResourceAttributes)))) AS resource_keys,
-		    arrayDistinct(arrayFlatten(groupArray(mapKeys(SpanAttributes)))) AS span_keys,
+		    arrayDistinct(arrayFlatten(groupArray(rk))) AS resource_keys,
+		    arrayDistinct(arrayFlatten(groupArray(sk))) AS span_keys,
 		    arrayFilter(x -> x != '', groupUniqArray(io_facet)) AS io_facets
 		FROM (
 		    SELECT
 		        ServiceName,
 		        SpanKind,
-		        ResourceAttributes,
-		        SpanAttributes,
+		        ResourceAttributes.keys AS rk,
+		        SpanAttributes.keys AS sk,
 		        if((%[1]s) != '' AND (%[2]s) != '',
 		           concat((%[1]s), ':', (%[2]s)),
 		           '') AS io_facet
@@ -2714,6 +2720,7 @@ func (s *Store) ServiceProfiles(ctx context.Context, resolver facetmappings.Reso
 		    LIMIT 500 BY ServiceName
 		)
 		GROUP BY ServiceName
+		SETTINGS max_threads = 1
 	`, resolver.KindExpr, resolver.RoleExpr, strings.Join(ph, ","))
 
 	args := make([]any, 0, 4*len(resolver.KindArgs)+len(services)+2)
@@ -2768,6 +2775,9 @@ func (s *Store) ServiceProfiles(ctx context.Context, resolver facetmappings.Reso
 // profile: a chatty member would otherwise consume the whole sample and
 // the integration would be classified as if its quiet members did not
 // exist.
+//
+// Read on one thread and from the maps' keys, for the reason given on
+// ServiceProfiles.
 func (s *Store) IntegrationProfile(ctx context.Context, resolver facetmappings.Resolver, services []string, groups [][]LogAttrFilter, from, to time.Time) (ServiceProfileRow, error) {
 	var out ServiceProfileRow
 	if len(services) == 0 {
@@ -2787,15 +2797,15 @@ func (s *Store) IntegrationProfile(ctx context.Context, resolver facetmappings.R
 	q := fmt.Sprintf(`
 		SELECT
 		    groupUniqArray(SpanKind) AS kinds,
-		    arrayDistinct(arrayFlatten(groupArray(mapKeys(ResourceAttributes)))) AS resource_keys,
-		    arrayDistinct(arrayFlatten(groupArray(mapKeys(SpanAttributes)))) AS span_keys,
+		    arrayDistinct(arrayFlatten(groupArray(rk))) AS resource_keys,
+		    arrayDistinct(arrayFlatten(groupArray(sk))) AS span_keys,
 		    arrayFilter(x -> x != '', groupUniqArray(io_facet)) AS io_facets
 		FROM (
 		    SELECT
 		        ServiceName,
 		        SpanKind,
-		        ResourceAttributes,
-		        SpanAttributes,
+		        ResourceAttributes.keys AS rk,
+		        SpanAttributes.keys AS sk,
 		        if((%[1]s) != '' AND (%[2]s) != '',
 		           concat((%[1]s), ':', (%[2]s)),
 		           '') AS io_facet
@@ -2803,6 +2813,7 @@ func (s *Store) IntegrationProfile(ctx context.Context, resolver facetmappings.R
 		    WHERE ServiceName IN (%[3]s) AND Timestamp >= ? AND Timestamp <= ?%[4]s
 		    LIMIT 500 BY ServiceName
 		)
+		SETTINGS max_threads = 1
 	`, resolver.KindExpr, resolver.RoleExpr, strings.Join(ph, ","), predicate)
 
 	args := make([]any, 0, 4*len(resolver.KindArgs)+len(services)+2+len(attrArgs))
