@@ -3,8 +3,13 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.242 — 2026-12-05
+
+- fix(branding): the white-label logo follows a theme switch (1ffb175)
+
 ## v0.11.241 — 2026-12-05
 
+- release v0.11.241 - refresh internal changelog (c6236b0)
 - feat(integrations): one header for every tab, read once (33975ca)
 
 ## v0.11.240 — 2026-12-05
