@@ -71,17 +71,27 @@ func (c *errorStatsCache) get(key string, now func() time.Time, read func() ([]S
 	return append([]ServiceErrorStat(nil), stats...), nil
 }
 
+// errorHistoryGrace is how long after midnight yesterday stays in the
+// fresh part, for spans that arrive late.
+//
+// It used to stay there all day, so every read covered a day and a half on
+// average; at 40M stored spans on a 2-CPU ClickHouse that fresh read was
+// 114 CPU s an hour. Spans land within seconds or minutes of their
+// timestamp, so an hour is plenty.
+const errorHistoryGrace = time.Hour
+
 // errorWindow splits an open-error lookback ending at now into whole days
 // that are over (from start up to histEnd) and the rest (histEnd to now).
 // The window starts at midnight UTC on its first day, so it is up to a day
 // longer than the lookback: an unacknowledged error stays visible a few
-// hours longer rather than shorter. Yesterday stays in the fresh part, so
-// spans that arrive late are still counted on the next read. A lookback
-// of under two days has no history: histEnd equals start.
+// hours longer rather than shorter. Yesterday stays in the fresh part for
+// errorHistoryGrace after midnight, so spans that arrive late are still
+// counted. A lookback too short for history has none: histEnd equals
+// start.
 func errorWindow(now time.Time, lookback time.Duration) (start, histEnd time.Time) {
 	day := func(t time.Time) time.Time { return t.UTC().Truncate(24 * time.Hour) }
 	start = day(now.Add(-lookback))
-	histEnd = day(now).Add(-24 * time.Hour)
+	histEnd = day(now.Add(-errorHistoryGrace))
 	if !histEnd.After(start) {
 		histEnd = start
 	}
@@ -123,7 +133,8 @@ func mergeErrorStats(a, b []ServiceErrorStat) []ServiceErrorStat {
 // errorHistoryCache keeps, per key, the open-error stats of the whole days
 // before yesterday. They no longer change, so they are read once a day
 // rather than on every refresh: the scan over thirty days was the largest
-// single cost on a busy cell, and with this a read covers two days.
+// single cost on a busy cell, and with this a read covers today (and
+// yesterday for the first hour after midnight).
 type errorHistoryCache struct {
 	mu      sync.Mutex
 	entries map[string]*errorHistoryEntry

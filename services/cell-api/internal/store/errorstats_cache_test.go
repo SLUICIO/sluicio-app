@@ -151,22 +151,28 @@ func TestErrorStatsCacheDropsStaleKeys(t *testing.T) {
 	}
 }
 
-// The lookback splits at midnight UTC: whole days before yesterday are
-// history, yesterday and today are read fresh, and the window starts at
-// the midnight before the lookback rather than inside a day.
+// The lookback splits at midnight UTC: whole days that are over are
+// history, today is read fresh (and yesterday too for the first hour after
+// midnight, for late spans), and the window starts at the midnight before
+// the lookback rather than inside a day.
 func TestErrorWindow(t *testing.T) {
 	now := time.Date(2026, 12, 4, 17, 46, 7, 0, time.UTC)
 	start, histEnd := errorWindow(now, 30*24*time.Hour)
 	if want := time.Date(2026, 11, 4, 0, 0, 0, 0, time.UTC); !start.Equal(want) {
 		t.Errorf("start = %s, want %s", start, want)
 	}
+	if want := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC); !histEnd.Equal(want) {
+		t.Errorf("histEnd = %s, want %s (yesterday is history in the afternoon)", histEnd, want)
+	}
+	// Just after midnight yesterday is still read fresh.
+	_, histEnd = errorWindow(time.Date(2026, 12, 4, 0, 30, 0, 0, time.UTC), 30*24*time.Hour)
 	if want := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC); !histEnd.Equal(want) {
-		t.Errorf("histEnd = %s, want %s", histEnd, want)
+		t.Errorf("at 00:30 histEnd = %s, want %s", histEnd, want)
 	}
 	// Too short for a whole past day: no history, all fresh.
-	start, histEnd = errorWindow(now, 36*time.Hour)
+	start, histEnd = errorWindow(now, 12*time.Hour)
 	if !start.Equal(histEnd) {
-		t.Errorf("a 36 h lookback has history: %s to %s", start, histEnd)
+		t.Errorf("a 12 h lookback has history: %s to %s", start, histEnd)
 	}
 }
 
