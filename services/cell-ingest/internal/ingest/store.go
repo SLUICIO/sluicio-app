@@ -27,6 +27,10 @@ func (s *Store) InsertSpans(ctx context.Context, rows []SpanRow) error {
 	if len(rows) == 0 {
 		return nil
 	}
+	return retryStale(ctx, func() error { return s.insertSpans(ctx, rows) })
+}
+
+func (s *Store) insertSpans(ctx context.Context, rows []SpanRow) error {
 	batch, err := s.conn.PrepareBatch(ctx, `
 		INSERT INTO traces (
 			Timestamp,
@@ -94,6 +98,10 @@ func (s *Store) InsertLogs(ctx context.Context, rows []LogRow) error {
 	if len(rows) == 0 {
 		return nil
 	}
+	return retryStale(ctx, func() error { return s.insertLogs(ctx, rows) })
+}
+
+func (s *Store) insertLogs(ctx context.Context, rows []LogRow) error {
 	batch, err := s.conn.PrepareBatch(ctx, `
 		INSERT INTO logs (
 			Timestamp,
@@ -144,6 +152,10 @@ func (s *Store) InsertMetrics(ctx context.Context, rows []MetricRow) error {
 	if len(rows) == 0 {
 		return nil
 	}
+	return retryStale(ctx, func() error { return s.insertMetrics(ctx, rows) })
+}
+
+func (s *Store) insertMetrics(ctx context.Context, rows []MetricRow) error {
 	batch, err := s.conn.PrepareBatch(ctx, `
 		INSERT INTO metrics (
 			Timestamp,
