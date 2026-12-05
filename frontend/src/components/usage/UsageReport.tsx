@@ -65,9 +65,22 @@ function GroupToggle({ value, onChange }: { value: GroupBy; onChange: (g: GroupB
 // height and number columns, and a total row. Grouped by integration, a
 // service in several integrations counts in each, so the total is the
 // services' own sum, each service once.
-const TABLE_FRAME: React.CSSProperties = { maxHeight: 420, overflow: "auto", border: "1px solid var(--border)", borderRadius: 6 };
-// The total row stays at the bottom of the frame while the rows scroll.
-const TOTAL_ROW: React.CSSProperties = { fontWeight: 600, position: "sticky", bottom: 0, background: "var(--surface)", boxShadow: "0 -1px 0 var(--border)" };
+//
+// The breakdowns take the room they need and scroll with the page or the
+// blade, rather than inside a box of their own, so a tall window shows
+// more rows; their total row sticks to the bottom of the visible area.
+// Sticky is set on the cells, which every browser honours, not on tfoot.
+const TABLE_FRAME: React.CSSProperties = { border: "1px solid var(--border)", borderRadius: 6 };
+const TOTAL_CELL: React.CSSProperties = {
+  fontWeight: 600,
+  position: "sticky",
+  bottom: 0,
+  background: "var(--surface)",
+  boxShadow: "inset 0 1px 0 var(--border)",
+};
+// The unused-metric list loads more rows as it scrolls, so it keeps a
+// scrolling frame of its own, sized to the window.
+const LIST_FRAME: React.CSSProperties = { maxHeight: "min(70vh, 760px)", overflow: "auto", border: "1px solid var(--border)", borderRadius: 6 };
 
 function GroupCell({ name, groupBy }: { name: string; groupBy: GroupBy }) {
   return groupBy === "service" ? (
@@ -128,13 +141,13 @@ function SignalTable({
             </tr>
           ))}
         </tbody>
-        <tfoot style={TOTAL_ROW}>
+        <tfoot>
           <tr>
-            <td>{totalLabel(groupBy)}</td>
-            {groupBy === "integration" && <td className="num">{total.services}</td>}
-            <td className="num">{total.rows.toLocaleString()}</td>
-            <td className="num">{formatBytes(total.est_bytes)}</td>
-            <td>
+            <td style={TOTAL_CELL}>{totalLabel(groupBy)}</td>
+            {groupBy === "integration" && <td className="num" style={TOTAL_CELL}>{total.services}</td>}
+            <td className="num" style={TOTAL_CELL}>{total.rows.toLocaleString()}</td>
+            <td className="num" style={TOTAL_CELL}>{formatBytes(total.est_bytes)}</td>
+            <td style={TOTAL_CELL}>
               <Watched covered={total.covered} services={total.services} />
             </td>
           </tr>
@@ -185,14 +198,14 @@ function AllSignalsTable({
             </tr>
           ))}
         </tbody>
-        <tfoot style={TOTAL_ROW}>
+        <tfoot>
           <tr>
-            <td>{totalLabel(groupBy)}</td>
-            {groupBy === "integration" && <td className="num">{services}</td>}
-            <td className="num">{spans.rows.toLocaleString()}</td>
-            <td className="num">{points.rows.toLocaleString()}</td>
-            <td className="num">{logs.rows.toLocaleString()}</td>
-            <td className="num">{formatBytes(spans.est_bytes + points.est_bytes + logs.est_bytes)}</td>
+            <td style={TOTAL_CELL}>{totalLabel(groupBy)}</td>
+            {groupBy === "integration" && <td className="num" style={TOTAL_CELL}>{services}</td>}
+            <td className="num" style={TOTAL_CELL}>{spans.rows.toLocaleString()}</td>
+            <td className="num" style={TOTAL_CELL}>{points.rows.toLocaleString()}</td>
+            <td className="num" style={TOTAL_CELL}>{logs.rows.toLocaleString()}</td>
+            <td className="num" style={TOTAL_CELL}>{formatBytes(spans.est_bytes + points.est_bytes + logs.est_bytes)}</td>
           </tr>
         </tfoot>
       </table>
@@ -325,7 +338,7 @@ function UnusedMetrics({ metrics, loading, range }: { metrics: MetricCatalogEntr
   if (unused.length === 0) return <div className="placeholder">Every metric in this window is watched by a health check. Nothing to trim. 🟢</div>;
   return (
     <>
-      <div style={TABLE_FRAME} onScroll={onScroll}>
+      <div style={LIST_FRAME} onScroll={onScroll}>
         <table className="table">
           <thead>
             <tr>
