@@ -17,8 +17,10 @@ import type { Integration, MetricCatalogEntry, UsageReportResponse, UsageSignalR
 import MetricAttributesInline from "../metrics/MetricAttributesInline";
 import TrimIngestionModal from "../metrics/TrimIngestionModal";
 import EditDrawer from "../primitives/EditDrawer";
+import SortableTh from "../primitives/SortableTh";
 import { formatBytes, formatNumber } from "../../lib/format";
 import { type GroupBy, groupSignal, groupSignals, signalTotal } from "../../lib/usageGrouping";
+import { useTableSort } from "../../lib/useTableSort";
 
 type Signal = "metrics" | "logs" | "traces";
 
@@ -118,6 +120,15 @@ function SignalTable({
   integrations: Integration[];
 }) {
   const rows = useMemo(() => groupSignal(rep.services ?? [], groupBy, integrations), [rep.services, groupBy, integrations]);
+  // Sortable by every column; with no sort the rows keep their order,
+  // largest first.
+  const { sortedRows, sort, toggleSort } = useTableSort(rows, {
+    group: (r) => r.group.toLowerCase(),
+    services: (r) => r.services,
+    rows: (r) => r.rows,
+    size: (r) => r.est_bytes,
+    watched: (r) => (r.services > 0 ? r.covered / r.services : 0),
+  });
   const total = signalTotal(rep.services);
   if (rows.length === 0) return <div className="placeholder">Nothing stored in this window.</div>;
   return (
@@ -125,15 +136,27 @@ function SignalTable({
       <table className="table">
         <thead>
           <tr>
-            <th style={HEAD_CELL}>{groupBy === "service" ? "Service" : "Integration"}</th>
-            {groupBy === "integration" && <th className="num" style={HEAD_CELL}>Services</th>}
-            <th className="num" style={HEAD_CELL}>{rowsLabel}</th>
-            <th className="num" style={HEAD_CELL}>Est. size</th>
-            <th style={HEAD_CELL}>Watched by alerts</th>
+            <SortableTh sortKey="group" state={sort} onSort={toggleSort} style={HEAD_CELL}>
+              {groupBy === "service" ? "Service" : "Integration"}
+            </SortableTh>
+            {groupBy === "integration" && (
+              <SortableTh sortKey="services" state={sort} onSort={toggleSort} className="num" style={HEAD_CELL}>
+                Services
+              </SortableTh>
+            )}
+            <SortableTh sortKey="rows" state={sort} onSort={toggleSort} className="num" style={HEAD_CELL}>
+              {rowsLabel}
+            </SortableTh>
+            <SortableTh sortKey="size" state={sort} onSort={toggleSort} className="num" style={HEAD_CELL}>
+              Est. size
+            </SortableTh>
+            <SortableTh sortKey="watched" state={sort} onSort={toggleSort} style={HEAD_CELL}>
+              Watched by alerts
+            </SortableTh>
           </tr>
         </thead>
         <tbody>
-          {rows.map((r) => (
+          {sortedRows.map((r) => (
             <tr key={r.group}>
               <GroupCell name={r.group} groupBy={groupBy} />
               {groupBy === "integration" && <td className="num">{r.services}</td>}
@@ -176,22 +199,44 @@ function AllSignalsTable({
   const points = signalTotal(report.metrics.services);
   const logs = signalTotal(report.logs.services);
   const services = groupSignals(report, "service", []).length;
+  const { sortedRows, sort, toggleSort } = useTableSort(rows, {
+    group: (r) => r.group.toLowerCase(),
+    services: (r) => r.services,
+    spans: (r) => r.spans,
+    points: (r) => r.metric_points,
+    logs: (r) => r.logs,
+    size: (r) => r.est_bytes,
+  });
   if (rows.length === 0) return <div className="placeholder">Nothing stored in this window.</div>;
   return (
     <div style={TABLE_FRAME}>
       <table className="table">
         <thead>
           <tr>
-            <th style={HEAD_CELL}>{groupBy === "service" ? "Service" : "Integration"}</th>
-            {groupBy === "integration" && <th className="num" style={HEAD_CELL}>Services</th>}
-            <th className="num" style={HEAD_CELL}>Spans</th>
-            <th className="num" style={HEAD_CELL}>Metric data points</th>
-            <th className="num" style={HEAD_CELL}>Log records</th>
-            <th className="num" style={HEAD_CELL}>Est. size</th>
+            <SortableTh sortKey="group" state={sort} onSort={toggleSort} style={HEAD_CELL}>
+              {groupBy === "service" ? "Service" : "Integration"}
+            </SortableTh>
+            {groupBy === "integration" && (
+              <SortableTh sortKey="services" state={sort} onSort={toggleSort} className="num" style={HEAD_CELL}>
+                Services
+              </SortableTh>
+            )}
+            <SortableTh sortKey="spans" state={sort} onSort={toggleSort} className="num" style={HEAD_CELL}>
+              Spans
+            </SortableTh>
+            <SortableTh sortKey="points" state={sort} onSort={toggleSort} className="num" style={HEAD_CELL}>
+              Metric data points
+            </SortableTh>
+            <SortableTh sortKey="logs" state={sort} onSort={toggleSort} className="num" style={HEAD_CELL}>
+              Log records
+            </SortableTh>
+            <SortableTh sortKey="size" state={sort} onSort={toggleSort} className="num" style={HEAD_CELL}>
+              Est. size
+            </SortableTh>
           </tr>
         </thead>
         <tbody>
-          {rows.map((r) => (
+          {sortedRows.map((r) => (
             <tr key={r.group}>
               <GroupCell name={r.group} groupBy={groupBy} />
               {groupBy === "integration" && <td className="num">{r.services}</td>}
@@ -330,7 +375,13 @@ function UnusedMetrics({ metrics, loading, range }: { metrics: MetricCatalogEntr
     [metrics],
   );
   useEffect(() => setRenderCount(REPORTS_PAGE), [metrics]);
-  const shown = unused.slice(0, renderCount);
+  const { sortedRows, sort, toggleSort } = useTableSort(unused, {
+    name: (m) => m.name.toLowerCase(),
+    type: (m) => m.type,
+    series: (m) => m.series_count ?? 0,
+    points: (m) => m.point_count ?? 0,
+  });
+  const shown = sortedRows.slice(0, renderCount);
   // More rows render when the end of the list comes into view, whichever
   // area is scrolling it.
   const sentinel = useRef<HTMLDivElement | null>(null);
@@ -355,10 +406,18 @@ function UnusedMetrics({ metrics, loading, range }: { metrics: MetricCatalogEntr
         <table className="table">
           <thead>
             <tr>
-              <th style={HEAD_CELL}>Metric</th>
-              <th style={HEAD_CELL}>Type</th>
-              <th className="num" style={HEAD_CELL}>Series</th>
-              <th className="num" style={HEAD_CELL}>Data points</th>
+              <SortableTh sortKey="name" state={sort} onSort={toggleSort} style={HEAD_CELL}>
+                Metric
+              </SortableTh>
+              <SortableTh sortKey="type" state={sort} onSort={toggleSort} style={HEAD_CELL}>
+                Type
+              </SortableTh>
+              <SortableTh sortKey="series" state={sort} onSort={toggleSort} className="num" style={HEAD_CELL}>
+                Series
+              </SortableTh>
+              <SortableTh sortKey="points" state={sort} onSort={toggleSort} className="num" style={HEAD_CELL}>
+                Data points
+              </SortableTh>
             </tr>
           </thead>
           <tbody>
