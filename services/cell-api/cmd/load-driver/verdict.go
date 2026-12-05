@@ -239,9 +239,18 @@ func judge(r result, lim limits, lag map[string][]float64, parts []partsSample, 
 		bad := ingestDelta.Rejected + ingestDelta.Retried + ingestDelta.Failed
 		add(check{Name: "ingest batches", Value: fmt.Sprintf("%d rejected, %d retried, %d failed of %d; %d waiting at the end", ingestDelta.Rejected, ingestDelta.Retried, ingestDelta.Failed, ingestDelta.Requests, ingestDelta.Queue),
 			Limit: "none", Pass: bad == 0})
+		// Delivered against asked, per signal: a sender whose requests
+		// queue because the cell answers slowly delivers less than it was
+		// asked to, which is ingest falling behind as surely as a reject.
+		// Logs are asked beyond the spans' own lines, so they are compared
+		// only when extra lines were asked for.
 		dur := r.Seconds
-		add(check{Name: "ingest rate", Value: fmt.Sprintf("%.0f spans/s, %.0f logs/s, %.0f points/s delivered", float64(ingestDelta.Spans)/dur, float64(ingestDelta.Logs)/dur, float64(ingestDelta.Points)/dur),
-			Limit: fmt.Sprintf("%.0f spans/s asked", ingestDelta.SpanRate), Pass: true})
+		spans, logs, points := float64(ingestDelta.Spans)/dur, float64(ingestDelta.Logs)/dur, float64(ingestDelta.Points)/dur
+		keeps := (ingestDelta.SpanRate < 10 || spans >= 0.9*ingestDelta.SpanRate) &&
+			(ingestDelta.LogRate == 0 || logs >= 0.9*ingestDelta.LogRate) &&
+			(ingestDelta.PointRate == 0 || points >= 0.9*ingestDelta.PointRate)
+		add(check{Name: "ingest rate", Value: fmt.Sprintf("%.0f spans/s, %.0f logs/s, %.0f points/s delivered", spans, logs, points),
+			Limit: fmt.Sprintf("90%% of %.0f spans/s, %.0f extra logs/s, %.0f points/s asked", ingestDelta.SpanRate, ingestDelta.LogRate, ingestDelta.PointRate), Pass: keeps})
 	}
 	delayed := ev1["DelayedInserts"] - ev0["DelayedInserts"]
 	rejected := ev1["RejectedInserts"] - ev0["RejectedInserts"]

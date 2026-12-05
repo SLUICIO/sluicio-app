@@ -100,6 +100,13 @@ func TestJudge(t *testing.T) {
 		}
 	}
 
+	// A sender that delivers well under what it was asked is ingest
+	// falling behind.
+	behind := &ingestStats{Requests: 100, Points: 150_000, PointRate: 800}
+	if v := judge(r, lim, nil, parts, behind, nil, nil, nil, nil, nil, runs); !strings.Contains(strings.Join(v.Failed, ","), "ingest rate") {
+		t.Errorf("500 of 800 points/s delivered keeps up? %+v", v.Failed)
+	}
+
 	// A criterion the baseline already breaks is not judged.
 	lim.skip = map[string]bool{"integration page p95": true}
 	if v := judge(r, lim, nil, parts, nil, nil, nil, nil, nil, nil, map[string]time.Duration{}); !v.Pass {
