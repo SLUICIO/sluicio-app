@@ -3,8 +3,13 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.241 — 2026-12-05
+
+- feat(integrations): one header for every tab, read once (33975ca)
+
 ## v0.11.240 — 2026-12-05
 
+- release v0.11.240 - refresh internal changelog (3757dde)
 - feat(usage): sort the usage tables by any column (4bd9865)
 - fix(usage): the page header lays out like the other pages (19d99aa)
 
