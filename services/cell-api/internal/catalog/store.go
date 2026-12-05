@@ -15,7 +15,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -258,29 +257,26 @@ func (s *Store) ReplaceIntegrationServices(ctx context.Context, integrationID, o
 	}
 	defer tx.Rollback(ctx)
 
-	if _, err := tx.Exec(ctx, `DELETE FROM integration_services WHERE integration_id = $1`, integrationID); err != nil {
+	// Only the difference is written. The reconciler calls this for every
+	// integration on every 30-second tick, and membership almost never
+	// changes, so deleting and re-inserting every row churned Postgres
+	// (dead tuples, WAL) to arrive where it started, and reset matched_at
+	// to the tick time on rows that had matched for months.
+	if next == nil {
+		next = []string{}
+	}
+	if _, err := tx.Exec(ctx,
+		`DELETE FROM integration_services WHERE integration_id = $1 AND NOT (service_name = ANY($2::text[]))`,
+		integrationID, next); err != nil {
 		return fmt.Errorf("delete: %w", err)
 	}
 	if len(next) > 0 {
-		// Multi-row insert in chunks to keep parameter count sane.
-		const chunkRows = 100
-		for start := 0; start < len(next); start += chunkRows {
-			end := start + chunkRows
-			if end > len(next) {
-				end = len(next)
-			}
-			values := make([]string, 0, end-start)
-			args := []any{integrationID, orgID}
-			for i := start; i < end; i++ {
-				args = append(args, next[i])
-				values = append(values, fmt.Sprintf("($1, $2, $%d)", len(args)))
-			}
-			sql := "INSERT INTO integration_services (integration_id, organization_id, service_name) VALUES " +
-				strings.Join(values, ", ") +
-				" ON CONFLICT DO NOTHING"
-			if _, err := tx.Exec(ctx, sql, args...); err != nil {
-				return fmt.Errorf("insert: %w", err)
-			}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO integration_services (integration_id, organization_id, service_name)
+			 SELECT $1, $2, unnest($3::text[])
+			 ON CONFLICT DO NOTHING`,
+			integrationID, orgID, next); err != nil {
+			return fmt.Errorf("insert: %w", err)
 		}
 	}
 	return tx.Commit(ctx)
