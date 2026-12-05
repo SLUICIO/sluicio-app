@@ -3,8 +3,14 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.238 — 2026-12-05
+
+- fix(trim): a panel that fails to load says so instead of a white page (f16bef3)
+- feat(usage): signal cards and a details blade instead of stacked tables (732e43e)
+
 ## v0.11.237 — 2026-12-04
 
+- release v0.11.237 - refresh internal changelog (ef1f5d2)
 - feat(usage): every signal by service or integration, totals, trim suggestions (a67d8ac)
 
 ## v0.11.236 — 2026-12-04
