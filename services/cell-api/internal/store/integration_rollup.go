@@ -328,3 +328,43 @@ func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from
 	}
 	return out, rest, rows.Err()
 }
+
+// RolledEnvironments returns the environments a slice had spans in over
+// [from, to], read from its minute rollups: a few rows per integration and
+// minute instead of every span of the window. ok is false when the minute
+// rollups do not cover the window for the slice's definition, and the
+// caller reads spans. The minutes a slow tick has not rolled yet (at most
+// minuteRollupMaxLag) are left out; an environment that only just appeared
+// shows on the next read.
+func (s *Store) RolledEnvironments(ctx context.Context, sl IntegrationSlice, from, to time.Time) ([]string, bool, error) {
+	if len(sl.Services) == 0 {
+		return nil, false, nil
+	}
+	cov, ok := coverageFor(minuteGrain.coverage, sl.Key)
+	if !ok {
+		return nil, false, nil
+	}
+	def := RollupDefinition(sl.Services, withoutEnvironment(sl.Groups))
+	start := from.UTC().Truncate(time.Minute)
+	if def != cov.Definition || start.Before(cov.From) || to.Sub(cov.Until) > minuteRollupMaxLag {
+		return nil, false, nil
+	}
+	rows, err := s.conn.Query(ctx, `
+		SELECT DISTINCT `+withEnvironmentAliases("Environment", CurrentEnvironmentConfig())+` AS env
+		FROM integration_minutely
+		WHERE IntegrationId = ? AND Definition = ? AND Minute >= ? AND Minute < ?`,
+		sl.Key, def, start, cov.Until)
+	if err != nil {
+		return nil, false, fmt.Errorf("rolled environments: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var e string
+		if err := rows.Scan(&e); err != nil {
+			return nil, false, err
+		}
+		out = append(out, e)
+	}
+	return out, true, rows.Err()
+}

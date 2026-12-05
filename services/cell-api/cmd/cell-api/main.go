@@ -1148,17 +1148,28 @@ type environmentListerAdapter struct {
 type environmentListing struct {
 	envs []string
 	at   time.Time
+	// signals are the environments of the integration's logs and metrics,
+	// kept for longer than the rest (environmentSignalsTTL).
+	signals   []string
+	signalsAt time.Time
 }
 
 const environmentListingTTL = 5 * time.Minute
 
+// environmentSignalsTTL is how long the environments of an integration's
+// logs and metrics are kept. Spans name nearly every environment an
+// integration runs in and come from the minute rollups at a few rows a
+// minute; logs and metrics are read from the tables themselves, a day of
+// them, and an environment that sends only logs or metrics is rare.
+const environmentSignalsTTL = 30 * time.Minute
+
 func (a *environmentListerAdapter) IntegrationEnvironments(ctx context.Context, id uuid.UUID) ([]string, error) {
 	a.mu.Lock()
-	if c, ok := a.cache[id]; ok && time.Since(c.at) < environmentListingTTL {
-		a.mu.Unlock()
+	c, cached := a.cache[id]
+	a.mu.Unlock()
+	if cached && time.Since(c.at) < environmentListingTTL {
 		return c.envs, nil
 	}
-	a.mu.Unlock()
 
 	set := map[string]bool{}
 	declared, err := a.integs.DeclaredEnvironmentsFor(ctx, id)
@@ -1172,14 +1183,37 @@ func (a *environmentListerAdapter) IntegrationEnvironments(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
+	next := environmentListing{signals: c.signals, signalsAt: c.signalsAt}
 	if len(svcs) > 0 {
 		now := time.Now()
-		vols, err := a.s.EnvironmentsIn(ctx, svcs, groups, now.Add(-24*time.Hour), now)
+		from := now.Add(-24 * time.Hour)
+		spans, ok, err := a.s.RolledEnvironments(ctx, store.IntegrationSlice{Key: id.String(), Services: svcs, Groups: groups}, from, now)
 		if err != nil {
 			return nil, err
 		}
-		for _, v := range vols {
-			set[v.Environment] = true
+		if ok {
+			for _, e := range spans {
+				set[e] = true
+			}
+			if !cached || time.Since(c.signalsAt) >= environmentSignalsTTL {
+				if next.signals, err = a.s.SignalEnvironments(ctx, svcs, groups, from, now); err != nil {
+					return nil, err
+				}
+				next.signalsAt = now
+			}
+			for _, e := range next.signals {
+				set[e] = true
+			}
+		} else {
+			// Not rolled up yet (a new integration, a changed definition):
+			// every signal from the tables.
+			vols, err := a.s.EnvironmentsIn(ctx, svcs, groups, from, now)
+			if err != nil {
+				return nil, err
+			}
+			for _, v := range vols {
+				set[v.Environment] = true
+			}
 		}
 	}
 	envs := make([]string, 0, len(set))
@@ -1187,11 +1221,12 @@ func (a *environmentListerAdapter) IntegrationEnvironments(ctx context.Context, 
 		envs = append(envs, e)
 	}
 	sort.Strings(envs)
+	next.envs, next.at = envs, time.Now()
 	a.mu.Lock()
 	if a.cache == nil {
 		a.cache = map[uuid.UUID]environmentListing{}
 	}
-	a.cache[id] = environmentListing{envs: envs, at: time.Now()}
+	a.cache[id] = next
 	a.mu.Unlock()
 	return envs, nil
 }

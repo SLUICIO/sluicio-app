@@ -145,6 +145,15 @@ func TestRollupLive(t *testing.T) {
 	if _, ok := grainFor(10 * time.Minute); ok {
 		t.Error("ten minutes were read from the rollups")
 	}
+	// The environments of the last day, from the minute rollups.
+	SetMinuteRollupCoverage(minuteCov)
+	envs, ok, err := s.RolledEnvironments(octx, slices[0], now.Add(-MinuteRollupHistory+time.Minute), now)
+	if err != nil || !ok || strings.Join(envs, ",") != "production,test" && strings.Join(envs, ",") != "test,production" {
+		t.Errorf("rolled environments %v ok=%v err=%v, want production and test", envs, ok, err)
+	}
+	if _, ok, _ := s.RolledEnvironments(octx, slices[0], now.Add(-48*time.Hour), now); ok {
+		t.Error("two days were answered from a day of minute rollups")
+	}
 	// A minute coverage far behind the current minute is not used.
 	SetMinuteRollupCoverage(map[string]RollupCoverage{slices[0].Key: {Definition: minuteCov[slices[0].Key].Definition, From: minuteCov[slices[0].Key].From, Until: currentMinute.Add(-time.Hour)}})
 	if _, _, _, ok := rollupWindow(minuteGrain, slices[0], now.Add(-6*time.Hour), now); ok {

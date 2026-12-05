@@ -350,6 +350,47 @@ func (s *Store) EnvironmentsIn(ctx context.Context, services []string, groups []
 	return out, nil
 }
 
+// SignalEnvironments returns the environments a slice's logs and metrics
+// came from in [from, to]: names only, for a caller that needs to know
+// where an integration runs rather than how much it sent there.
+func (s *Store) SignalEnvironments(ctx context.Context, services []string, groups [][]LogAttrFilter, from, to time.Time) ([]string, error) {
+	if len(services) == 0 {
+		return nil, nil
+	}
+	in := strings.TrimSuffix(strings.Repeat("?,", len(services)), ",")
+	seen := map[string]bool{}
+	for _, t := range []struct{ table, primary string }{{"logs", "LogAttributes"}, {"metrics", "MetricAttributes"}} {
+		args := []any{from, to}
+		for _, n := range services {
+			args = append(args, n)
+		}
+		where := "Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (" + in + ")"
+		if clause, cargs := attrGroupsClause(t.primary, groups, from, to); clause != "" {
+			where += " AND " + clause
+			args = append(args, cargs...)
+		}
+		rows, err := s.conn.Query(ctx, `SELECT DISTINCT `+EnvironmentExprIn(t.primary)+` AS env FROM `+t.table+` WHERE `+where, args...)
+		if err != nil {
+			return nil, fmt.Errorf("environments: %s: %w", t.table, err)
+		}
+		for rows.Next() {
+			var e string
+			if err := rows.Scan(&e); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			seen[e] = true
+		}
+		rows.Close()
+	}
+	out := make([]string, 0, len(seen))
+	for e := range seen {
+		out = append(out, e)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
 // ServiceEnvironments returns, for every service with telemetry in
 // [from, to], the environments it ran in and what each holds: the
 // per-environment chips on the Services list (#40). Traces give the
