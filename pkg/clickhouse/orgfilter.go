@@ -74,9 +74,9 @@ func WithTableFilters(ctx context.Context, org string, extra func(table string) 
 	}
 	val := "{" + strings.Join(parts, ",") + "}"
 	ctx = context.WithValue(ctx, tableFilterKey{}, val)
-	return clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
+	return withSettings(ctx, clickhouse.Settings{
 		"additional_table_filters": val,
-	}))
+	})
 }
 
 type tableFilterKey struct{}
