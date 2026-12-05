@@ -605,10 +605,16 @@ func (s *Store) CountErrorTracesForServices(ctx context.Context, serviceNames []
 	}
 	sliceSQL, sliceArgs := checkSliceClause(groups, from, to)
 	args = append(args, sliceArgs...)
+	// StatusCode also sits in WHERE, where ClickHouse filters on it before
+	// reading the other columns: the condition alone in uniqExactIf made
+	// every rule read every span of its scope and window, every 30 seconds,
+	// when only the failed ones (a percent or two) can count. The slice
+	// clause does not depend on which rows the outer query keeps, so the
+	// count is the same.
 	q := `
 		SELECT toUInt64(uniqExactIf(TraceId, ` + cond + `))
 		FROM traces
-		WHERE Timestamp >= ? AND Timestamp <= ?
+		WHERE Timestamp >= ? AND Timestamp <= ? AND StatusCode = 'Error'
 		  AND ServiceName IN (` + strings.Join(svc, ",") + `)` + sliceSQL
 	var n uint64
 	if err := s.conn.QueryRow(ctx, q, args...).Scan(&n); err != nil {
@@ -917,7 +923,7 @@ func (s *Store) ErrorTraceCountSince(ctx context.Context, service string, since,
 	q := `
 		SELECT toUInt64(uniqExactIf(TraceId, ` + cond + `))
 		FROM traces
-		WHERE ServiceName = ? AND Timestamp > ? AND Timestamp <= ?` + sliceSQL
+		WHERE ServiceName = ? AND Timestamp > ? AND Timestamp <= ? AND StatusCode = 'Error'` + sliceSQL
 	args := append(condArgs, service, since, to)
 	args = append(args, sliceArgs...)
 	var n uint64
