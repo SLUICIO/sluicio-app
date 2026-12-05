@@ -155,6 +155,7 @@ func (s *sender) writeStats() {
 func otlpLive(ctx context.Context, est estate, cfg config, oc otlpConfig) {
 	envs, _ := envSetup(cfg.envKey)
 	g := newGen(est, cfg.seed<<20|0xeeeee, defaultOrg, cfg.envKey, envs)
+	g.lean = cfg.lean
 	s := &sender{cfg: oc, client: &http.Client{Timeout: 60 * time.Second}, sem: make(chan struct{}, 4*oc.collectors)}
 	s.st.SpanRate, s.st.LogRate, s.st.Series, s.st.Collectors = oc.spanRate, oc.logRate, oc.series, oc.collectors
 	if oc.metricEvery > 0 {
@@ -203,6 +204,7 @@ func otlpLive(ctx context.Context, est estate, cfg config, oc otlpConfig) {
 				}
 			}
 			logs := g.logs(ready, nil)
+			logs = append(logs, g.extraLogsBeside(ready, int(float64(len(ready))*cfg.logsPerSpan))...)
 			wantL := oc.logRate*el + lCarry
 			nl := int(wantL)
 			lCarry = wantL - float64(nl)
@@ -260,6 +262,29 @@ func heartbeatSpan(g *gen, now time.Time) ingest.SpanRow {
 func heartbeatLog(g *gen, now time.Time) ingest.LogRow {
 	return ingest.LogRow{Timestamp: now, ObservedTimestamp: now, ServiceName: heartbeatService, SeverityNumber: 9, SeverityText: "INFO",
 		Body: "heartbeat", ResourceAttributes: map[string]string{"service.name": heartbeatService}, LogAttributes: map[string]string{}}
+}
+
+// extraLogsBeside are n application log lines written around the spans
+// of a batch, for an estate whose services log far more than they trace
+// (Maxbo stores ~2.9 log lines per span).
+func (g *gen) extraLogsBeside(spans []ingest.SpanRow, n int) []ingest.LogRow {
+	if len(spans) == 0 || n <= 0 {
+		return nil
+	}
+	out := make([]ingest.LogRow, 0, n)
+	for i := 0; i < n; i++ {
+		s := spans[g.rng.IntN(len(spans))]
+		out = append(out, ingest.LogRow{
+			Timestamp: s.Timestamp.Add(time.Duration(g.rng.Int64N(int64(time.Second)))), ServiceName: s.ServiceName,
+			ServiceNamespace: s.ServiceNamespace, OrganizationID: g.org,
+			SeverityNumber: 9, SeverityText: "INFO", ScopeName: "com.example.integration",
+			Body:               fmt.Sprintf("Polled %s inbox: %d new documents, cursor %s", s.ServiceName, g.rng.IntN(20), g.hex(12)),
+			ResourceAttributes: s.ResourceAttributes,
+			LogAttributes:      map[string]string{"logger.name": "InboxPoller", "thread.name": "poller-1"},
+		})
+		out[len(out)-1].ObservedTimestamp = out[len(out)-1].Timestamp
+	}
+	return out
 }
 
 // extraLogs are application log lines with no span, for the log ramp.

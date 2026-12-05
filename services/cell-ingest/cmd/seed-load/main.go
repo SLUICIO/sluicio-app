@@ -56,6 +56,8 @@ type config struct {
 	envKey         string
 	metricInterval time.Duration
 	workers        int
+	lean           bool
+	logsPerSpan    float64
 }
 
 func main() {
@@ -68,6 +70,8 @@ func main() {
 	flag.StringVar(&cfg.envKey, "env-key", "environment", "resource attribute that carries the environment (environment, or deployment.environment.name for OpenTelemetry's own)")
 	flag.DurationVar(&cfg.metricInterval, "metric-interval", 10*time.Minute, "scrape interval of the metrics")
 	flag.IntVar(&cfg.workers, "workers", 2, "days written at the same time")
+	attrs := flag.String("attrs", "wide", "span attribute maps: wide (~650 B a row, like the Voice cell) or lean (the flow's own attributes only, like Maxbo's ~70 B a span on disk)")
+	flag.Float64Var(&cfg.logsPerSpan, "logs-per-span", 0, "application log lines per span beside the spans' own (Maxbo: ~2.9)")
 	truncate := flag.Bool("truncate", false, "empty traces, logs and metrics first")
 	noBackfill := flag.Bool("no-backfill", false, "write no history")
 	follow := flag.Bool("follow", false, "after the history, keep writing live traffic at the same rate until interrupted")
@@ -83,6 +87,7 @@ func main() {
 	flag.StringVar(&oc.statsPath, "stats", "", "with -otlp: write the sender's counters here every ten seconds")
 	flag.Parse()
 	cfg.seed = *seed
+	cfg.lean = *attrs == "lean"
 	est := buildEstate(cfg.integrations, cfg.seed)
 	if *dataSeed != 0 {
 		cfg.seed = *dataSeed
@@ -245,6 +250,7 @@ func backfill(ctx context.Context, store *ingest.Store, est estate, cfg config, 
 func writeDay(ctx context.Context, store *ingest.Store, est estate, cfg config, d, end time.Time, n int, day uint64) (int, int, int, error) {
 	envs, _ := envSetup(cfg.envKey)
 	g := newGen(est, cfg.seed<<20|day, defaultOrg, cfg.envKey, envs)
+	g.lean = cfg.lean
 	var spans, logs, metrics int
 	buf := make([]ingest.SpanRow, 0, batchSpans+64)
 	var lbuf []ingest.LogRow
@@ -256,6 +262,7 @@ func writeDay(ctx context.Context, store *ingest.Store, est estate, cfg config, 
 			return err
 		}
 		lbuf = g.logs(buf, lbuf[:0])
+		lbuf = append(lbuf, g.extraLogsBeside(buf, int(float64(len(buf))*cfg.logsPerSpan))...)
 		if err := retry(ctx, func() error { return store.InsertLogs(ctx, lbuf) }); err != nil {
 			return err
 		}

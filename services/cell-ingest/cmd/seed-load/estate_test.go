@@ -303,3 +303,30 @@ func storedMapBytes(m map[string]string) int {
 	}
 	return n
 }
+
+// A lean estate keeps each flow's own attributes and nothing else, and
+// writes the asked log lines beside its spans: a cell like Maxbo's.
+func TestLeanEstateWithLogs(t *testing.T) {
+	est := buildEstate(32, 1)
+	envs, _ := envSetup("environment")
+	g := newGen(est, 2, defaultOrg, "environment", envs)
+	g.lean = true
+	var spans []ingest.SpanRow
+	for i := 0; i < 2000; i++ {
+		spans = g.trace(est.Flows[est.pick(g.rng)], time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC), spans)
+	}
+	var bytes int
+	for _, s := range spans {
+		bytes += storedMapBytes(s.SpanAttributes)
+		if _, ok := s.SpanAttributes["app.payload.sha256"]; ok {
+			t.Fatal("a lean span carries none of the common attributes")
+		}
+	}
+	if avg := bytes / len(spans); avg > 250 {
+		t.Errorf("lean maps average %d bytes a row", avg)
+	}
+	logs := g.extraLogsBeside(spans, int(float64(len(spans))*2.9))
+	if len(logs) != int(float64(len(spans))*2.9) {
+		t.Errorf("%d log lines for %d spans", len(logs), len(spans))
+	}
+}

@@ -36,6 +36,10 @@ type gen struct {
 	// resources is each service's resource attributes per environment,
 	// built once: a service's resource is the same on every span.
 	resources map[string]map[string]string
+	// lean leaves out the attributes common() adds, for an estate whose
+	// spans are small (a cell like Maxbo's stores ~70 B a span on disk,
+	// one like Voice's well over twice that).
+	lean bool
 }
 
 func newGen(est estate, seed uint64, org, envKey string, envs []envChoice) *gen {
@@ -272,6 +276,9 @@ var userAgents = []string{
 // a read that opens the map pays for every byte of it, so an estate with
 // small maps hides that cost.
 func (g *gen) common(m map[string]string, service, domain, correlation, tenant string, payload bool) {
+	if g.lean {
+		return
+	}
 	m["correlation.id"] = correlation
 	m["tenant.id"] = tenant
 	m["thread.name"] = fmt.Sprintf("integration-worker-pool-%d-thread-%d", 1+g.rng.IntN(4), 1+g.rng.IntN(32))

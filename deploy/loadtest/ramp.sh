@@ -18,7 +18,8 @@
 # Baseline: 6M spans over 30 days (one customer cell), 60 integrations, 5
 # users, live traffic at the history's own rate; RAMP_BASE_SPANS changes
 # the volume, for a dimension whose baseline should hold the page criteria
-# on a small cell, and RAMP_USERS the users (0 finds where ingest itself
+# on a small cell, RAMP_INTEGRATIONS the integrations, RAMP_SEED_FLAGS the
+# estate's shape (seed-load flags), and RAMP_USERS the users (0 finds where ingest itself
 # stops, with no page reads competing). Steps last $RAMP_STEP
 # (default 5m). $RAMP_TAG names the hardware in the results (default
 # "ch2x3"). Every step goes to $LOAD_OUT/ramp-<dimension>-<tag>/ and one
@@ -39,7 +40,10 @@ TAG="${RAMP_TAG:-ch2x3}"
 SEED="${LOAD_SEED:-1}"
 ENV_KEY="${LOAD_ENV_KEY:-environment}"
 BASE_SPANS="${RAMP_BASE_SPANS:-6000000}"
-BASE_INTEGRATIONS=60
+BASE_INTEGRATIONS="${RAMP_INTEGRATIONS:-60}"
+# RAMP_SEED_FLAGS shapes the estate (seed-load flags), e.g. a cell like
+# Maxbo's: "-attrs lean -logs-per-span 2.9 -metric-interval 45s".
+read -r -a SEED_FLAGS <<<"${RAMP_SEED_FLAGS:-}"
 BASE_USERS="${RAMP_USERS:-5}"
 CH=(curl -fsS http://127.0.0.1:18123/)
 
@@ -78,7 +82,7 @@ start_sender() {
     stop_sender
     rm -f "$STATS"
     nohup "$SEED_LOAD" -no-backfill -follow -otlp http://127.0.0.1:14318 -spans "$spans" -integrations "$n" \
-        -seed "$SEED" -env-key "$ENV_KEY" -stats "$STATS" "$@" >"$OUT/sender.log" 2>&1 &
+        -seed "$SEED" -env-key "$ENV_KEY" -stats "$STATS" ${SEED_FLAGS[@]+"${SEED_FLAGS[@]}"} "$@" >"$OUT/sender.log" 2>&1 &
     echo $! >"$SENDER_PID"
 }
 
@@ -116,10 +120,10 @@ estate() {
     fi
     if (( want > cur )) && (( cur > 0 )); then
         log "appending $((want - cur)) spans to $cur"
-        "$SEED_LOAD" -spans "$((want - cur))" -integrations "$n" -seed "$SEED" -data-seed "$dseed" -env-key "$ENV_KEY" || die "appending to $want spans failed"
+        "$SEED_LOAD" -spans "$((want - cur))" -integrations "$n" -seed "$SEED" -data-seed "$dseed" -env-key "$ENV_KEY" ${SEED_FLAGS[@]+"${SEED_FLAGS[@]}"} || die "appending to $want spans failed"
     elif (( want != cur )); then
         log "writing $want spans afresh"
-        "$SEED_LOAD" -truncate -spans "$want" -integrations "$n" -seed "$SEED" -data-seed "$dseed" -env-key "$ENV_KEY" || die "writing $want spans failed"
+        "$SEED_LOAD" -truncate -spans "$want" -integrations "$n" -seed "$SEED" -data-seed "$dseed" -env-key "$ENV_KEY" ${SEED_FLAGS[@]+"${SEED_FLAGS[@]}"} || die "writing $want spans failed"
     fi
     echo "$want $n $((dseed + 1))" >"$STATE"
     settle
