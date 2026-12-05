@@ -107,6 +107,14 @@ func TestJudge(t *testing.T) {
 		t.Errorf("500 of 800 points/s delivered keeps up? %+v", v.Failed)
 	}
 
+	// A clock that jumped is not ingest lag, but it spoils the step.
+	skew := map[string][]float64{"logs": {-1860, -1860, -1860, 0.1, 0.2, 0.2, 0.3}}
+	v = judge(r, lim, skew, parts, nil, nil, nil, nil, nil, nil, runs)
+	failed = strings.Join(v.Failed, ",")
+	if !strings.Contains(failed, "clocks agree") || strings.Contains(failed, "ingest lag logs") {
+		t.Errorf("a clock jump is named as such, not as lag: %s", failed)
+	}
+
 	// A criterion the baseline already breaks is not judged.
 	lim.skip = map[string]bool{"integration page p95": true}
 	if v := judge(r, lim, nil, parts, nil, nil, nil, nil, nil, nil, map[string]time.Duration{}); !v.Pass {

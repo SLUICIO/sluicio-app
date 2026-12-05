@@ -228,6 +228,27 @@ func judge(r result, lim limits, lag map[string][]float64, parts []partsSample, 
 		if len(xs) < 3 {
 			continue
 		}
+		// A heartbeat newer than ClickHouse's clock is a clock that jumped
+		// (the container VM's clock falls behind when the host sleeps), not
+		// ingest. The step cannot judge lag then: drop those samples and
+		// say so.
+		skewed := 0
+		kept := xs[:0:0]
+		for _, x := range xs {
+			if x < -5 {
+				skewed++
+				continue
+			}
+			kept = append(kept, x)
+		}
+		if skewed > 0 {
+			add(check{Name: "clocks agree", Value: fmt.Sprintf("%d of %d %s lag samples ahead of ClickHouse's clock", skewed, len(xs), t),
+				Limit: "none: the host and ClickHouse share a clock", Pass: false, Detail: "the step is not valid, run it again"})
+		}
+		xs = kept
+		if len(xs) < 3 {
+			continue
+		}
 		third := len(xs) / 3
 		early, late := mean(xs[:third]), mean(xs[len(xs)-third:])
 		last := xs[len(xs)-1]
