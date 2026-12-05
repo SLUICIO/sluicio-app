@@ -18,7 +18,8 @@
 # Baseline: 6M spans over 30 days (one customer cell), 60 integrations, 5
 # users, live traffic at the history's own rate; RAMP_BASE_SPANS changes
 # the volume, for a dimension whose baseline should hold the page criteria
-# on a small cell. Steps last $RAMP_STEP
+# on a small cell, and RAMP_USERS the users (0 finds where ingest itself
+# stops, with no page reads competing). Steps last $RAMP_STEP
 # (default 5m). $RAMP_TAG names the hardware in the results (default
 # "ch2x3"). Every step goes to $LOAD_OUT/ramp-<dimension>-<tag>/ and one
 # line per step to $LOAD_OUT/ramps.tsv.
@@ -39,7 +40,7 @@ SEED="${LOAD_SEED:-1}"
 ENV_KEY="${LOAD_ENV_KEY:-environment}"
 BASE_SPANS="${RAMP_BASE_SPANS:-6000000}"
 BASE_INTEGRATIONS=60
-BASE_USERS=5
+BASE_USERS="${RAMP_USERS:-5}"
 CH=(curl -fsS http://127.0.0.1:18123/)
 
 mkdir -p "$OUT/bin"
