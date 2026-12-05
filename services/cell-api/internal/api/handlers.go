@@ -2888,18 +2888,39 @@ func (h *Handlers) classifyServiceFacetsBulk(ctx context.Context, services []str
 // Auto only. Manual overrides live in their own table and are layered
 // on at read time — persisting them here would duplicate a decision a
 // human already made and let the two copies drift.
-func (h *Handlers) DetectServiceFacets(ctx context.Context, orgID uuid.UUID, services []string, from, to time.Time) map[string][]string {
+//
+// partial says the window is only what arrived since the previous pass,
+// not the whole evidence window; facets that fire on absence
+// (servicetypes.ServiceFacet.WholeWindow) are then left out, because a
+// short window cannot show that something never happens.
+func (h *Handlers) DetectServiceFacets(ctx context.Context, orgID uuid.UUID, services []string, from, to time.Time, partial bool) map[string][]string {
 	refs := h.classifyServiceFacetsBulk(withOrg(ctx, orgID), services, TimeRange{From: from, To: to})
+	skip := h.wholeWindowFacets(ctx, orgID, partial)
 	out := make(map[string][]string, len(refs))
 	for svc, list := range refs {
 		slugs := make([]string, 0, len(list))
 		for _, f := range list {
-			if f.Source == FacetSourceManual {
+			if f.Source == FacetSourceManual || skip[f.Slug] {
 				continue
 			}
 			slugs = append(slugs, f.Slug)
 		}
 		out[svc] = slugs
+	}
+	return out
+}
+
+// wholeWindowFacets is the set of facet slugs a partial pass must not
+// decide, empty for a pass over the whole evidence window.
+func (h *Handlers) wholeWindowFacets(ctx context.Context, orgID uuid.UUID, partial bool) map[string]bool {
+	out := map[string]bool{}
+	if !partial {
+		return out
+	}
+	for _, f := range h.mergedFacets(withOrg(ctx, orgID), orgID) {
+		if f.WholeWindow {
+			out[f.Slug] = true
+		}
 	}
 	return out
 }

@@ -60,3 +60,22 @@ func TestDiscoveryNeverReadsPastTheWindow(t *testing.T) {
 		t.Fatalf("from = %s, earlier than the window", from)
 	}
 }
+
+// The facet pass profiled fourteen days every 15 minutes. Between full
+// passes it now profiles only what arrived since the previous one.
+func TestFacetPassIsPartialBetweenFullPasses(t *testing.T) {
+	now := time.Now()
+	evidence := 14 * 24 * time.Hour
+	r := &Reconciler{}
+	if from, partial := r.facetFrom(now, evidence); partial || !from.Equal(now.Add(-evidence)) {
+		t.Fatalf("first pass from %s partial=%v, want the whole evidence window", from, partial)
+	}
+	r.lastFacetPass, r.lastFullFacetPass = now, now
+	from, partial := r.facetFrom(now.Add(15*time.Minute), evidence)
+	if !partial || !from.Equal(now.Add(-discoveryOverlap)) {
+		t.Fatalf("next pass from %s partial=%v, want since the previous pass", from, partial)
+	}
+	if _, partial := r.facetFrom(now.Add(6*time.Hour), evidence); partial {
+		t.Error("no full pass after six hours: absence-based facets would never be decided")
+	}
+}

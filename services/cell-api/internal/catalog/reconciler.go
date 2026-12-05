@@ -16,6 +16,7 @@ package catalog
 
 import (
 	"context"
+	"sync"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/cellhealth"
 	"log/slog"
 	"time"
@@ -78,7 +79,7 @@ type Reconciler struct {
 	// the API layer (the registry, the facet mappings, the profile
 	// query) and catalog must not depend on it — the same shape as
 	// OnServiceDiscovered.
-	DetectFacets func(ctx context.Context, orgID uuid.UUID, services []string, from, to time.Time) map[string][]string
+	DetectFacets func(ctx context.Context, orgID uuid.UUID, services []string, from, to time.Time, partial bool) map[string][]string
 	// DetectIntegrationFacets, when set, classifies each INTEGRATION over
 	// its own slice of its members' traffic and returns integration id →
 	// facet slugs.
@@ -93,7 +94,7 @@ type Reconciler struct {
 	// The hook resolves its own scopes (members + attribute predicate)
 	// because that is integration matcher logic the API layer already
 	// owns; catalog only supplies the window and stores the answer.
-	DetectIntegrationFacets func(ctx context.Context, orgID uuid.UUID, from, to time.Time) map[uuid.UUID][]string
+	DetectIntegrationFacets func(ctx context.Context, orgID uuid.UUID, from, to time.Time, partial bool) map[uuid.UUID][]string
 	// FacetEvidenceWindow caps how far back a detection pass PROFILES.
 	// It is not the expiry rule, and the two must not be the same
 	// number (issue #26).
@@ -121,9 +122,18 @@ type Reconciler struct {
 	// classification does not change by the second.
 	FacetInterval time.Duration
 
-	// lastFacetPass gates the cadence above. Not mutex-guarded: RunOnce
-	// is only ever called from the single Run goroutine, or by tests.
+	// lastFacetPass gates the cadence above. Guarded by slowMu.
 	lastFacetPass time.Time
+
+	// FullFacetEvery is how often the facet pass profiles the whole
+	// evidence window; the passes between profile only what arrived since
+	// the previous one. Stored facets accumulate (a pass bumps the ones it
+	// sees and never removes the ones it does not), so presence found in
+	// a short window is as good as presence found in fourteen days. It
+	// used to profile the fourteen days every 15 minutes: about 177 GiB
+	// read an hour on a 6M-span cell, in bursts.
+	FullFacetEvery    time.Duration
+	lastFullFacetPass time.Time
 
 	// AttrInterval is how often the resource-attribute snapshot runs,
 	// and AttrWindow how far back it looks.
@@ -163,6 +173,15 @@ type Reconciler struct {
 	// incremental and full discovery passes.
 	lastDiscovery     time.Time
 	lastFullDiscovery time.Time
+
+	// RunOnce is called from the Run goroutine and from request handlers
+	// (right after a matcher edit), so the pass state needs guarding. mu
+	// serialises discovery and the membership rewrite, which are quick;
+	// slowMu covers the attribute snapshot and the facet pass, and a
+	// caller that finds them already running skips them rather than
+	// waiting minutes behind a profile it does not need.
+	mu     sync.Mutex
+	slowMu sync.Mutex
 }
 
 // discoveryOverlap is how far an incremental pass reads back past the
@@ -269,13 +288,32 @@ func (r *Reconciler) Run(ctx context.Context) {
 // edit so the UI sees the new membership immediately).
 func (r *Reconciler) RunOnce(ctx context.Context) error {
 	now := time.Now().UTC()
+	serviceNames, nIntegrations, err := r.reconcileMembership(ctx, now)
+	if err != nil {
+		return err
+	}
+	if r.slowMu.TryLock() {
+		r.slowPasses(ctx, serviceNames, now)
+		r.slowMu.Unlock()
+	}
+	r.logger.Debug("catalog reconciled",
+		"services", len(serviceNames),
+		"integrations", nIntegrations)
+	return nil
+}
+
+// reconcileMembership discovers services and rewrites every
+// integration's membership, returning the catalog's service names.
+func (r *Reconciler) reconcileMembership(ctx context.Context, now time.Time) ([]string, int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	from, full := r.discoveryFrom(now)
 
 	// 1) Discover services seen since the last pass (or in the whole
 	//    window, on a full pass).
 	rows, err := r.clickhouse.DiscoverServices(ctx, from, now)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 
 	discoveries := make([]Discovery, 0, len(rows))
@@ -289,7 +327,7 @@ func (r *Reconciler) RunOnce(ctx context.Context) error {
 	}
 	created, err := r.catalog.UpsertServices(ctx, r.orgID, discoveries)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	r.lastDiscovery = now
 	if full {
@@ -305,7 +343,7 @@ func (r *Reconciler) RunOnce(ctx context.Context) error {
 	// the integration_services rows for each integration.
 	services, err := r.catalog.AllServices(ctx, r.orgID)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 	serviceNames := make([]string, len(services))
 	for i, s := range services {
@@ -314,7 +352,7 @@ func (r *Reconciler) RunOnce(ctx context.Context) error {
 
 	flat, err := r.integrations.AllMatchersWithIntegration(ctx, r.orgID)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
 
 	// Group flat (integration, matcher) rows back into per-integration
@@ -334,7 +372,12 @@ func (r *Reconciler) RunOnce(ctx context.Context) error {
 			continue
 		}
 	}
+	return serviceNames, len(byInteg), nil
+}
 
+// slowPasses runs the attribute snapshot and the facet pass, each on its
+// own cadence. Caller holds slowMu.
+func (r *Reconciler) slowPasses(ctx context.Context, serviceNames []string, now time.Time) {
 	// 3) Per-service resource-attribute snapshot — feeds attribute-
 	//    based access policies. Best-effort: a failure logs a warning
 	//    but doesn't block the main reconcile path (catalog + matcher
@@ -412,11 +455,6 @@ func (r *Reconciler) RunOnce(ctx context.Context) error {
 	//    Profiling every service is real work and a classification does
 	//    not change by the second; the reconcile tick is 30s.
 	r.detectFacets(ctx, serviceNames, now)
-
-	r.logger.Debug("catalog reconciled",
-		"services", len(services),
-		"integrations", len(byInteg))
-	return nil
 }
 
 // facetWindows splits the one number this used to have into the two it
@@ -449,6 +487,23 @@ func facetWindows(profile, retention time.Duration) (scan, expiry time.Duration)
 	return profile, retention
 }
 
+// facetFrom returns where this facet pass starts reading and whether it
+// is partial (only what arrived since the previous pass).
+func (r *Reconciler) facetFrom(now time.Time, evidence time.Duration) (time.Time, bool) {
+	every := r.FullFacetEvery
+	if every <= 0 {
+		every = 6 * time.Hour
+	}
+	if r.lastFacetPass.IsZero() || r.lastFullFacetPass.IsZero() || now.Sub(r.lastFullFacetPass) >= every {
+		return now.Add(-evidence), false
+	}
+	from := r.lastFacetPass.Add(-discoveryOverlap)
+	if wide := now.Add(-evidence); from.Before(wide) {
+		from = wide
+	}
+	return from, true
+}
+
 // detectFacets refreshes the persisted classification for every service.
 //
 // Best-effort in the same sense as the attribute snapshot: a failure
@@ -474,11 +529,16 @@ func (r *Reconciler) detectFacets(ctx context.Context, serviceNames []string, no
 	}
 	evidence, retain := facetWindows(r.FacetEvidenceWindow, retention)
 
-	// The pass looks back over the whole evidence window, not over the
+	// A full pass looks back over the whole evidence window, not over the
 	// reconcile window: a monthly flow has to be visible to the thing
-	// that decides whether it is still classified.
-	detected := r.DetectFacets(ctx, r.orgID, serviceNames, now.Add(-evidence), now)
+	// that decides whether it is still classified. The passes between
+	// read only what arrived since the previous one.
+	from, partial := r.facetFrom(now, evidence)
+	detected := r.DetectFacets(ctx, r.orgID, serviceNames, from, now, partial)
 	r.lastFacetPass = now
+	if !partial {
+		r.lastFullFacetPass = now
+	}
 
 	for svc, slugs := range detected {
 		if len(slugs) == 0 {
@@ -493,7 +553,7 @@ func (r *Reconciler) detectFacets(ctx context.Context, serviceNames []string, no
 	// different work in each, and the attribute matchers are what say
 	// which part is which.
 	if r.DetectIntegrationFacets != nil {
-		for id, slugs := range r.DetectIntegrationFacets(ctx, r.orgID, now.Add(-evidence), now) {
+		for id, slugs := range r.DetectIntegrationFacets(ctx, r.orgID, from, now, partial) {
 			if len(slugs) == 0 {
 				continue
 			}
