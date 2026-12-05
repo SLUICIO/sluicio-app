@@ -202,6 +202,13 @@ apply() {
 
 dim="${1:?dimension}"
 shift
+# RAMP_FRESH=1 rewrites the estate before the ramp. A ramp of ingest rates
+# leaves a last hour hundreds of times denser than the history, and the
+# next ramp's pages would read it: each ramp should start from the same
+# cell, not from what the last one left.
+if [[ "${RAMP_FRESH:-0}" == 1 ]]; then
+    rm -f "$STATE"
+fi
 case "$dim" in
 volume) values=("${@:-1000000 3000000 6000000 15000000 40000000 100000000 200000000}") ;;
 users) values=("${@:-1 5 20 50}") ;;
