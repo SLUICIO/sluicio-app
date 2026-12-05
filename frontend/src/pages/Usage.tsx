@@ -36,11 +36,13 @@ export default function Usage() {
   return (
     <div>
       <div className="page__header">
-        <h1 className="page__title">Usage</h1>
-        <p className="page__subtitle">
-          What this cell ingests and stores, what your health checks and alert rules actually use, and how many
-          integrations and systems your plan covers.
-        </p>
+        <div>
+          <h1 className="page__title">Usage</h1>
+          <p className="page__subtitle">
+            What this cell ingests and stores, what your health checks and alert rules actually use, and how many
+            integrations and systems your plan covers.
+          </p>
+        </div>
       </div>
 
       {/* licensed integration usage: the X-of-Y KPI against the license cap */}
