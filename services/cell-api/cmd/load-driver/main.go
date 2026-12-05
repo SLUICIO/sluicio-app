@@ -254,8 +254,12 @@ func runCmd(ctx context.Context, args []string) {
 	fs.DurationVar(&lim.maxLag, "max-ingest-lag", 30*time.Second, "ingest lag must stay under this")
 	metricsTab := fs.Bool("metrics-tab", false, "each user also opens the integration's Metrics tab and one metric's chart when moving to another integration")
 	skip := fs.String("skip", "", "criteria to record but not judge, comma separated: those a ramp's baseline already breaks")
+	skipPages := fs.Bool("skip-pages", false, "record the page criteria but judge only ingest, memory, merges and background jobs: where ingest itself stops")
 	_ = fs.Parse(args)
 	lim.skip = map[string]bool{}
+	if *skipPages {
+		lim.skip["dashboard p95"], lim.skip["integration page p95"], lim.skip["page errors"] = true, true, true
+	}
 	for _, n := range strings.Split(*skip, ",") {
 		if n = strings.TrimSpace(n); n != "" {
 			lim.skip[n] = true
