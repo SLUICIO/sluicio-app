@@ -3,8 +3,14 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.240 — 2026-12-05
+
+- feat(usage): sort the usage tables by any column (4bd9865)
+- fix(usage): the page header lays out like the other pages (19d99aa)
+
 ## v0.11.239 — 2026-12-05
 
+- release v0.11.239 - refresh internal changelog (759a8a2)
 - fix(ingest): retry an insert once on a stale ClickHouse connection (f88c988)
 - fix(usage): one scroll area in the blade, with sticky column headers (1527718)
 - fix(usage): breakdown tables use the window's height (12fff4a)
