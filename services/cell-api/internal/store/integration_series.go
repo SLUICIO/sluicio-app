@@ -272,9 +272,23 @@ func (s *Store) SliceTraceStatsShared(ctx context.Context, slices []IntegrationS
 		return out, nil
 	}
 	ttl := sharedReadTTL(window)
-	// A day or more: the traffic comes from the hourly rollups where they
-	// cover it, and only the error side (open errors, the newest one) is
-	// read from spans, which reads the error traces alone.
+	if q.ErrorsOnly {
+		// Only the error side: it reads the error spans alone, and the
+		// rollups hold nothing it needs.
+		read, err := s.SliceTraceStats(ctx, todo, q)
+		if err != nil {
+			return nil, err
+		}
+		for _, sl := range todo {
+			st := read[sl.Key]
+			s.sliceStats.store(keyOf(sl), st, ttl, now)
+			out[sl.Key] = st
+		}
+		return out, nil
+	}
+	// The traffic comes from the rollups where they cover the window, and
+	// only the error side (open errors, the newest one) is read from
+	// spans, which reads the error traces alone.
 	rolled, live, err := s.readRollups(ctx, todo, q.From, q.To, 24)
 	if err != nil {
 		return nil, err

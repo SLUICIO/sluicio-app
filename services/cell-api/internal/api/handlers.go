@@ -2740,7 +2740,10 @@ func (h *Handlers) sliceStats(ctx context.Context, slices []store.IntegrationSli
 // the list or the dashboard made, when there is one (see
 // store.SliceTraceStatsShared). Only for showing numbers: readers that act
 // on them use sliceStats.
-func (h *Handlers) sliceStatsShared(ctx context.Context, slices []store.IntegrationSlice, from, to time.Time, acks map[string]erroracks.Ack) map[string]store.SliceStat {
+//
+// errorsOnly reads only the error side (open errors, the newest one), as
+// for sliceStats.
+func (h *Handlers) sliceStatsShared(ctx context.Context, slices []store.IntegrationSlice, from, to time.Time, acks map[string]erroracks.Ack, errorsOnly bool) map[string]store.SliceStat {
 	if len(slices) == 0 {
 		return map[string]store.SliceStat{}
 	}
@@ -2748,7 +2751,7 @@ func (h *Handlers) sliceStatsShared(ctx context.Context, slices []store.Integrat
 	for name, a := range acks {
 		acked[name] = a.AcknowledgedUntil
 	}
-	stats, err := h.Store.SliceTraceStatsShared(ctx, slices, store.SliceQuery{From: from, To: to, AckedUntil: acked})
+	stats, err := h.Store.SliceTraceStatsShared(ctx, slices, store.SliceQuery{From: from, To: to, AckedUntil: acked, ErrorsOnly: errorsOnly})
 	if err != nil {
 		h.Logger.Warn("integration slice stats failed; slice status reads from members", "err", err, "slices", len(slices))
 		return nil

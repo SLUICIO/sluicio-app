@@ -569,7 +569,7 @@ func (h *Handlers) buildIntegrationSummaries(
 	// Every row's slice in one read, then the statuses it was waiting for.
 	// Shared between readers of the list and the dashboard, for longer the
 	// longer the window (store.SliceTraceStatsShared).
-	if stats := h.sliceStatsShared(r.Context(), slices, tr.From, tr.To, errAcks); stats != nil {
+	if stats := h.sliceStatsShared(r.Context(), slices, tr.From, tr.To, errAcks, false); stats != nil {
 		for _, p := range pending {
 			sum := &summaries[p.index]
 			st := stats[sum.Integration.ID.String()]
@@ -1262,7 +1262,7 @@ func (h *Handlers) getIntegration(w http.ResponseWriter, r *http.Request) {
 		// rollups where they cover the window: the page only shows these
 		// numbers, and its live read of the slice was the integration
 		// page's largest cost at volume.
-		sliceSt = h.sliceStatsShared(r.Context(), []store.IntegrationSlice{slice}, tr.From, tr.To, errAcks)
+		sliceSt = h.sliceStatsShared(r.Context(), []store.IntegrationSlice{slice}, tr.From, tr.To, errAcks, false)
 	})
 	wg.Wait()
 	if !gated {
