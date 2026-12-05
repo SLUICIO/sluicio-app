@@ -169,7 +169,6 @@ func otlpLive(ctx context.Context, est estate, cfg config, oc otlpConfig) {
 	var pending []ingest.SpanRow // delayed hops, sent when their time comes
 	var tCarry, lCarry float64
 	series := newSeries(est, oc.series, envs[0].Value)
-	nextScrape := time.Now()
 	scrapeSlot := 0
 	stats := time.NewTicker(10 * time.Second)
 	defer stats.Stop()
@@ -221,15 +220,17 @@ func otlpLive(ctx context.Context, est estate, cfg config, oc otlpConfig) {
 			}
 
 			// Metrics: every series reports once per metricEvery, spread
-			// over the interval a second at a time.
-			if oc.series > 0 && oc.metricEvery > 0 && !now.Before(nextScrape) {
+			// over the interval a slice per tick. Every tick sends its
+			// slice: gating on a deadline one second ahead skipped the
+			// ticks that came a little early, and delivered about two
+			// thirds of the rate asked.
+			if oc.series > 0 && oc.metricEvery > 0 {
 				slots := int(oc.metricEvery / time.Second)
 				if slots < 1 {
 					slots = 1
 				}
 				from, to := scrapeSlot*len(series)/slots, (scrapeSlot+1)*len(series)/slots
 				scrapeSlot = (scrapeSlot + 1) % slots
-				nextScrape = now.Add(time.Second)
 				pts := series[from:to]
 				for c := 0; c < oc.collectors; c++ {
 					mp := shard(pts, c, oc.collectors)
