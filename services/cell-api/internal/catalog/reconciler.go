@@ -145,6 +145,45 @@ type Reconciler struct {
 
 	// lastAttrPass gates AttrInterval, like lastFacetPass above.
 	lastAttrPass time.Time
+
+	// FullDiscoveryEvery is how often discovery reads the whole window
+	// rather than only what arrived since the last pass.
+	//
+	// The catalog keeps first and last seen itself (the upsert takes the
+	// LEAST and GREATEST), so re-reading ninety days of traces, logs and
+	// metrics every thirty seconds only recomputed what Postgres already
+	// held. Measured on a 2-CPU cell at 40M spans that was 1.5-2 GiB per
+	// tick and the largest single read beside the pages. A pass now reads
+	// from the previous one, minus discoveryOverlap; the occasional full
+	// pass catches spans that arrive with timestamps older than that,
+	// such as a collector flushing a buffer after an outage.
+	FullDiscoveryEvery time.Duration
+
+	// lastDiscovery and lastFullDiscovery are the watermarks for the
+	// incremental and full discovery passes.
+	lastDiscovery     time.Time
+	lastFullDiscovery time.Time
+}
+
+// discoveryOverlap is how far an incremental pass reads back past the
+// previous one, for spans that land a little after their timestamp.
+const discoveryOverlap = 10 * time.Minute
+
+// discoveryFrom returns where this tick's discovery starts reading and
+// whether it is a full pass over the reconcile window.
+func (r *Reconciler) discoveryFrom(now time.Time) (time.Time, bool) {
+	every := r.FullDiscoveryEvery
+	if every <= 0 {
+		every = 6 * time.Hour
+	}
+	if r.lastDiscovery.IsZero() || r.lastFullDiscovery.IsZero() || now.Sub(r.lastFullDiscovery) >= every {
+		return now.Add(-r.window), true
+	}
+	from := r.lastDiscovery.Add(-discoveryOverlap)
+	if wide := now.Add(-r.window); from.Before(wide) {
+		from = wide
+	}
+	return from, false
 }
 
 // attrWindow is how far back the resource-attribute snapshot looks.
@@ -230,9 +269,10 @@ func (r *Reconciler) Run(ctx context.Context) {
 // edit so the UI sees the new membership immediately).
 func (r *Reconciler) RunOnce(ctx context.Context) error {
 	now := time.Now().UTC()
-	from := now.Add(-r.window)
+	from, full := r.discoveryFrom(now)
 
-	// 1) Discover services seen in the window.
+	// 1) Discover services seen since the last pass (or in the whole
+	//    window, on a full pass).
 	rows, err := r.clickhouse.DiscoverServices(ctx, from, now)
 	if err != nil {
 		return err
@@ -250,6 +290,10 @@ func (r *Reconciler) RunOnce(ctx context.Context) error {
 	created, err := r.catalog.UpsertServices(ctx, r.orgID, discoveries)
 	if err != nil {
 		return err
+	}
+	r.lastDiscovery = now
+	if full {
+		r.lastFullDiscovery = now
 	}
 	if r.OnServiceDiscovered != nil {
 		for _, name := range created {
@@ -298,6 +342,13 @@ func (r *Reconciler) RunOnce(ctx context.Context) error {
 	//    convenience for the policy resolver, which degrades to "no
 	//    match" on stale data).
 	if r.attrs != nil && r.attrDue(now) {
+		// The key catalog accumulates (upsert plus prune on last seen),
+		// so after the first pass it only needs what arrived since the
+		// previous one, like discovery above.
+		keysFrom := now.Add(-r.window)
+		if !r.lastAttrPass.IsZero() {
+			keysFrom = r.lastAttrPass.Add(-discoveryOverlap)
+		}
 		attrFrom := now.Add(-r.attrWindow())
 		attrRows, err := r.clickhouse.DiscoverServiceResourceAttributes(ctx, attrFrom, now)
 		if err != nil {
@@ -334,7 +385,7 @@ func (r *Reconciler) RunOnce(ctx context.Context) error {
 		// 4) Attribute-KEY catalog — distinct span + resource attribute
 		//    keys for the matcher / filter pickers. Same eventual-consistency
 		//    + prune model as the resource-attribute snapshot above.
-		if keyRows, err := r.clickhouse.DistinctAttributeKeys(ctx, from, now, 5000); err != nil {
+		if keyRows, err := r.clickhouse.DistinctAttributeKeys(ctx, keysFrom, now, 5000); err != nil {
 			r.logger.Warn("discover attribute keys failed", "err", err)
 		} else {
 			keys := make(map[string]string, len(keyRows))
