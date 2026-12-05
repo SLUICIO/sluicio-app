@@ -32,6 +32,11 @@ type Evaluator struct {
 	logger   *slog.Logger
 	interval time.Duration
 	resolver ChannelResolver
+	// states is each rule's incremental state between ticks (see
+	// incremental.go). Only the Run goroutine touches it.
+	states map[uuid.UUID]*ruleState
+	// state overrides where rule states are kept (tests); nil is rules.
+	state stateStore
 }
 
 // ChannelResolver turns a rule's own channels, or the notification
@@ -120,6 +125,7 @@ func New(rules *Store, alerts AlertingStore, catalog CatalogStore, ch driver.Con
 	return &Evaluator{
 		rules: rules, alerts: alerts, catalog: catalog, ch: ch,
 		orgID: orgID, logger: logger, interval: interval,
+		states: map[uuid.UUID]*ruleState{},
 	}
 }
 
@@ -157,10 +163,19 @@ func (e *Evaluator) EvaluateOnce(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("tracecompletion: load rules: %w", err)
 	}
+	live := make(map[uuid.UUID]bool, len(rules))
 	for _, rule := range rules {
+		live[rule.ID] = true
 		if err := e.evaluateRule(ctx, rule); err != nil {
 			e.logger.Warn("tracecompletion: rule eval failed",
 				"rule_id", rule.ID, "integration_id", rule.IntegrationID, "err", err)
+		}
+	}
+	// A rule disabled or deleted since: its next evaluation, if any,
+	// starts from what Postgres holds.
+	for id := range e.states {
+		if !live[id] {
+			delete(e.states, id)
 		}
 	}
 	if err := e.sweepStaleFirings(ctx, rules); err != nil {
@@ -169,9 +184,11 @@ func (e *Evaluator) EvaluateOnce(ctx context.Context) error {
 	return nil
 }
 
-// evaluateRule runs one rule's ClickHouse query and opens (or touches)
-// alert instances for any trace currently delayed at one of its stages.
-// Resolution is handled centrally by sweepStaleFirings.
+// evaluateRule advances one rule's stored state by the spans since its
+// last tick (or rebuilds it with a full scan when due, see incremental.go)
+// and opens (or touches) alert instances for every trace currently
+// delayed at one of its stages. Resolution is handled centrally by
+// sweepStaleFirings.
 func (e *Evaluator) evaluateRule(ctx context.Context, rule Rule) error {
 	if err := rule.Spec.Validate(); err != nil {
 		return err
@@ -186,13 +203,21 @@ func (e *Evaluator) evaluateRule(ctx context.Context, rule Rule) error {
 	}
 
 	now := time.Now().UTC()
-	delayed, counts, err := e.scanAndBucket(ctx, rule, services, now, now.Add(-rule.Spec.Lookback()), now)
+	def := ruleDefinition(rule, services)
+	st, err := e.stateFor(ctx, rule.ID)
 	if err != nil {
 		return err
 	}
-	e.logger.Debug("tracecompletion: classified",
-		"rule_id", rule.ID,
-		"completed", counts.Completed, "pending", counts.Pending, "delayed", counts.Delayed)
+	var delayed []TraceClassification
+	if needsRebuild(st, def, rule.Spec.Lookback(), now) {
+		delayed, err = e.rebuild(ctx, rule, services, def, now)
+	} else {
+		delayed, err = e.advance(ctx, rule, services, st, now)
+	}
+	if err != nil {
+		return err
+	}
+	e.logger.Debug("tracecompletion: evaluated", "rule_id", rule.ID, "delayed", len(delayed))
 
 	// Resolve any covering maintenance window once per rule per tick.
 	// Lookup errors fail toward delivery (page rather than silently
@@ -493,6 +518,11 @@ func (e *Evaluator) fireDelayed(ctx context.Context, rule Rule, c TraceClassific
 
 // CountsFor returns the per-integration completed/pending/delayed counts
 // without firing anything. Used by the integration-detail chip.
+//
+// Read from the evaluator's stored state when it is current for the
+// rule's definition, which costs one small Postgres query; the scan over
+// the lookback is the fallback for a rule the evaluator has not caught up
+// with (just created or edited, or disabled).
 func (e *Evaluator) CountsFor(ctx context.Context, rule Rule) (Counts, error) {
 	if err := rule.Spec.Validate(); err != nil {
 		return Counts{}, err
@@ -505,6 +535,12 @@ func (e *Evaluator) CountsFor(ctx context.Context, rule Rule) (Counts, error) {
 		return Counts{}, nil
 	}
 	now := time.Now().UTC()
+	if p, ok, err := e.stateStore().loadProgress(ctx, rule.ID); err == nil && ok &&
+		p.Definition == ruleDefinition(rule, services) && now.Sub(p.ScannedUntil) <= 3*e.interval+overlap {
+		if c, err := e.stateStore().storedCounts(ctx, rule.ID, now.Add(-rule.Spec.Lookback())); err == nil {
+			return c, nil
+		}
+	}
 	_, counts, err := e.scanAndBucket(ctx, rule, services, now, now.Add(-rule.Spec.Lookback()), now)
 	return counts, err
 }
@@ -641,6 +677,9 @@ type traceAgg struct {
 	// Environment is the trace's telemetry environment, "" when its
 	// spans named none.
 	Environment string
+	// raw is the per-span sightings the stages were folded from, which
+	// the incremental evaluator stores and merges.
+	raw sightings
 }
 
 // sightings is one trace's first-seen timestamp and presence of every
@@ -778,6 +817,15 @@ func traceEnvironment() string {
 // without the start span, so a caller can tell "not one of this rule's
 // messages" from "not found".
 func (e *Evaluator) scanTraces(ctx context.Context, spec RuleSpec, services []string, from, to time.Time, traceIDs []string) ([]traceAgg, error) {
+	return e.scanTracesIn(ctx, spec, services, from, to, traceIDs, false)
+}
+
+// scanTracesIn is scanTraces with a window mode for the incremental
+// evaluator: every trace with one of the rule's spans in [from, to], with
+// or without the start span there (a message that started before the
+// window reaches its stages inside it), reading only the rule's spans
+// when it is gated.
+func (e *Evaluator) scanTracesIn(ctx context.Context, spec RuleSpec, services []string, from, to time.Time, traceIDs []string, window bool) ([]traceAgg, error) {
 	stages := spec.EffectiveStages()
 	gated := spec.Gated()
 
@@ -798,6 +846,13 @@ func (e *Evaluator) scanTraces(ctx context.Context, spec RuleSpec, services []st
 	args = append(args, from, to)
 	for _, s := range services {
 		args = append(args, s)
+	}
+	if window && gated && len(traceIDs) == 0 {
+		names := spanNamesOf(spec)
+		fmt.Fprintf(&sb, " AND SpanName IN (%s)", qPlaceholders(len(names)))
+		for _, n := range names {
+			args = append(args, n)
+		}
 	}
 	if len(traceIDs) > 0 {
 		// For a gated rule only its own spans matter: the start span is
@@ -820,7 +875,7 @@ func (e *Evaluator) scanTraces(ctx context.Context, spec RuleSpec, services []st
 		}
 	}
 	sb.WriteString(" GROUP BY TraceId")
-	if gated && len(traceIDs) == 0 {
+	if gated && len(traceIDs) == 0 && !window {
 		// The start-span gate: only traces carrying the start span are
 		// evaluated/counted as this integration's messages.
 		sb.WriteString(" HAVING has_start")
@@ -846,6 +901,7 @@ func (e *Evaluator) scanTraces(ctx context.Context, spec RuleSpec, services []st
 			return nil, err
 		}
 		a.foldStages(stages, sp)
+		a.raw = sp
 		out = append(out, a)
 	}
 	return out, rows.Err()
