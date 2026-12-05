@@ -3,8 +3,15 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.239 — 2026-12-05
+
+- fix(ingest): retry an insert once on a stale ClickHouse connection (f88c988)
+- fix(usage): one scroll area in the blade, with sticky column headers (1527718)
+- fix(usage): breakdown tables use the window's height (12fff4a)
+
 ## v0.11.238 — 2026-12-05
 
+- release v0.11.238 - refresh internal changelog (2821bed)
 - fix(trim): a panel that fails to load says so instead of a white page (f16bef3)
 - feat(usage): signal cards and a details blade instead of stacked tables (732e43e)
 
