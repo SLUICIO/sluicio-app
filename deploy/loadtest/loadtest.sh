@@ -42,12 +42,18 @@ stop_follow() {
     fi
 }
 
+# wait_api waits for cell-api and for ClickHouse: changing ClickHouse's
+# limits recreates it, and the first query of the next step must not meet
+# a server still starting.
 wait_api() {
     for _ in $(seq 1 90); do
-        curl -fsS http://127.0.0.1:18081/healthz >/dev/null 2>&1 && return 0
+        if curl -fsS http://127.0.0.1:18081/healthz >/dev/null 2>&1 &&
+            curl -fsS http://127.0.0.1:18123/ --data "SELECT count() FROM telemetry.traces" >/dev/null 2>&1; then
+            return 0
+        fi
         sleep 2
     done
-    echo "cell-api did not come up" >&2
+    echo "cell-api or ClickHouse did not come up" >&2
     exit 1
 }
 
