@@ -33,8 +33,8 @@ test.describe("Metrics report — attribute breakdown + attribute-scoped trim", 
     await page.goto("/usage");
     // The seeder spreads metric points over days — use the 7d window.
     await page.locator("select.toolbar__select").last().selectOption("7d");
-    // The unused-metric list is on the Metrics tab; the page opens on all signals.
-    await page.getByRole("tab", { name: "Metrics", exact: true }).click();
+    // The unused-metric list is in the Metrics blade.
+    await page.getByRole("button", { name: "Metrics details" }).click();
     const row = page.getByRole("cell", { name: new RegExp(metric.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) }).first();
     // The metric may sit below the first render page or be used by rules
     // (the report shows unused metrics only) — fall back to the panel-only

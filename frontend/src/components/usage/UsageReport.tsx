@@ -1,25 +1,27 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 //
 // The usage report: what this cell ingests and stores across metrics, logs
-// and traces, against what health checks and alert rules evaluate, with
-// savings suggestions and the trim panel. The Usage page's main view; it
-// used to be Settings → Reports, while the Usage page counted every stored
-// row on each visit and was slow on a busy cell.
+// and traces, against what health checks and alert rules evaluate. The
+// Usage page's main view.
+//
+// The page answers the question at a glance: one card per signal with its
+// volume, what nobody watches and what trimming it could save, and one
+// table of every signal per service or integration. A signal's details
+// (its breakdown, coverage and, for metrics, the unused metrics) open in a
+// blade from the right, so the cards stay in view to compare signals;
+// the trim suggestion is a work surface and opens as a modal.
 
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { api } from "../../api/client";
 import type { Integration, MetricCatalogEntry, UsageReportResponse, UsageSignalReport } from "../../api/types";
 import MetricAttributesInline from "../metrics/MetricAttributesInline";
 import TrimIngestionPanel from "../metrics/TrimIngestionPanel";
-import { formatBytes } from "../../lib/format";
+import EditDrawer from "../primitives/EditDrawer";
+import { formatBytes, formatNumber } from "../../lib/format";
 import { type GroupBy, groupSignal, groupSignals, signalTotal } from "../../lib/usageGrouping";
 
+type Signal = "metrics" | "logs" | "traces";
 
-// "Unused metrics" report: every metric Sluicio is ingesting + storing
-// that no health check / alert references (rule_count === 0). These are
-// the prime candidates to trim from ingestion. Reuses the metric catalog
-// (which already carries per-metric rule counts), so it's read-only and
-// adds no new endpoint.
 const REPORT_RANGES = [
   { value: "1h", label: "Last hour" },
   { value: "24h", label: "Last 24h" },
@@ -27,46 +29,34 @@ const REPORT_RANGES = [
   { value: "30d", label: "Last 30 days" },
 ];
 
-// PAGE is how many unused-metric rows the report renders per chunk; more
-// load in as the table is scrolled (the catalog can be thousands of metrics).
+// How many unused-metric rows render per chunk; more load as the list is
+// scrolled (the catalog can be thousands of metrics).
 const REPORTS_PAGE = 60;
 
-// One savings-suggestion card: "we found X <things> not used in any
-// alert — trimming could save ≈ Y/day (≈ Z/month)". Sizes come from the
-// usage report's compressed-bytes estimate, so they're approximations.
-function SavingsCard({
-  title,
-  noun,
-  rep,
-  onTrim,
-}: {
-  title: string;
-  noun: string;
-  rep: UsageSignalReport;
-  onTrim: () => void;
-}) {
-  if (rep.total === 0) return null;
+const SIGNALS: { key: Signal; title: string; unit: string; noun: string }[] = [
+  { key: "metrics", title: "Metrics", unit: "data points", noun: "metrics" },
+  { key: "logs", title: "Logs", unit: "log records", noun: "services shipping logs" },
+  { key: "traces", title: "Traces", unit: "spans", noun: "services shipping traces" },
+];
+
+function GroupToggle({ value, onChange }: { value: GroupBy; onChange: (g: GroupBy) => void }) {
   return (
-    <div className="card" style={{ padding: "12px 14px", flex: "1 1 220px", minWidth: 220, display: "flex", flexDirection: "column", gap: 8 }}>
-      <div style={{ fontWeight: 600 }}>{title}</div>
-      {rep.unused === 0 ? (
-        <div className="muted" style={{ fontSize: 13 }}>
-          All {rep.total.toLocaleString()} {noun} are covered by alert rules. 🟢
-        </div>
-      ) : (
-        <>
-          <div style={{ fontSize: 13.5 }}>
-            <strong>{rep.unused.toLocaleString()}</strong> of {rep.total.toLocaleString()} {noun} aren't used in any
-            alert. Trimming them could save <strong>≈ {formatBytes(rep.est_bytes_per_day)}/day</strong>{" "}
-            <span className="muted">(≈ {formatBytes(rep.est_bytes_per_30d)}/month)</span>.
-          </div>
-          <div style={{ marginTop: "auto" }}>
-            <button type="button" className="btn btn--sm" onClick={onTrim}>
-              Show trim suggestion
-            </button>
-          </div>
-        </>
-      )}
+    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+      <span className="muted" style={{ fontSize: 12.5 }}>Group by</span>
+      <div className="level-seg" role="tablist" aria-label="Group by">
+        {(["service", "integration"] as GroupBy[]).map((g) => (
+          <button
+            key={g}
+            type="button"
+            role="tab"
+            aria-selected={value === g}
+            className={`level-seg__btn${value === g ? " is-active" : ""}`}
+            onClick={() => onChange(g)}
+          >
+            {g === "service" ? "Service" : "Integration"}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -154,32 +144,6 @@ function SignalTable({
   );
 }
 
-// A breakdown's heading and note above its table, the same for each signal.
-function BreakdownSection({
-  title,
-  note,
-  groupBy,
-  children,
-}: {
-  title: string;
-  note: string;
-  groupBy: GroupBy;
-  children: React.ReactNode;
-}) {
-  return (
-    <div style={{ marginTop: 22 }}>
-      <h2 style={{ marginBottom: 4 }}>{title}</h2>
-      <p className="muted" style={{ fontSize: 13.5, marginTop: 0 }}>
-        {note}{" "}
-        {groupBy === "integration"
-          ? "A service in several integrations counts in each; the total counts every service once."
-          : "Sizes are estimated from each table's average compressed row size."}
-      </p>
-      {children}
-    </div>
-  );
-}
-
 // Every signal side by side per service or per integration.
 function AllSignalsTable({
   report,
@@ -236,47 +200,277 @@ function AllSignalsTable({
   );
 }
 
+// What one signal's card and blade show: its volume in the window, what
+// nobody watches and what that costs, and how much is covered by alerts.
+// Metrics count coverage per metric, logs and traces per service.
+interface SignalSummary {
+  rows: number;
+  bytes: number;
+  covered: number;
+  total: number;
+  coverageNoun: string;
+}
+
+function summarise(sig: Signal, rep: UsageSignalReport, metrics: MetricCatalogEntry[]): SignalSummary {
+  const t = signalTotal(rep.services);
+  if (sig === "metrics") {
+    // The catalog has every metric's points even where the cell predates
+    // the per-service rows the report now carries.
+    const rows = t.rows || metrics.reduce((n, m) => n + (m.point_count ?? 0), 0);
+    return { rows, bytes: t.est_bytes, covered: rep.total - rep.unused, total: rep.total, coverageNoun: "metrics" };
+  }
+  return { rows: t.rows, bytes: t.est_bytes, covered: t.covered, total: t.services, coverageNoun: "services" };
+}
+
+function CoverageBar({ covered, total }: { covered: number; total: number }) {
+  const pct = total > 0 ? Math.round((covered / total) * 100) : 0;
+  return (
+    <div
+      role="meter"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={pct}
+      aria-label="Covered by alerts"
+      style={{ height: 6, borderRadius: 3, background: "var(--surface-3)", overflow: "hidden" }}
+    >
+      <div style={{ width: `${pct}%`, height: "100%", background: pct === 100 ? "var(--ok)" : "var(--accent)" }} />
+    </div>
+  );
+}
+
+function SignalCard({
+  title,
+  unit,
+  noun,
+  rep,
+  sum,
+  onDetails,
+  onTrim,
+}: {
+  title: string;
+  unit: string;
+  noun: string;
+  rep: UsageSignalReport;
+  sum: SignalSummary;
+  onDetails: () => void;
+  onTrim: () => void;
+}) {
+  return (
+    // A click anywhere on the card opens the details, as a shortcut for
+    // the Details button, which is what keyboards and screen readers use.
+    <div
+      className="card"
+      onClick={onDetails}
+      style={{ padding: "14px 16px", display: "flex", flexDirection: "column", gap: 10, cursor: "pointer" }}
+    >
+      <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
+        <span style={{ fontWeight: 600 }}>{title}</span>
+        <span className="muted" style={{ fontSize: 12 }}>{sum.bytes > 0 ? `≈ ${formatBytes(sum.bytes)}` : ""}</span>
+      </div>
+      <div>
+        <span style={{ fontSize: 22, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{formatNumber(sum.rows)}</span>{" "}
+        <span className="muted" style={{ fontSize: 12.5 }}>{unit}</span>
+      </div>
+      {rep.total === 0 ? (
+        <div className="muted" style={{ fontSize: 13 }}>Nothing stored in this window.</div>
+      ) : rep.unused === 0 ? (
+        <div className="muted" style={{ fontSize: 13 }}>All {rep.total.toLocaleString()} {noun} are covered by alert rules. 🟢</div>
+      ) : (
+        <div style={{ fontSize: 13.5 }}>
+          <strong>{rep.unused.toLocaleString()}</strong> of {rep.total.toLocaleString()} {noun} aren't used in any alert.
+          Trimming them could save <strong>≈ {formatBytes(rep.est_bytes_per_day)}/day</strong>{" "}
+          <span className="muted">(≈ {formatBytes(rep.est_bytes_per_30d)}/month)</span>.
+        </div>
+      )}
+      <div>
+        <CoverageBar covered={sum.covered} total={sum.total} />
+        <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+          {sum.covered.toLocaleString()} of {sum.total.toLocaleString()} {sum.coverageNoun} watched by alerts
+        </div>
+      </div>
+      <div style={{ display: "flex", gap: 8, marginTop: "auto" }} onClick={(e) => e.stopPropagation()}>
+        <button type="button" className="btn btn--sm" aria-label={`${title} details`} onClick={onDetails}>
+          Details
+        </button>
+        {rep.unused > 0 && (
+          <button type="button" className="btn btn--sm" onClick={onTrim}>
+            Show trim suggestion
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// The metrics no health check or alert rule references, highest series
+// count first, each expandable to its attribute breakdown (what feeds an
+// attribute-scoped trim).
+function UnusedMetrics({ metrics, loading, range }: { metrics: MetricCatalogEntry[]; loading: boolean; range: string }) {
+  const [renderCount, setRenderCount] = useState(REPORTS_PAGE);
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const unused = useMemo(
+    () => metrics.filter((m) => (m.rule_count ?? 0) === 0).sort((a, b) => (b.series_count ?? 0) - (a.series_count ?? 0)),
+    [metrics],
+  );
+  useEffect(() => setRenderCount(REPORTS_PAGE), [metrics]);
+  const shown = unused.slice(0, renderCount);
+  const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 200) {
+      setRenderCount((c) => Math.min(unused.length, c + REPORTS_PAGE));
+    }
+  };
+  if (loading) return <div className="placeholder">Loading…</div>;
+  if (metrics.length === 0) return <div className="placeholder">No metrics seen in this window.</div>;
+  if (unused.length === 0) return <div className="placeholder">Every metric in this window is watched by a health check. Nothing to trim. 🟢</div>;
+  return (
+    <>
+      <div style={TABLE_FRAME} onScroll={onScroll}>
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Metric</th>
+              <th>Type</th>
+              <th className="num">Series</th>
+              <th className="num">Data points</th>
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((m) => (
+              <Fragment key={m.name}>
+                <tr
+                  onClick={() =>
+                    setExpanded((prev) => {
+                      const n = new Set(prev);
+                      if (n.has(m.name)) n.delete(m.name);
+                      else n.add(m.name);
+                      return n;
+                    })
+                  }
+                  style={{ cursor: "pointer" }}
+                  title="Show attribute breakdown"
+                >
+                  <td className="mono" style={{ fontSize: 12.5 }}>
+                    <span className="muted" style={{ marginRight: 6 }}>{expanded.has(m.name) ? "▾" : "▸"}</span>
+                    {m.name}
+                  </td>
+                  <td className="muted">{m.type}</td>
+                  <td className="num">{(m.series_count ?? 0).toLocaleString()}</td>
+                  <td className="num">{(m.point_count ?? 0).toLocaleString()}</td>
+                </tr>
+                {expanded.has(m.name) && (
+                  <tr>
+                    <td colSpan={4} style={{ padding: "2px 12px 10px 34px", background: "var(--surface-3)" }}>
+                      <MetricAttributesInline metric={m.name} window={range} />
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
+        {unused.length} of {metrics.length} metrics unused · showing {shown.length}
+        {shown.length < unused.length ? ", scroll for more" : ""}
+      </div>
+    </>
+  );
+}
+
+// One signal's details, in the blade: its numbers, its breakdown by
+// service or integration with a total, and for metrics the unused ones.
+function SignalDetails({
+  sig,
+  report,
+  sum,
+  metrics,
+  loading,
+  range,
+  integrations,
+  onTrim,
+}: {
+  sig: (typeof SIGNALS)[number];
+  report: UsageReportResponse;
+  sum: SignalSummary;
+  metrics: MetricCatalogEntry[];
+  loading: boolean;
+  range: string;
+  integrations: Integration[];
+  onTrim: () => void;
+}) {
+  const [groupBy, setGroupBy] = useState<GroupBy>("service");
+  const rep = report[sig.key];
+  const rowsLabel = sig.unit[0].toUpperCase() + sig.unit.slice(1);
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }}>
+        <Stat label={sig.unit} value={formatNumber(sum.rows)} />
+        <Stat label="estimated size" value={sum.bytes > 0 ? formatBytes(sum.bytes) : "—"} />
+        <Stat label={`${sum.coverageNoun} watched`} value={`${sum.covered.toLocaleString()} of ${sum.total.toLocaleString()}`} />
+        <Stat label="unwatched, per day" value={rep.unused > 0 ? `≈ ${formatBytes(rep.est_bytes_per_day)}` : "—"} />
+      </div>
+      {rep.unused > 0 && (
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 13.5 }}>
+            <strong>{rep.unused.toLocaleString()}</strong> of {rep.total.toLocaleString()} {sig.noun} aren't used in any alert.
+          </span>
+          <button type="button" className="btn btn--primary btn--sm" onClick={onTrim}>
+            Show trim suggestion
+          </button>
+        </div>
+      )}
+      <section>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap", marginBottom: 8 }}>
+          <h3 className="drawer__section-title" style={{ margin: 0 }}>By {groupBy}</h3>
+          <GroupToggle value={groupBy} onChange={setGroupBy} />
+        </div>
+        <SignalTable rep={rep} rowsLabel={rowsLabel} groupBy={groupBy} integrations={integrations} />
+        <p className="muted" style={{ fontSize: 12, margin: "6px 0 0" }}>
+          {sig.key === "metrics"
+            ? "Watched means a metric health check is bound to the service."
+            : `Watched means a ${sig.key === "logs" ? "log" : "trace"} alert rule covers the service.`}{" "}
+          {groupBy === "integration" ? "A service in several integrations counts in each; the total counts it once." : ""}
+        </p>
+      </section>
+      {sig.key === "metrics" && (
+        <section>
+          <h3 className="drawer__section-title">Metrics not used in health checks</h3>
+          <UnusedMetrics metrics={metrics} loading={loading} range={range} />
+        </section>
+      )}
+    </div>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="card" style={{ padding: "10px 12px" }}>
+      <div style={{ fontSize: 17, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{value}</div>
+      <div className="muted" style={{ fontSize: 12 }}>{label}</div>
+    </div>
+  );
+}
+
 export default function UsageReport() {
   const [range, setRange] = useState("24h");
   const [metrics, setMetrics] = useState<MetricCatalogEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [trimOpen, setTrimOpen] = useState(false);
-  // The signal the trim panel opens on: a savings card opens it on its own.
-  const [trimSignal, setTrimSignal] = useState<"metrics" | "logs" | "traces">("metrics");
-  // A savings card opens it with its suggestion picked; the other buttons
-  // open it empty.
-  const [trimSuggest, setTrimSuggest] = useState(false);
-  const openTrim = (sig: "metrics" | "logs" | "traces", suggest = false) => {
-    setTrimSignal(sig);
-    setTrimSuggest(suggest);
-    setTrimOpen(true);
-  };
-  const [renderCount, setRenderCount] = useState(REPORTS_PAGE);
-  // Expanded metric rows showing the attribute breakdown (keys → top
-  // values with datapoint counts) — what feeds attribute-scoped trims.
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  // Cross-signal usage report: what's watched by alert rules vs merely
-  // stored, with storage estimates — feeds the savings cards and the
-  // logs/traces sections.
   const [report, setReport] = useState<UsageReportResponse | null>(null);
-  // Which signal's breakdown is on screen. The three SUMMARY cards stay
-  // above the tabs: the whole point of this page is the gap between what
-  // you store and what you watch, and that comparison only works when
-  // all three signals are visible at once. Only the long per-signal
-  // lists are tabbed, because three scrolling tables stacked on one page
-  // is how you end up never reading the second two.
-  const [signal, setSignal] = useState<"all" | "metrics" | "logs" | "traces">("all");
-  // Every breakdown can be read per service or rolled up per integration.
-  // The membership comes from the list without its numbers (stats=defer),
-  // a Postgres read.
-  const [groupBy, setGroupBy] = useState<GroupBy>("service");
+  // The membership for grouping by integration: the list without its
+  // numbers (stats=defer), a Postgres read.
   const [integrations, setIntegrations] = useState<Integration[]>([]);
+  const [groupBy, setGroupBy] = useState<GroupBy>("service");
+  // The signal whose details are open in the blade.
+  const [detail, setDetail] = useState<Signal | null>(null);
+  // The trim modal: the signal it opens on, and whether with that
+  // signal's suggestion picked (from a card or the blade) or empty.
+  const [trim, setTrim] = useState<{ signal: Signal; suggest: boolean } | null>(null);
 
   useEffect(() => {
     setLoading(true);
     setError(null);
-    setRenderCount(REPORTS_PAGE);
     api
       .metricCatalog(range)
       .then((r) => setMetrics(r.metrics ?? []))
@@ -286,214 +480,92 @@ export default function UsageReport() {
       .listIntegrations(range, { stats: "defer" })
       .then((r) => setIntegrations(r.integrations ?? []))
       .catch(() => setIntegrations([]));
-    // Non-fatal: the metrics table still works if the report errors.
     api
       .usageReport(range)
       .then(setReport)
       .catch(() => setReport(null));
   }, [range]);
 
-  const unused = useMemo(
-    () =>
-      metrics
-        .filter((m) => (m.rule_count ?? 0) === 0)
-        .sort((a, b) => (b.series_count ?? 0) - (a.series_count ?? 0)),
-    [metrics],
-  );
-  const shown = unused.slice(0, renderCount);
-
-  // Grow the rendered window when the user scrolls near the bottom.
-  const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    const el = e.currentTarget;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 200) {
-      setRenderCount((c) => Math.min(unused.length, c + REPORTS_PAGE));
-    }
-  };
+  const summaries = useMemo(() => {
+    if (!report) return null;
+    return {
+      metrics: summarise("metrics", report.metrics, metrics),
+      logs: summarise("logs", report.logs, metrics),
+      traces: summarise("traces", report.traces, metrics),
+    };
+  }, [report, metrics]);
+  const open = SIGNALS.find((x) => x.key === detail);
 
   return (
     <div>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap", marginBottom: 8 }}>
-        <h2 style={{ margin: 0 }}>Usage report</h2>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap", marginBottom: 12 }}>
+        <p className="muted" style={{ fontSize: 13.5, margin: 0, flex: "1 1 320px" }}>
+          What you ingest and store against what your health checks and alert rules evaluate. Open a signal for its
+          details. Sizes are estimates from compressed table averages.
+        </p>
         <div style={{ display: "flex", gap: 8 }}>
-          <button type="button" className="btn" onClick={() => openTrim(signal === "all" ? "metrics" : signal)}>✂ Trim ingestion</button>
-          <select className="toolbar__select" value={range} onChange={(e) => setRange(e.target.value)}>
+          <button type="button" className="btn" onClick={() => setTrim({ signal: detail ?? "metrics", suggest: false })}>
+            ✂ Trim ingestion
+          </button>
+          <select className="toolbar__select" value={range} onChange={(e) => setRange(e.target.value)} aria-label="Report window">
             {REPORT_RANGES.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
           </select>
         </div>
       </div>
-      <p className="muted" style={{ fontSize: 13.5, marginTop: 0 }}>
-        What you ingest and store versus what your health checks and alert rules actually evaluate — the gap is
-        where storage money leaks. Sizes are estimates from compressed table averages.
-      </p>
 
       {error && <div className="alert alert--error">{error}</div>}
 
-      {report && (
-        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", margin: "10px 0 18px" }}>
-          <SavingsCard title="Metrics" noun="metrics" rep={report.metrics} onTrim={() => openTrim("metrics", true)} />
-          <SavingsCard title="Logs" noun="services shipping logs" rep={report.logs} onTrim={() => openTrim("logs", true)} />
-          <SavingsCard title="Traces" noun="services shipping traces" rep={report.traces} onTrim={() => openTrim("traces", true)} />
-        </div>
-      )}
+      {!report || !summaries ? (
+        <div className="placeholder">Loading…</div>
+      ) : (
+        <>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 12, marginBottom: 22 }}>
+            {SIGNALS.map((sig) => (
+              <SignalCard
+                key={sig.key}
+                title={sig.title}
+                unit={sig.unit}
+                noun={sig.noun}
+                rep={report[sig.key]}
+                sum={summaries[sig.key]}
+                onDetails={() => setDetail(sig.key)}
+                onTrim={() => setTrim({ signal: sig.key, suggest: true })}
+              />
+            ))}
+          </div>
 
-      <div className="level-seg" role="tablist" aria-label="Signal breakdown" style={{ marginBottom: 14 }}>
-        {([
-          ["all", "All signals"],
-          ["metrics", "Metrics"],
-          ["logs", "Logs"],
-          ["traces", "Traces"],
-        ] as const).map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            role="tab"
-            aria-selected={signal === key}
-            className={`level-seg__btn${signal === key ? " is-active" : ""}`}
-            onClick={() => setSignal(key)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 4, flexWrap: "wrap" }}>
-        <span className="muted" style={{ fontSize: 12.5 }}>Group by</span>
-        <div className="level-seg" role="tablist" aria-label="Group by">
-          {(["service", "integration"] as GroupBy[]).map((g) => (
-            <button
-              key={g}
-              type="button"
-              role="tab"
-              aria-selected={groupBy === g}
-              className={`level-seg__btn${groupBy === g ? " is-active" : ""}`}
-              onClick={() => setGroupBy(g)}
-            >
-              {g === "service" ? "Service" : "Integration"}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {signal === "all" && report && (
-        <BreakdownSection
-          title={`All signals by ${groupBy}`}
-          note="Spans, metric data points and log records each service stored in the window."
-          groupBy={groupBy}
-        >
-          <AllSignalsTable report={report} groupBy={groupBy} integrations={integrations} />
-        </BreakdownSection>
-      )}
-
-      {signal === "metrics" && report && (
-        <BreakdownSection
-          title={`Metrics by ${groupBy}`}
-          note="Metric data points each service stored. Watched means a metric health check is bound to the service."
-          groupBy={groupBy}
-        >
-          <SignalTable rep={report.metrics} rowsLabel="Data points" groupBy={groupBy} integrations={integrations} />
-        </BreakdownSection>
-      )}
-
-      {signal === "metrics" && (
-        <div style={{ marginTop: 22 }}>
-        <h2 style={{ marginBottom: 4 }}>Metrics not used in health checks</h2>
-        <p className="muted" style={{ fontSize: 13.5, marginTop: 0 }}>
-          These metrics are being ingested and stored, but no health check or alert rule references them — the prime
-          candidates to trim. Open{" "}
-          <button type="button" className="btn btn--link" style={{ padding: 0 }} onClick={() => openTrim("metrics")}>
-            Trim ingestion
-          </button>{" "}
-          to generate a collector config that drops the ones you don't need.
-        </p>
-
-        {loading ? (
-          <div className="placeholder">Loading…</div>
-        ) : metrics.length === 0 ? (
-          <div className="placeholder">No metrics seen in this window.</div>
-        ) : unused.length === 0 ? (
-          <div className="placeholder">Every metric in this window is watched by a health check. Nothing to trim. 🟢</div>
-        ) : (
-          <>
-            <div className="muted" style={{ fontSize: 13, margin: "6px 0 10px" }}>
-              <strong style={{ color: "var(--ink)" }}>{unused.length}</strong> of {metrics.length} metrics are unused
-              (highest series count first).
+          <section>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap", marginBottom: 8 }}>
+              <h2 style={{ margin: 0 }}>All signals by {groupBy}</h2>
+              <GroupToggle value={groupBy} onChange={setGroupBy} />
             </div>
-            <div
-              style={TABLE_FRAME}
-              onScroll={onScroll}
-            >
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Metric</th>
-                    <th>Type</th>
-                    <th className="num">Series</th>
-                    <th className="num">Points</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {shown.map((m) => (
-                    <Fragment key={m.name}>
-                      <tr
-                        onClick={() =>
-                          setExpanded((prev) => {
-                            const n = new Set(prev);
-                            n.has(m.name) ? n.delete(m.name) : n.add(m.name);
-                            return n;
-                          })
-                        }
-                        style={{ cursor: "pointer" }}
-                        title="Show attribute breakdown"
-                      >
-                        <td className="mono" style={{ fontSize: 12.5 }}>
-                          <span className="muted" style={{ marginRight: 6 }}>{expanded.has(m.name) ? "▾" : "▸"}</span>
-                          {m.name}
-                        </td>
-                        <td className="muted">{m.type}</td>
-                        <td className="num">{(m.series_count ?? 0).toLocaleString()}</td>
-                        <td className="num">{(m.point_count ?? 0).toLocaleString()}</td>
-                      </tr>
-                      {expanded.has(m.name) && (
-                        <tr>
-                          <td colSpan={4} style={{ padding: "2px 12px 10px 34px", background: "var(--surface-3)" }}>
-                            <MetricAttributesInline metric={m.name} window={range} />
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
-              Showing {shown.length} of {unused.length}
-              {shown.length < unused.length ? " — scroll for more" : ""}
-            </div>
-          </>
-        )}
-        </div>
+            <AllSignalsTable report={report} groupBy={groupBy} integrations={integrations} />
+            <p className="muted" style={{ fontSize: 12, margin: "6px 0 0" }}>
+              What each {groupBy} stored in the window.{" "}
+              {groupBy === "integration" ? "A service in several integrations counts in each; the total counts it once." : ""}
+            </p>
+          </section>
+        </>
       )}
 
-      {signal === "logs" && report && (
-        <BreakdownSection
-          title={`Logs by ${groupBy}`}
-          note="Log records each service stored. Services without a log alert rule store logs nobody evaluates."
-          groupBy={groupBy}
-        >
-          <SignalTable rep={report.logs} rowsLabel="Log records" groupBy={groupBy} integrations={integrations} />
-        </BreakdownSection>
-      )}
-      {signal === "traces" && report && (
-        <BreakdownSection
-          title={`Traces by ${groupBy}`}
-          note="Spans each service stored. Services without a trace alert rule store spans nobody evaluates."
-          groupBy={groupBy}
-        >
-          <SignalTable rep={report.traces} rowsLabel="Spans" groupBy={groupBy} integrations={integrations} />
-        </BreakdownSection>
+      {open && report && summaries && (
+        <EditDrawer title={`${open.title} · ${REPORT_RANGES.find((r) => r.value === range)?.label.toLowerCase()}`} width="wide" onClose={() => setDetail(null)}>
+          <SignalDetails
+            sig={open}
+            report={report}
+            sum={summaries[open.key]}
+            metrics={metrics}
+            loading={loading}
+            range={range}
+            integrations={integrations}
+            onTrim={() => setTrim({ signal: open.key, suggest: true })}
+          />
+        </EditDrawer>
       )}
 
-      {trimOpen && <TrimIngestionPanel window={range} signal={trimSignal} suggest={trimSuggest} onClose={() => setTrimOpen(false)} />}
+      {trim && (
+        <TrimIngestionPanel window={range} signal={trim.signal} suggest={trim.suggest} onClose={() => setTrim(null)} />
+      )}
     </div>
   );
 }

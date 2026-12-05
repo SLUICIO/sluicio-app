@@ -514,7 +514,9 @@ export default function TrimIngestionPanel({
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        zIndex: 200,
+        // Above the right-hand drawers (2000), which can open it, and
+        // below the portaled popovers (2100) it may itself open.
+        zIndex: 2050,
         padding: 24,
       }}
     >

@@ -92,37 +92,31 @@ test.describe("Usage report — savings suggestions + per-signal coverage", () =
     }
     // The page opens on every signal per service, with a total row.
     await expect(page.getByRole("heading", { name: "All signals by service" })).toBeVisible();
-    await expect(page.getByRole("cell", { name: "Total", exact: true })).toBeVisible();
-    // The three per-signal breakdowns are behind a tab strip; only the
-    // summary cards above it are always on screen. Each list has to be
-    // selected before it exists in the DOM.
-    const signalTab = (name: string) => page.getByRole("tab", { name, exact: true });
+    await expect(page.getByRole("cell", { name: "Total", exact: true }).first()).toBeVisible();
 
+    // A signal's details open in a blade from the right, with the cards
+    // still behind it.
     if ((report.logs.services ?? []).length > 0) {
-      await signalTab("Logs").click();
-      // Generous window — the report fetch competes with the whole suite.
-      await expect(page.getByRole("heading", { name: "Logs by service" })).toBeVisible({ timeout: 20_000 });
+      await page.getByRole("button", { name: "Logs details" }).click();
+      const blade = page.getByRole("dialog", { name: /^Logs · / });
+      await expect(blade).toBeVisible({ timeout: 20_000 });
+      await expect(blade.getByRole("columnheader", { name: "Service" })).toBeVisible();
       const uncoveredLog = (report.logs.services ?? []).find((s: { covered: boolean }) => !s.covered);
       if (uncoveredLog) {
-        await expect(page.getByText("not covered").first()).toBeVisible();
+        await expect(blade.getByText("not covered").first()).toBeVisible();
       }
-      // Selecting a tab must also LOOK selected. The strip shipped once
-      // with no visual selected state at all — every tab looked idle,
-      // so the page read as broken even though it worked.
-      await expect(signalTab("Logs")).toHaveAttribute("aria-selected", "true");
-      await expect(signalTab("Metrics")).toHaveAttribute("aria-selected", "false");
-      // Rolled up by integration, the same list reads per integration.
-      await page.getByRole("tab", { name: "Integration", exact: true }).click();
-      await expect(page.getByRole("heading", { name: "Logs by integration" })).toBeVisible();
-      await expect(page.getByRole("columnheader", { name: "Integration" })).toBeVisible();
-      await page.getByRole("tab", { name: "Service", exact: true }).click();
+      // Rolled up by integration, the same list reads per integration,
+      // with its total counting each service once.
+      await blade.getByRole("tab", { name: "Integration", exact: true }).click();
+      await expect(blade.getByRole("columnheader", { name: "Integration" })).toBeVisible();
+      await expect(blade.getByText("Total (each service once)")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(blade).toHaveCount(0);
     }
     if ((report.traces.services ?? []).length > 0) {
-      await signalTab("Traces").click();
-      await expect(page.getByRole("heading", { name: "Traces by service" })).toBeVisible({ timeout: 20_000 });
-      // Switching away must actually hide the previous list, or the
-      // tabs are decoration and the page is as crowded as before.
-      await expect(page.getByRole("heading", { name: "Logs by service" })).toHaveCount(0);
+      await page.getByRole("button", { name: "Traces details" }).click();
+      await expect(page.getByRole("dialog", { name: /^Traces · / })).toBeVisible({ timeout: 20_000 });
+      await page.keyboard.press("Escape");
     }
   });
 
