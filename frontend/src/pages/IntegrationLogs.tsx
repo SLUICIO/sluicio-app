@@ -9,68 +9,21 @@
 //
 // Path: /integrations/:id/logs
 
-import { useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
-import { api } from "../api/client";
-import IntegrationPageHeader from "../components/IntegrationPageHeader";
-import IntegrationTabs from "../components/IntegrationTabs";
-import { integrationProblemCount } from "../lib/integrationHealth";
 import LogsView from "../components/logs/LogsView";
 import { SourcesNote } from "../components/IntegrationSources";
-import type { IntegrationDetail } from "../api/types";
+import { useIntegrationPage } from "../lib/integrationPage";
 import { usePageTitle } from "../lib/usePageTitle";
 
 export default function IntegrationLogs() {
-  const { id = "" } = useParams();
-  const [data, setData] = useState<IntegrationDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  usePageTitle(data ? `${data.integration.name} · Logs` : "Integration logs");
-
-  useEffect(() => {
-    if (!id) return;
-    api
-      .getIntegration(id)
-      .then(setData)
-      .catch((e) => setError(String((e as Error).message ?? e)));
-  }, [id]);
-
-  if (error) {
-    return (
-      <div>
-        <div className="page__header">
-          <div>
-            <h1 className="page__title">Integration logs</h1>
-          </div>
-        </div>
-        <div className="alert alert--error">Failed to load integration: {error}</div>
-      </div>
-    );
-  }
-
-  if (!data) {
-    return (
-      <div>
-        <div className="page__header">
-          <div>
-            <h1 className="page__title">Integration logs</h1>
-          </div>
-        </div>
-        <div className="placeholder">Loading…</div>
-      </div>
-    );
-  }
-
-  const integrationName = data.integration.name;
+  const { id, detail: data } = useIntegrationPage();
+  usePageTitle(`${data.integration.name} · Logs`);
 
   return (
     <div className="flex flex-col gap-6">
-      <IntegrationPageHeader detail={data} />
-      <IntegrationTabs integrationId={id} errorsCount={integrationProblemCount(data)} />
       {/* Log sources (issue #43): what this tab includes beyond the
           members, and the way to add more. */}
       <SourcesNote integrationId={id} signal="logs" sources={data.sources ?? []} canManage={Boolean(data.can_manage)} />
-      <LogsView forcedIntegration={integrationName} forcedIntegrationId={id} />
+      <LogsView forcedIntegration={data.integration.name} forcedIntegrationId={id} />
     </div>
   );
 }

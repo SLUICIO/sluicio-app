@@ -19,65 +19,17 @@
 //
 // Path: /integrations/:id/metrics
 
-import { useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
-import { api } from "../api/client";
-import IntegrationPageHeader from "../components/IntegrationPageHeader";
-import IntegrationTabs from "../components/IntegrationTabs";
-import { integrationProblemCount } from "../lib/integrationHealth";
 import MetricsExplorer from "../components/metrics/MetricsExplorer";
 import { SourcesNote } from "../components/IntegrationSources";
-import type { IntegrationDetail } from "../api/types";
+import { useIntegrationPage } from "../lib/integrationPage";
 import { usePageTitle } from "../lib/usePageTitle";
 
 export default function IntegrationMetrics() {
-  const { id = "" } = useParams();
-  const [data, setData] = useState<IntegrationDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  usePageTitle(data ? `${data.integration.name} · Metrics` : "Integration metrics");
-
-  useEffect(() => {
-    if (!id) return;
-    api
-      .getIntegration(id)
-      .then(setData)
-      .catch((e) => setError(String((e as Error).message ?? e)));
-  }, [id]);
-
-  if (error) {
-    return (
-      <div>
-        <div className="page__header">
-          <div>
-            <h1 className="page__title">Integration metrics</h1>
-          </div>
-        </div>
-        <div className="alert alert--error">Failed to load integration: {error}</div>
-      </div>
-    );
-  }
-
-  if (!data) {
-    return (
-      <div>
-        <div className="page__header">
-          <div>
-            <h1 className="page__title">Integration metrics</h1>
-          </div>
-        </div>
-        <div className="placeholder">Loading…</div>
-      </div>
-    );
-  }
+  const { id, detail: data } = useIntegrationPage();
+  usePageTitle(`${data.integration.name} · Metrics`);
 
   return (
     <div className="flex flex-col gap-6">
-      <IntegrationPageHeader detail={data} />
-      <IntegrationTabs integrationId={id} errorsCount={integrationProblemCount(data)} />
-      {/* The catalogue resolves an integration by display name, the same
-          form the Logs tab passes. `embedded` drops the page chrome and
-          hides group-by + Trim ingestion, both org-wide concerns. */}
       {/* Metric sources (issue #43): what this tab includes beyond the
           members, and the way to add more. */}
       <SourcesNote
@@ -86,6 +38,9 @@ export default function IntegrationMetrics() {
         sources={data.sources ?? []}
         canManage={Boolean(data.can_manage)}
       />
+      {/* The catalogue resolves an integration by display name, the same
+          form the Logs tab passes. `embedded` drops the page chrome and
+          hides group-by + Trim ingestion, both org-wide concerns. */}
       <MetricsExplorer integration={data.integration.name} embedded />
     </div>
   );
