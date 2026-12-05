@@ -11,7 +11,7 @@
 // blade from the right, so the cards stay in view to compare signals;
 // the trim suggestion is a work surface and opens as a modal.
 
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api/client";
 import type { Integration, MetricCatalogEntry, UsageReportResponse, UsageSignalReport } from "../../api/types";
 import MetricAttributesInline from "../metrics/MetricAttributesInline";
@@ -74,13 +74,17 @@ const TABLE_FRAME: React.CSSProperties = { border: "1px solid var(--border)", bo
 const TOTAL_CELL: React.CSSProperties = {
   fontWeight: 600,
   position: "sticky",
-  bottom: 0,
+  bottom: "var(--sticky-inset, 0px)",
   background: "var(--surface)",
   boxShadow: "inset 0 1px 0 var(--border)",
 };
-// The unused-metric list loads more rows as it scrolls, so it keeps a
-// scrolling frame of its own, sized to the window.
-const LIST_FRAME: React.CSSProperties = { maxHeight: "min(70vh, 760px)", overflow: "auto", border: "1px solid var(--border)", borderRadius: 6 };
+// Column headers stick to the top of whatever scrolls (the blade or the
+// page), so a long table never loses them. There is one scroll area: a
+// table that scrolled inside the blade handed its scroll on to the blade
+// at its end and pushed its own headers out of view.
+// --sticky-inset pulls them over the padding of the area that scrolls, so
+// no row shows above a stuck header or below a stuck total.
+const HEAD_CELL: React.CSSProperties = { position: "sticky", top: "var(--sticky-inset, 0px)", background: "var(--surface)", zIndex: 1 };
 
 function GroupCell({ name, groupBy }: { name: string; groupBy: GroupBy }) {
   return groupBy === "service" ? (
@@ -121,11 +125,11 @@ function SignalTable({
       <table className="table">
         <thead>
           <tr>
-            <th>{groupBy === "service" ? "Service" : "Integration"}</th>
-            {groupBy === "integration" && <th className="num">Services</th>}
-            <th className="num">{rowsLabel}</th>
-            <th className="num">Est. size</th>
-            <th>Watched by alerts</th>
+            <th style={HEAD_CELL}>{groupBy === "service" ? "Service" : "Integration"}</th>
+            {groupBy === "integration" && <th className="num" style={HEAD_CELL}>Services</th>}
+            <th className="num" style={HEAD_CELL}>{rowsLabel}</th>
+            <th className="num" style={HEAD_CELL}>Est. size</th>
+            <th style={HEAD_CELL}>Watched by alerts</th>
           </tr>
         </thead>
         <tbody>
@@ -178,12 +182,12 @@ function AllSignalsTable({
       <table className="table">
         <thead>
           <tr>
-            <th>{groupBy === "service" ? "Service" : "Integration"}</th>
-            {groupBy === "integration" && <th className="num">Services</th>}
-            <th className="num">Spans</th>
-            <th className="num">Metric data points</th>
-            <th className="num">Log records</th>
-            <th className="num">Est. size</th>
+            <th style={HEAD_CELL}>{groupBy === "service" ? "Service" : "Integration"}</th>
+            {groupBy === "integration" && <th className="num" style={HEAD_CELL}>Services</th>}
+            <th className="num" style={HEAD_CELL}>Spans</th>
+            <th className="num" style={HEAD_CELL}>Metric data points</th>
+            <th className="num" style={HEAD_CELL}>Log records</th>
+            <th className="num" style={HEAD_CELL}>Est. size</th>
           </tr>
         </thead>
         <tbody>
@@ -327,25 +331,34 @@ function UnusedMetrics({ metrics, loading, range }: { metrics: MetricCatalogEntr
   );
   useEffect(() => setRenderCount(REPORTS_PAGE), [metrics]);
   const shown = unused.slice(0, renderCount);
-  const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    const el = e.currentTarget;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 200) {
-      setRenderCount((c) => Math.min(unused.length, c + REPORTS_PAGE));
-    }
-  };
+  // More rows render when the end of the list comes into view, whichever
+  // area is scrolling it.
+  const sentinel = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el || shown.length >= unused.length) return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) setRenderCount((c) => Math.min(unused.length, c + REPORTS_PAGE));
+      },
+      { rootMargin: "200px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [shown.length, unused.length]);
   if (loading) return <div className="placeholder">Loading…</div>;
   if (metrics.length === 0) return <div className="placeholder">No metrics seen in this window.</div>;
   if (unused.length === 0) return <div className="placeholder">Every metric in this window is watched by a health check. Nothing to trim. 🟢</div>;
   return (
     <>
-      <div style={LIST_FRAME} onScroll={onScroll}>
+      <div style={TABLE_FRAME}>
         <table className="table">
           <thead>
             <tr>
-              <th>Metric</th>
-              <th>Type</th>
-              <th className="num">Series</th>
-              <th className="num">Data points</th>
+              <th style={HEAD_CELL}>Metric</th>
+              <th style={HEAD_CELL}>Type</th>
+              <th className="num" style={HEAD_CELL}>Series</th>
+              <th className="num" style={HEAD_CELL}>Data points</th>
             </tr>
           </thead>
           <tbody>
@@ -383,6 +396,7 @@ function UnusedMetrics({ metrics, loading, range }: { metrics: MetricCatalogEntr
           </tbody>
         </table>
       </div>
+      <div ref={sentinel} />
       <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>
         {unused.length} of {metrics.length} metrics unused · showing {shown.length}
         {shown.length < unused.length ? ", scroll for more" : ""}
@@ -416,7 +430,8 @@ function SignalDetails({
   const rep = report[sig.key];
   const rowsLabel = sig.unit[0].toUpperCase() + sig.unit.slice(1);
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+    // The blade's body pads its scroll area by 18px (.edit-drawer-body).
+    <div style={{ display: "flex", flexDirection: "column", gap: 18, ["--sticky-inset" as string]: "-18px" } as React.CSSProperties}>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }}>
         <Stat label={sig.unit} value={formatNumber(sum.rows)} />
         <Stat label="estimated size" value={sum.bytes > 0 ? formatBytes(sum.bytes) : "—"} />

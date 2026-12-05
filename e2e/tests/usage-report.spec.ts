@@ -77,8 +77,8 @@ test.describe("Usage report — savings suggestions + per-signal coverage", () =
     // The old Settings tab lands on the Usage page.
     await page.goto("/settings?tab=reports");
     await expect(page).toHaveURL(/\/usage/);
-    await expect(page.getByRole("heading", { name: "Usage report" })).toBeVisible();
     await expect(page.getByText("integrations & systems")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Metrics details" })).toBeVisible();
     // Widen to the seeded window (the seeder spreads data over days).
     // Select-and-verify: a change fired mid-hydration is swallowed.
     await expect(async () => {

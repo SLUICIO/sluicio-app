@@ -47,6 +47,9 @@ test.describe("Metrics report — attribute breakdown + attribute-scoped trim", 
 
     // 2. The trim panel: open attrs on the metric, pick a value, and the
     //    generated config gains a datapoint condition.
+    // Close the Metrics blade: its backdrop covers the page's own buttons.
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: /^Metrics · / })).toHaveCount(0);
     await page.getByRole("button", { name: /Trim ingestion/ }).first().click();
     const panel = page.locator(".card", { hasText: "Trim ingestion" });
     await panel.getByPlaceholder("Filter metrics…").fill(metric);
