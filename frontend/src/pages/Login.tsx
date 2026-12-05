@@ -11,6 +11,7 @@ import { api } from "../api/client";
 import type { SsoProviderButton } from "../api/types";
 import { LogoMark } from "../components/brand/Logo";
 import { useLoginBranding, brandingLogoFor, applyBrandingToDocument } from "../lib/useBranding";
+import { useResolvedTheme } from "../lib/useResolvedTheme";
 import { usePageTitle } from "../lib/usePageTitle";
 
 // A cell-wide announcement flagged for the sign-in page (public
@@ -116,7 +117,8 @@ export default function Login({ onSuccess }: Props) {
   // an unbranded / unentitled cell), which is why every use below falls
   // back to the Sluicio lockup rather than rendering nothing.
   const branding = useLoginBranding();
-  const brandLogo = branding && branding.logo ? brandingLogoFor(branding) : "";
+  const theme = useResolvedTheme();
+  const brandLogo = branding && branding.logo ? brandingLogoFor(branding, theme) : "";
   const productName = branding?.wordmark || "Sluicio";
   usePageTitle("Sign in");
   // The shell applies the mark to <head>, and the shell does not run here.

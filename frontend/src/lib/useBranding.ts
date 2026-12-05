@@ -14,6 +14,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { Branding } from "../api/types";
+import type { ResolvedTheme } from "./useResolvedTheme";
 
 let cached: Branding | null = null;
 let inflight: Promise<Branding | null> | null = null;
@@ -115,19 +116,20 @@ export function refreshBranding(): void {
 }
 
 /**
- * The mark to draw for the current colour scheme.
+ * The mark to draw for a colour scheme.
  *
  * The dark variant is optional because a mark that reads on both is
  * common, and requiring two would make the simple case harder for no
  * gain. Falls back to the light one.
+ *
+ * The theme is passed in, from useResolvedTheme, rather than read off the
+ * page here: a read at render time kept the old mark after switching
+ * between light and dark until the page was reloaded, because nothing
+ * rendered the logo again.
  */
-export function brandingLogoFor(b: Branding): string {
+export function brandingLogoFor(b: Branding, theme: ResolvedTheme): string {
   if (!b.logo_dark) return b.logo;
-  const dark =
-    document.documentElement.dataset.theme === "dark" ||
-    (!document.documentElement.dataset.theme &&
-      window.matchMedia?.("(prefers-color-scheme: dark)").matches);
-  return dark ? b.logo_dark : b.logo;
+  return theme === "dark" ? b.logo_dark : b.logo;
 }
 
 /**

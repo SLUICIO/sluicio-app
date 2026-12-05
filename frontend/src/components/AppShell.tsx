@@ -31,6 +31,7 @@ import { switchToOrg } from "../lib/activeOrg";
 import { BreadcrumbProvider, useBreadcrumbLeafValue, useBreadcrumbTrailValue, type Crumb } from "../lib/breadcrumb";
 import { useCurrentUser } from "../lib/useCurrentUser";
 import { useBranding, brandingLogoFor, applyBrandingToDocument } from "../lib/useBranding";
+import { useResolvedTheme } from "../lib/useResolvedTheme";
 import { LogoMark } from "./brand/Logo";
 import TimeWindowPicker from "./TimeWindowPicker";
 import DigestBell from "./DigestBell";
@@ -234,6 +235,8 @@ function Brand() {
   // not entitled, whatever is stored, so there is nothing to check here:
   // if a mark came back, it is licensed.
   const branding = useBranding();
+  // Follows the theme, so the mark swaps the moment it changes.
+  const theme = useResolvedTheme();
   // The favicon and the tab title live outside the React tree, so they
   // are applied imperatively once the answer lands.
   useEffect(() => {
@@ -243,7 +246,7 @@ function Brand() {
     return (
       <div className="flex items-center gap-2" aria-label={branding.wordmark || "Sluicio"}>
         <img
-          src={brandingLogoFor(branding)}
+          src={brandingLogoFor(branding, theme)}
           alt=""
           style={{ height: 22, width: "auto", maxWidth: 120 }}
         />
