@@ -11,9 +11,10 @@ import (
 )
 
 // orgFilteredTables carry OrganizationId and must be tenant-scoped on
-// every read. integration_hourly is cell-api's hourly rollup of an
-// integration's traces: derived from them, and filtered the same way.
-var orgFilteredTables = []string{"traces", "logs", "metrics", "integration_hourly"}
+// every read. integration_hourly and integration_minutely are cell-api's
+// rollups of an integration's traces: derived from them, and filtered the
+// same way.
+var orgFilteredTables = []string{"traces", "logs", "metrics", "integration_hourly", "integration_minutely"}
 
 // WithOrgFilter returns a context that constrains EVERY ClickHouse read
 // of the telemetry tables (traces/logs/metrics) to a single organization,

@@ -169,7 +169,7 @@ func environmentRawExprIn(primaryMap string) string {
 }
 
 // RollupEnvironmentPredicate is "the stored hour's environment is one of
-// envs", over integration_hourly's raw Environment with the aliases
+// envs", over a rollup table's raw Environment with the aliases
 // applied as they are to spans.
 func RollupEnvironmentPredicate(envs []string) string {
 	lits := make([]string, len(envs))

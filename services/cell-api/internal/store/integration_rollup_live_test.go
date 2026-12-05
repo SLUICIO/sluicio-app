@@ -33,7 +33,7 @@ func TestRollupLive(t *testing.T) {
 	if addr == "" {
 		t.Skip("set ROLLUP_PROBE_CH")
 	}
-	t.Cleanup(func() { rollupCoverageMap.Store(nil) })
+	t.Cleanup(func() { rollupCoverageMap.Store(nil); minuteCoverageMap.Store(nil) })
 	ctx := context.Background()
 	admin, err := clickhouse.Open(&clickhouse.Options{Addr: []string{addr}})
 	if err != nil {
@@ -109,15 +109,62 @@ func TestRollupLive(t *testing.T) {
 		cov[sl.Key] = RollupCoverage{Definition: def, From: start, Until: current}
 	}
 
+	currentMinute := now.Truncate(time.Minute)
+	minuteCov := map[string]RollupCoverage{}
+	for _, sl := range slices {
+		def := RollupDefinition(sl.Services, sl.Groups)
+		mFrom := currentMinute.Add(-MinuteRollupHistory)
+		if err := s.RollUpMinutes(octx, org, sl.Key, def, sl.Services, sl.Groups, mFrom, currentMinute); err != nil {
+			t.Fatal(err)
+		}
+		minuteCov[sl.Key] = RollupCoverage{Definition: def, From: mFrom, Until: currentMinute}
+	}
+
+	// Two days from the hourly rollups; six hours and one from the minute
+	// ones.
+	for _, w := range []struct {
+		label string
+		from  time.Time
+		g     rollupGrain
+	}{
+		{"48h", current.Add(-48 * time.Hour), hourGrain},
+		{"6h", now.Add(-6 * time.Hour), minuteGrain},
+		{"1h", now.Add(-time.Hour), minuteGrain},
+	} {
+		compareRolled(t, s, ctx, octx, org, slices, w.label, w.from, now, w.g, cov, minuteCov)
+	}
+
 	from := current.Add(-48 * time.Hour)
+	// A reader whose member list differs (one who may see only some
+	// members) has another definition and reads spans.
+	partial := IntegrationSlice{Key: slices[0].Key, Services: []string{"hub"}}
+	if _, _, _, ok := rollupWindow(hourGrain, partial, from, now); ok {
+		t.Error("a partial member list was read from the rollups")
+	}
+	// Under MinuteRollupMinWindow reads spans.
+	if _, ok := grainFor(10 * time.Minute); ok {
+		t.Error("ten minutes were read from the rollups")
+	}
+	// A minute coverage far behind the current minute is not used.
+	SetMinuteRollupCoverage(map[string]RollupCoverage{slices[0].Key: {Definition: minuteCov[slices[0].Key].Definition, From: minuteCov[slices[0].Key].From, Until: currentMinute.Add(-time.Hour)}})
+	if _, _, _, ok := rollupWindow(minuteGrain, slices[0], now.Add(-6*time.Hour), now); ok {
+		t.Error("a minute coverage an hour behind was read")
+	}
+}
+
+// compareRolled reads the slices over [from, to] live and from the rollups
+// of grain g, with and without an environment selected, and requires the
+// same numbers.
+func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string, slices []IntegrationSlice, label string, from, now time.Time, g rollupGrain, hourCov, minuteCov map[string]RollupCoverage) {
+	t.Helper()
 	for _, envs := range [][]string{nil, {"production"}} {
 		rctx := octx
 		read := slices
-		name := "all environments"
+		name := label + " all environments"
 		if envs != nil {
-			name = "production"
+			name = label + " production"
 			rctx = imclickhouse.WithTableFilters(ctx, org, func(table string) string {
-				if table == "integration_hourly" {
+				if IsRollupTable(table) {
 					return RollupEnvironmentPredicate(envs)
 				}
 				return "(" + EnvironmentExprIn(PrimaryMapOf(table)) + ") IN ('production')"
@@ -130,6 +177,7 @@ func TestRollupLive(t *testing.T) {
 		}
 		// Live first, with no coverage published, then from the rollups.
 		rollupCoverageMap.Store(nil)
+		minuteCoverageMap.Store(nil)
 		s.series, s.sliceStats = seriesCache{}, sliceStatCache{}
 		liveSeries, err := s.IntegrationSeries(rctx, read, from, now, 24)
 		if err != nil {
@@ -139,10 +187,11 @@ func TestRollupLive(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		SetRollupCoverage(cov)
+		SetRollupCoverage(hourCov)
+		SetMinuteRollupCoverage(minuteCov)
 		s.series, s.sliceStats = seriesCache{}, sliceStatCache{}
 		for _, sl := range read {
-			if _, _, _, ok := rollupWindow(sl, from, now); !ok {
+			if _, _, _, ok := rollupWindow(g, sl, from, now); !ok {
 				t.Fatalf("%s %s: not read from the rollups", name, sl.Key)
 			}
 		}
@@ -175,16 +224,6 @@ func TestRollupLive(t *testing.T) {
 		}
 	}
 
-	// A reader whose member list differs (one who may see only some
-	// members) has another definition and reads spans.
-	partial := IntegrationSlice{Key: slices[0].Key, Services: []string{"hub"}}
-	if _, _, _, ok := rollupWindow(partial, from, now); ok {
-		t.Error("a partial member list was read from the rollups")
-	}
-	// Under a day reads spans.
-	if _, _, _, ok := rollupWindow(slices[0], now.Add(-6*time.Hour), now); ok {
-		t.Error("six hours were read from the rollups")
-	}
 }
 
 func sum(xs []int) int {

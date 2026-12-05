@@ -1224,17 +1224,21 @@ func (h *Handlers) getIntegration(w http.ResponseWriter, r *http.Request) {
 	// with any one flow's error, which both overstated the count and
 	// told a reader about a failure in a flow they cannot open.
 	read(func() { openErrors = h.openErrorsInScope(r.Context(), middleware.OrgID(r), memberNames, detailAttrs) })
-	read(func() {
-		var cErr error
-		if startSpans := startSpansOf(traceRules); len(startSpans) > 0 {
+	// A gated integration counts the traces that begin with a start span;
+	// any other counts its slice's traces, which the slice read below
+	// already has (as on the list), so the page does not read the slice's
+	// spans twice.
+	startSpans := startSpansOf(traceRules)
+	gated := len(startSpans) > 0
+	if gated {
+		read(func() {
+			var cErr error
 			messageCount, errorMessageCount, cErr = h.Store.DistinctTraceCountsGated(r.Context(), memberNames, startSpans, tr.From, tr.To, integAttrs)
-		} else {
-			messageCount, errorMessageCount, cErr = h.Store.DistinctTraceCounts(r.Context(), memberNames, tr.From, tr.To, integAttrs)
-		}
-		if cErr != nil {
-			h.Logger.Warn("distinct trace counts failed", "err", cErr)
-		}
-	})
+			if cErr != nil {
+				h.Logger.Warn("distinct trace counts failed", "err", cErr)
+			}
+		})
+	}
 	// Delayed traces, window-consistent: of the messages in THIS window,
 	// how many are currently delayed (an open, unhandled firing). We
 	// intersect the sticky open-delayed trace ids with the window's
@@ -1253,12 +1257,26 @@ func (h *Handlers) getIntegration(w http.ResponseWriter, r *http.Request) {
 	// Read for one environment (#40), activity comes from that
 	// environment's slice for any integration; open error traces still
 	// colour only a slice, as they do across all environments.
-	if health.Slice || hasEnv {
-		read(func() {
-			sliceSt = h.sliceStats(r.Context(), []store.IntegrationSlice{slice}, tr.From, tr.To, errAcks, false)
-		})
-	}
+	read(func() {
+		// Shared with the list and the dashboard, and read from the
+		// rollups where they cover the window: the page only shows these
+		// numbers, and its live read of the slice was the integration
+		// page's largest cost at volume.
+		sliceSt = h.sliceStatsShared(r.Context(), []store.IntegrationSlice{slice}, tr.From, tr.To, errAcks)
+	})
 	wg.Wait()
+	if !gated {
+		if sliceSt != nil {
+			st := sliceSt[id.String()]
+			messageCount, errorMessageCount = st.Traces, st.ErrorTraces
+		} else {
+			var cErr error
+			messageCount, errorMessageCount, cErr = h.Store.DistinctTraceCounts(r.Context(), memberNames, tr.From, tr.To, integAttrs)
+			if cErr != nil {
+				h.Logger.Warn("distinct trace counts failed", "err", cErr)
+			}
+		}
+	}
 	if servicesErr != nil {
 		h.Logger.Error("list services for integration failed", "err", servicesErr)
 		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
@@ -1281,7 +1299,7 @@ func (h *Handlers) getIntegration(w http.ResponseWriter, r *http.Request) {
 	for _, s := range matched {
 		health.Active = health.Active || s.TraceCount > 0
 	}
-	if sliceSt != nil {
+	if sliceSt != nil && (health.Slice || hasEnv) {
 		st := sliceSt[id.String()]
 		health.Active = st.Traces > 0
 		if health.Slice {

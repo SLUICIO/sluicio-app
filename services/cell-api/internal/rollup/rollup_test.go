@@ -18,8 +18,17 @@ import (
 type roll struct{ from, to time.Time }
 
 type fakeRoller struct {
-	rolls []roll
-	fail  bool
+	rolls   []roll
+	minutes []roll
+	fail    bool
+}
+
+func (f *fakeRoller) RollUpMinutes(_ context.Context, _, _, _ string, _ []string, _ [][]store.LogAttrFilter, from, to time.Time) error {
+	if f.fail {
+		return errors.New("boom")
+	}
+	f.minutes = append(f.minutes, roll{from, to})
+	return nil
 }
 
 func (f *fakeRoller) RollUpHours(_ context.Context, _, _, _ string, _ []string, _ [][]store.LogAttrFilter, from, to time.Time) error {
@@ -108,7 +117,7 @@ func TestTick(t *testing.T) {
 		From:       current.Add(-24 * time.Hour).Truncate(24 * time.Hour),
 		Until:      current,
 	}
-	if got := st[id]; got != want {
+	if got := st[id]; got.Definition != want.Definition || !got.From.Equal(want.From) || !got.Until.Equal(want.Until) {
 		t.Fatalf("after a change: %+v, want %+v", got, want)
 	}
 	// Only the first day of the new history was read, nothing forward.
@@ -129,5 +138,72 @@ func TestTickFailureKeepsState(t *testing.T) {
 	}
 	if st[id] != before {
 		t.Fatalf("state moved on a failed roll: %+v", st[id])
+	}
+}
+
+// Minutes: a new integration starts at the current minute and backfills
+// two hours a tick back to a day; each tick rolls the minutes closed since
+// the last one with lateMinutes before them again.
+func TestTickRollsMinutes(t *testing.T) {
+	id := uuid.New()
+	scopes := []Scope{{ID: id, Services: []string{"orders"}}}
+	now := time.Date(2026, 12, 4, 21, 20, 30, 0, time.UTC)
+	r, st := &fakeRoller{}, memState{}
+	w := worker(r, st, scopes, &now)
+	ctx := context.Background()
+	minute := time.Date(2026, 12, 4, 21, 20, 0, 0, time.UTC)
+
+	if err := w.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.minutes) != 1 || !r.minutes[0].to.Equal(minute) || !r.minutes[0].from.Equal(minute.Add(-minuteBackfillStep)) {
+		t.Fatalf("first tick rolled minutes %v, want one backfill step ending now", r.minutes)
+	}
+	if got := st[id]; !got.MinutesUntil.Equal(minute) || !got.MinutesFrom.Equal(minute.Add(-minuteBackfillStep)) {
+		t.Fatalf("minute coverage after the first tick: %+v", got)
+	}
+
+	// A minute later: the closed minute with the late ones again, then
+	// another backfill step.
+	r.minutes = nil
+	now = now.Add(time.Minute)
+	if err := w.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.minutes) != 2 || !r.minutes[0].from.Equal(minute.Add(-lateMinutes*time.Minute)) || !r.minutes[0].to.Equal(minute.Add(time.Minute)) {
+		t.Fatalf("second tick rolled minutes %v", r.minutes)
+	}
+
+	// The backfill stops at a day.
+	for i := 0; i < 20; i++ {
+		if err := w.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldest := now.Truncate(time.Minute).Add(-store.MinuteRollupHistory)
+	if got := st[id].MinutesFrom; !got.Equal(oldest) {
+		t.Fatalf("minute history reaches %s, want %s", got, oldest)
+	}
+}
+
+// A cell down for longer than the minute history does not roll every
+// minute since it stopped: it starts over at the current minute.
+func TestStaleMinuteCoverageStartsOver(t *testing.T) {
+	id := uuid.New()
+	now := time.Date(2026, 12, 4, 21, 20, 0, 0, time.UTC)
+	def := store.RollupDefinition([]string{"orders"}, nil)
+	st := memState{id: {Definition: def, From: now.Add(-48 * time.Hour).Truncate(time.Hour), Until: now.Truncate(time.Hour),
+		MinutesFrom: now.Add(-80 * time.Hour), MinutesUntil: now.Add(-72 * time.Hour)}}
+	r := &fakeRoller{}
+	if err := worker(r, st, []Scope{{ID: id, Services: []string{"orders"}}}, &now).Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range r.minutes {
+		if m.from.Before(now.Add(-store.MinuteRollupHistory)) {
+			t.Fatalf("rolled %v, older than the minute history", m)
+		}
+	}
+	if got := st[id].MinutesUntil; !got.Equal(now) {
+		t.Fatalf("minute coverage until %s, want the current minute", got)
 	}
 }

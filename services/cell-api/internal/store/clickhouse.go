@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+
+	imclickhouse "github.com/sluicio/sluicio-app/pkg/clickhouse"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/facetmappings"
 )
 
@@ -26,6 +28,7 @@ type Store struct {
 	errorHistory errorHistoryCache
 	series       seriesCache
 	sliceStats   sliceStatCache
+	services     servicesCache
 }
 
 // New returns a Store backed by the given ClickHouse connection.
@@ -87,7 +90,25 @@ func (s *Store) ListServices(ctx context.Context, from, to time.Time) ([]Service
 // ListServicesIn is ListServices narrowed to some environments (#40): a
 // service's traffic, errors and last-seen in them alone. None is every
 // environment.
+//
+// The answer is shared with every reader of the same window length,
+// environments and table filter for sharedReadTTL of the window (see
+// servicesCache).
 func (s *Store) ListServicesIn(ctx context.Context, from, to time.Time, envs []string) ([]ServiceRow, error) {
+	key := servicesKey(imclickhouse.TableFilterKey(ctx), from, to, envs)
+	now := time.Now()
+	if rows, ok := s.services.lookup(key, now); ok {
+		return rows, nil
+	}
+	rows, err := s.listServicesIn(ctx, from, to, envs)
+	if err != nil {
+		return nil, err
+	}
+	s.services.store(key, rows, sharedReadTTL(to.Sub(from)), now)
+	return rows, nil
+}
+
+func (s *Store) listServicesIn(ctx context.Context, from, to time.Time, envs []string) ([]ServiceRow, error) {
 	where := "Timestamp >= ? AND Timestamp <= ?"
 	args := []any{from, to}
 	if len(envs) > 0 {
