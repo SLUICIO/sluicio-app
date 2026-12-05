@@ -8,25 +8,20 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2"
 )
 
-// Query priorities. ClickHouse pauses a running query while any query
-// of a more important priority (a smaller number) is running; 0 means
-// the query takes no part. cell-api sends InteractivePriority on every
-// query by default (Config.Priority) and its background loops lower
-// theirs with WithBackground.
+// backgroundMaxThreads keeps a background read to one core, so a burst
+// never occupies the whole server.
 //
 // The load test showed why: at 40-48M spans a 2-CPU ClickHouse averaged
 // under one busy core, yet page reads that overlapped a background job
 // (facet pass, catalog discovery, alert engine) were about nine times
 // slower than those that did not. The jobs took every thread for a few
-// seconds at a time. They can wait a little; a person cannot.
-const (
-	InteractivePriority = 1
-	BackgroundPriority  = 10
-)
-
-// backgroundMaxThreads keeps a background read to one core, so a burst
-// never occupies the whole server even when no page read is running to
-// pause it.
+// seconds at a time.
+//
+// Not the priority setting, which would pause a background query while a
+// page read runs: on ClickHouse 24.8 (what every deployment runs) a
+// priority 10 read beside priority 1 reads that merge stored uniq states,
+// as the rollup reads do, crashed the server with an illegal instruction.
+// Reproduced on arm64 two times out of two, and never without priorities.
 const backgroundMaxThreads = 1
 
 type settingsKey struct{}
@@ -35,7 +30,7 @@ type backgroundKey struct{}
 // withSettings adds settings to the ones ctx already carries. The driver
 // keeps a single settings map per context and WithSettings replaces it,
 // so two helpers that each set their own (the table filter, background
-// priority) would otherwise undo each other depending on the order.
+// threads) would otherwise undo each other depending on the order.
 func withSettings(ctx context.Context, add clickhouse.Settings) context.Context {
 	merged := clickhouse.Settings{}
 	if prev, ok := ctx.Value(settingsKey{}).(clickhouse.Settings); ok {
@@ -51,13 +46,11 @@ func withSettings(ctx context.Context, add clickhouse.Settings) context.Context 
 }
 
 // WithBackground marks every ClickHouse read made with the returned
-// context as background work: lower priority than any page read, and one
-// thread. Wrap a background loop's context once, where the loop starts;
-// request handlers never use it.
+// context as background work, on one thread. Wrap a background loop's
+// context once, where the loop starts; request handlers never use it.
 func WithBackground(ctx context.Context) context.Context {
 	ctx = context.WithValue(ctx, backgroundKey{}, true)
 	return withSettings(ctx, clickhouse.Settings{
-		"priority":    BackgroundPriority,
 		"max_threads": backgroundMaxThreads,
 	})
 }

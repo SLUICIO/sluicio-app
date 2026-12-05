@@ -115,7 +115,6 @@ func main() {
 
 	// ClickHouse — read-only consumer.
 	chCfg := imclickhouse.ConfigFromEnv()
-	chCfg.Priority = imclickhouse.InteractivePriority
 	chConn, err := imclickhouse.Open(ctx, chCfg)
 	if err != nil {
 		logger.Error("open clickhouse failed", "err", err)
@@ -419,10 +418,10 @@ func main() {
 	// reconciles (handlers call RunOnce) use the request org via the
 	// middleware-stamped context instead.
 	//
-	// They also run as background work (lower priority than any page
-	// read, one thread each): measured on a small cell, page reads that
-	// overlapped one of these loops were about nine times slower than
-	// those that did not, with the server under one busy core on average.
+	// They also run as background work, one thread each: measured on a
+	// small cell, page reads that overlapped one of these loops were about
+	// nine times slower than those that did not, with the server under one
+	// busy core on average.
 	bgCtx := imclickhouse.WithBackground(imclickhouse.WithOrgFilter(ctx, integrations.DefaultOrgID.String()))
 
 	catalogReconciler := catalog.NewReconciler(

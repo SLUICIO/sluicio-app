@@ -36,11 +36,6 @@ type Config struct {
 	// to 2 GB; raise it on a host with room. See Open for why spilling
 	// matters more than the ceiling itself.
 	MaxMemoryUsage int64
-	// Priority is sent with every query on this connection when above
-	// zero. cell-api sets InteractivePriority so its background loops,
-	// which lower theirs with WithBackground, yield to page reads.
-	// cell-ingest leaves it at zero: its inserts take no part.
-	Priority int
 }
 
 // ConfigFromEnv loads a ClickHouse config from the standard environment
@@ -118,7 +113,7 @@ func Open(ctx context.Context, cfg Config) (driver.Conn, error) {
 		// ceilings, not target costs — well-formed reads finish far
 		// under each. A long-running maintenance task can override
 		// via a per-query Settings map if needed later.
-		Settings: withPriority(cfg.Priority, clickhouse.Settings{
+		Settings: clickhouse.Settings{
 			"max_execution_time": 30,             // seconds wall clock
 			"max_rows_to_read":   2_000_000_000,  // 2B row hard cap
 			"max_bytes_to_read":  50_000_000_000, // 50GB hard cap
@@ -154,7 +149,7 @@ func Open(ctx context.Context, cfg Config) (driver.Conn, error) {
 			// optimisation off. Grouping by a constant gains nothing worth
 			// a cell.
 			"optimize_group_by_constant_keys": 0,
-		}),
+		},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("clickhouse.Open: %w", err)
@@ -193,13 +188,4 @@ func EnsureDatabase(ctx context.Context, cfg Config) error {
 
 func quoteIdentifier(s string) string {
 	return "`" + strings.ReplaceAll(s, "`", "``") + "`"
-}
-
-// withPriority adds the connection's query priority to its settings, when
-// one is configured.
-func withPriority(priority int, s clickhouse.Settings) clickhouse.Settings {
-	if priority > 0 {
-		s["priority"] = priority
-	}
-	return s
 }
