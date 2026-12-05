@@ -15,7 +15,7 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import { api } from "../../api/client";
 import type { Integration, MetricCatalogEntry, UsageReportResponse, UsageSignalReport } from "../../api/types";
 import MetricAttributesInline from "../metrics/MetricAttributesInline";
-import TrimIngestionPanel from "../metrics/TrimIngestionPanel";
+import TrimIngestionModal from "../metrics/TrimIngestionModal";
 import EditDrawer from "../primitives/EditDrawer";
 import { formatBytes, formatNumber } from "../../lib/format";
 import { type GroupBy, groupSignal, groupSignals, signalTotal } from "../../lib/usageGrouping";
@@ -564,7 +564,7 @@ export default function UsageReport() {
       )}
 
       {trim && (
-        <TrimIngestionPanel window={range} signal={trim.signal} suggest={trim.suggest} onClose={() => setTrim(null)} />
+        <TrimIngestionModal window={range} signal={trim.signal} suggest={trim.suggest} onClose={() => setTrim(null)} />
       )}
     </div>
   );
