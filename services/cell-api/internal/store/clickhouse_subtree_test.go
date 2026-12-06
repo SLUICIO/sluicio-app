@@ -92,7 +92,7 @@ func TestDescendantsOnLogs(t *testing.T) {
 	if !strings.Contains(sql, "LogAttributes") || !strings.Contains(sql, " OR (TraceId, SpanId) IN") {
 		t.Errorf("logs should keep their own match and OR the subtree:\n%s", sql)
 	}
-	inner := sql[strings.Index(sql, "(TraceId, SpanId) IN"):]
+	inner := withoutTraceless(sql[strings.Index(sql, "(TraceId, SpanId) IN"):])
 	if strings.Contains(inner, "LogAttributes") || !strings.Contains(inner, "SpanAttributes") {
 		t.Errorf("the anchor must be evaluated against span attributes:\n%s", inner)
 	}

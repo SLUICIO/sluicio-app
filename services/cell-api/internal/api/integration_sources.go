@@ -197,6 +197,93 @@ func (h *Handlers) integrationSignalScope(ctx context.Context, id uuid.UUID, mem
 	return svcs, withRequestEnvironment(ctx, groups), nil
 }
 
+// StrictOnShared narrows a grant-scoped read of an integration's metrics
+// or logs where a member service is shared with another integration.
+//
+// On metrics and on logs with no trace, a member's condition on a key the
+// record lacks is skipped, so `pipeline.name exists` does not take a
+// member's metrics away. For a service only this integration has, that is
+// all of the service's own metrics and nothing else. For a service another
+// integration shares, the records that do not carry the splitting key
+// belong to both, and a reader granted only this integration has not been
+// granted the other's share: their read of those services keeps the
+// conditions as written (Strict). Each member group is split in two, one
+// pinned to the unshared members and one, strict, to the shared ones.
+// Source groups are left alone.
+func StrictOnShared(groups [][]store.LogAttrFilter, members, shared []string) [][]store.LogAttrFilter {
+	isShared := map[string]bool{}
+	for _, s := range shared {
+		isShared[s] = true
+	}
+	var own, both []string
+	for _, m := range members {
+		if isShared[m] {
+			both = append(both, m)
+		} else {
+			own = append(own, m)
+		}
+	}
+	if len(both) == 0 {
+		return groups
+	}
+	out := make([][]store.LogAttrFilter, 0, len(groups)*2)
+	for _, g := range groups {
+		if len(g) == 0 || isSourceGroup(g) {
+			out = append(out, g)
+			continue
+		}
+		pinned := func(svcs []string, strict bool) []store.LogAttrFilter {
+			ng := append(append([]store.LogAttrFilter(nil), g...), anyOf(svcs))
+			ng[len(ng)-1].RequireAllGroups, ng[len(ng)-1].Member = g[0].RequireAllGroups, g[0].Member
+			if strict {
+				for i := range ng {
+					ng[i].Strict = true
+				}
+			}
+			return ng
+		}
+		if len(own) > 0 {
+			out = append(out, pinned(own, false))
+		}
+		out = append(out, pinned(both, true))
+	}
+	return out
+}
+
+func isSourceGroup(g []store.LogAttrFilter) bool {
+	for _, f := range g {
+		if f.Source {
+			return true
+		}
+	}
+	return false
+}
+
+// sharedMembers returns the members of integration id that another
+// integration of the org also has.
+func (h *Handlers) sharedMembers(ctx context.Context, id uuid.UUID, members []string) ([]string, error) {
+	bulk, err := h.Catalog.IntegrationServicesBulk(ctx, middleware.OrgIDFromContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	elsewhere := map[string]bool{}
+	for other, svcs := range bulk {
+		if other == id {
+			continue
+		}
+		for _, s := range svcs {
+			elsewhere[s] = true
+		}
+	}
+	var out []string
+	for _, m := range members {
+		if elsewhere[m] {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
 // SourceView is a source as the Services tab lists it: a system origin
 // carries the system's name and its member services now.
 type SourceView struct {

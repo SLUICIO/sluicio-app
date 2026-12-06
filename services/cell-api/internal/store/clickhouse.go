@@ -3151,6 +3151,13 @@ type LogAttrFilter struct {
 	// not satisfy. A property of the group: any filter carrying it
 	// marks the whole group.
 	Source bool `json:"source,omitempty"`
+	// Strict keeps a member group's conditions as written on metrics and
+	// on logs with no trace, where by default a condition on a key the
+	// record does not carry is skipped (see relaxableFilter). A read for
+	// someone granted one integration sets it on the groups of a service
+	// another integration shares, so the unsplit share of that service is
+	// not handed to them. A property of the group, like Source.
+	Strict bool `json:"strict,omitempty"`
 }
 
 // Attribute filter operators. Text ops compare the attribute value as a
@@ -3346,8 +3353,12 @@ func SpanAttrClause(f LogAttrFilter) (string, []any) { return attrClauseIn("Span
 // anchor only if it holds the anchor - and narrower than the subtree for a
 // question asked span by span.
 //
-// Metrics carry no span tree, so there the condition applies as written.
-// Logs keep their own match and add the logs of the subtree's spans.
+// Metrics carry no span tree, so there the condition applies as written,
+// except that a member's condition on a key the data point does not carry
+// is skipped (relaxableFilter): span-only conditions must not take the
+// member's own metrics away. Logs keep their own match and add the logs of
+// the subtree's spans; a log with no trace has no span to be decided by,
+// so it is matched like a metric point.
 func attrGroupsClause(primaryMap string, groups [][]LogAttrFilter, from, to time.Time) (string, []any) {
 	return attrGroupsClauseWithin(primaryMap, groups, from, to, traceScope{})
 }
@@ -3405,6 +3416,10 @@ func attrGroupsClauseWithin(primaryMap string, groups [][]LogAttrFilter, from, t
 		}
 		return "(" + clause + " OR " + strings.Join(srcParts, " OR ") + ")", append(args, srcArgs...)
 	}
+	if primaryMap == "MetricAttributes" {
+		// No span tree to walk and no trace to gate on.
+		return relaxedGroupsClause(primaryMap, groups)
+	}
 	orParts := make([]string, 0, len(groups))
 	var args []any
 	// Kept alongside the compiled OR so the trace-level gate below can ask
@@ -3442,7 +3457,7 @@ func attrGroupsClauseWithin(primaryMap string, groups [][]LogAttrFilter, from, t
 		groupSQL = append(groupSQL, gateSQL)
 		groupArgs = append(groupArgs, gateArgs)
 		groupMember = append(groupMember, groupMemberOf(g, gi))
-		if !descendants || primaryMap == "MetricAttributes" || from.IsZero() || to.IsZero() {
+		if !descendants || from.IsZero() || to.IsZero() {
 			orParts = append(orParts, plain)
 			args = append(args, andArgs...)
 			continue
@@ -3471,7 +3486,96 @@ func attrGroupsClauseWithin(primaryMap string, groups [][]LogAttrFilter, from, t
 		clause = "(" + clause + " AND " + gate + ")"
 		args = append(args, gateArgs...)
 	}
+	if primaryMap == "LogAttributes" {
+		// Beside the strict match and outside the gate: a log with no
+		// trace cannot answer a question asked of a trace, as a metric
+		// point cannot.
+		if relaxed, rargs := relaxedGroupsClause(primaryMap, groups); relaxed != "" && relaxes(groups) {
+			clause = "(" + clause + " OR (TraceId = '' AND " + relaxed + "))"
+			args = append(args, rargs...)
+		}
+	}
 	return clause, args
+}
+
+// relaxedGroupsClause renders member groups for a record that carries no
+// span: each condition holds when it matches or when its key is absent
+// from the record (relaxableFilter), and the groups are OR-ed. A Strict
+// group keeps its conditions as written.
+func relaxedGroupsClause(primaryMap string, groups [][]LogAttrFilter) (string, []any) {
+	var orParts []string
+	var args []any
+	for _, g := range groups {
+		strict := isStrictGroup(g)
+		andParts := make([]string, 0, len(g))
+		for _, f := range g {
+			c, a := attrClauseIn(primaryMap, f)
+			if !strict && relaxableFilter(primaryMap, f) {
+				c = fmt.Sprintf("(NOT (mapContains(%[1]s, '%[2]s') OR mapContains(ResourceAttributes, '%[2]s')) OR %[3]s)", primaryMap, f.Key, c)
+			}
+			andParts = append(andParts, c)
+			args = append(args, a...)
+		}
+		if len(andParts) > 0 {
+			orParts = append(orParts, "("+strings.Join(andParts, " AND ")+")")
+		}
+	}
+	if len(orParts) == 0 {
+		return "", nil
+	}
+	return "(" + strings.Join(orParts, " OR ") + ")", args
+}
+
+// relaxableFilter reports whether a member's condition applies to a
+// record without a span only when the record carries its key. Members
+// are chosen by service and their conditions written against spans:
+// `pipeline.name exists` keeps run-level traces out of an integration's
+// messages, and no metric point carries pipeline.name, so applied as
+// written it took the member's metrics away with no sign of it. A
+// condition whose key the record does carry still applies, which is
+// what splits a shared service whose metrics carry the splitting key.
+//
+// Not relaxed: service.name (membership), the environment (a read of one
+// environment must not see another's points) and a metric's name, all of
+// which every record has; and not_exists, which already holds for a
+// record without the key.
+func relaxableFilter(primaryMap string, f LogAttrFilter) bool {
+	switch {
+	case f.Key == serviceNameAttrKey, f.Key == EnvironmentAttrKey:
+		return false
+	case f.Key == MetricNameAttrKey && primaryMap == "MetricAttributes":
+		return false
+	case f.Op == AttrOpNotExists:
+		return false
+	}
+	return true
+}
+
+// relaxes reports whether any member group has a condition the relaxed
+// form would skip, so a predicate of services and environments alone
+// renders as it always has.
+func relaxes(groups [][]LogAttrFilter) bool {
+	for _, g := range groups {
+		if isStrictGroup(g) {
+			continue
+		}
+		for _, f := range g {
+			if relaxableFilter("LogAttributes", f) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isStrictGroup reports whether a group keeps its conditions as written.
+func isStrictGroup(g []LogAttrFilter) bool {
+	for _, f := range g {
+		if f.Strict {
+			return true
+		}
+	}
+	return false
 }
 
 // isSourceGroup reports whether a group is an integration's source.
@@ -5190,6 +5294,28 @@ func metricCheckPredicates(metricName string, attrs []LogAttrFilter, from, to ti
 		args = append(args, cargs...)
 	}
 	return where, args
+}
+
+// MetricPresence counts a metric's points in [from, to] on serviceIn, and
+// how many of those a slice's groups keep. It explains a check that reads
+// nothing: a metric the services never report is a different mistake from
+// one whose points the integration's conditions all exclude. The groups'
+// condition is evaluated per point inside countIf, so one pass answers
+// both.
+func (s *Store) MetricPresence(ctx context.Context, metricName string, serviceIn []string, groups [][]LogAttrFilter, from, to time.Time) (inSlice, onServices uint64, err error) {
+	if len(serviceIn) == 0 {
+		return 0, 0, nil
+	}
+	where, args := metricCheckPredicates(metricName, nil, from, to, serviceIn, nil)
+	keep, kargs := attrGroupsClause("MetricAttributes", groups, from, to)
+	if keep == "" {
+		keep = "1"
+	}
+	q := fmt.Sprintf("SELECT toUInt64(countIf(%s)), toUInt64(count()) FROM metrics WHERE %s", keep, strings.Join(where, " AND "))
+	if err := s.conn.QueryRow(ctx, q, append(kargs, args...)...).Scan(&inSlice, &onServices); err != nil {
+		return 0, 0, fmt.Errorf("metric presence: %w", err)
+	}
+	return inSlice, onServices, nil
 }
 
 // MetricAggregate reduces a metric's points to a single number over the
