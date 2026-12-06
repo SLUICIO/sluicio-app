@@ -50,13 +50,16 @@ const minuteBackfillStep = 2 * time.Hour
 // BackfillBudget is how long one tick may spend rolling history (the
 // minutes of the last day, hours rolled before the current shape, older
 // hours), after the forward rolls. The steps take turns across the
-// integrations until it runs out or nothing is left, so a cell with
-// time to spare fills a month in minutes and a busy one slows down by
-// itself: a step that takes longer leaves fewer for the tick. The reads
-// run on one thread at a lower priority than the pages.
+// integrations until it runs out or nothing is left, so the history fills
+// as fast as the rolls are cheap and a busy cell slows down by itself: a
+// step that takes longer leaves fewer for the tick. The reads run on one
+// thread. On the 120M-span load test (32 integrations, a day's roll 0.2 s
+// at p50 and 5.5 s at p95 where integrations share busy services) a
+// month took about two and a half hours; a cell with a twentieth of that
+// traffic takes minutes.
 //
-// It replaced a fixed five integration-days per tick, which rebuilt 32
-// integrations' month in about three hours whatever the cell could spare.
+// It replaced a fixed five integration-days per tick, which took about
+// three hours for 32 integrations' month whatever the traffic.
 const BackfillBudget = 15 * time.Second
 
 // maxBackfillRounds bounds a tick's turns whatever the clock says.
@@ -117,6 +120,10 @@ type Worker struct {
 	now    func() time.Time
 	// rounds overrides maxBackfillRounds (tests).
 	rounds int
+	// turn is where the next tick's backfill turns start, so a budget that
+	// runs out part way through a round does not leave the same
+	// integrations without a turn tick after tick.
+	turn int
 }
 
 // Run ticks until ctx ends. ctx must carry the organization's ClickHouse
@@ -275,12 +282,16 @@ func (w *Worker) Tick(ctx context.Context) error {
 	return nil
 }
 
-// backfill rolls history in turns: each round gives every integration one
-// step of minutes (the last day, two hours at a time, newest first) and
-// one of hours (first those rolled in an older shape, newest first, then a
-// day further back), until nothing is left, the budget runs out or the
-// rounds do. A failed step ends that integration's backfill for the tick.
+// backfill rolls history in turns: each turn gives one integration a step
+// of minutes (the last day, two hours at a time, newest first) and one of
+// hours (first those rolled in an older shape, newest first, then a day
+// further back), until nothing is left, the budget runs out or the rounds
+// do. Turns go on across ticks from where the last one stopped. A failed
+// step ends that integration's backfill for the tick.
 func (w *Worker) backfill(ctx context.Context, org string, work []*pending, started, oldest, oldestMinute time.Time) {
+	if len(work) == 0 {
+		return
+	}
 	budget := w.Budget
 	if budget <= 0 {
 		budget = BackfillBudget
@@ -290,57 +301,60 @@ func (w *Worker) backfill(ctx context.Context, org string, work []*pending, star
 		rounds = maxBackfillRounds
 	}
 	stopped := make(map[*pending]bool)
-	for round := 0; round < rounds; round++ {
-		progressed := false
-		for _, p := range work {
-			if ctx.Err() != nil || w.clock().Sub(started) >= budget {
-				return
+	idle := 0 // turns in a row that found nothing to do
+	for turns := 0; turns < rounds*len(work) && idle < len(work); turns++ {
+		if ctx.Err() != nil || w.clock().Sub(started) >= budget {
+			return
+		}
+		p := work[w.turn%len(work)]
+		w.turn++
+		if p.failed || stopped[p] {
+			idle++
+			continue
+		}
+		sc, st := p.sc, &p.st
+		did := false
+		if st.MinutesFrom.After(oldestMinute) {
+			from := st.MinutesFrom.Add(-minuteBackfillStep)
+			if from.Before(oldestMinute) {
+				from = oldestMinute
 			}
-			if p.failed || stopped[p] {
+			if err := w.CH.RollUpMinutes(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, from, st.MinutesFrom); err != nil {
+				w.Log.Warn("minute rollup backfill failed", "integration", sc.ID, "err", err)
+				stopped[p] = true
+				idle++
 				continue
 			}
-			sc, st := p.sc, &p.st
-			did := false
-			if st.MinutesFrom.After(oldestMinute) {
-				from := st.MinutesFrom.Add(-minuteBackfillStep)
-				if from.Before(oldestMinute) {
-					from = oldestMinute
-				}
-				if err := w.CH.RollUpMinutes(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, from, st.MinutesFrom); err != nil {
-					w.Log.Warn("minute rollup backfill failed", "integration", sc.ID, "err", err)
-					stopped[p] = true
-					continue
-				}
-				st.MinutesFrom, did = from, true
+			st.MinutesFrom, did = from, true
+		}
+		switch {
+		case st.CompleteFrom.After(st.From):
+			from := st.CompleteFrom.Add(-24 * time.Hour).Truncate(24 * time.Hour)
+			if from.Before(st.From) {
+				from = st.From
 			}
-			switch {
-			case st.CompleteFrom.After(st.From):
-				from := st.CompleteFrom.Add(-24 * time.Hour).Truncate(24 * time.Hour)
-				if from.Before(st.From) {
-					from = st.From
-				}
-				if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, from, st.CompleteFrom); err != nil {
-					w.Log.Warn("rollup rebuild failed", "integration", sc.ID, "err", err)
-					stopped[p] = true
-					continue
-				}
+			if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, from, st.CompleteFrom); err != nil {
+				w.Log.Warn("rollup rebuild failed", "integration", sc.ID, "err", err)
+				stopped[p] = true
+			} else {
 				st.CompleteFrom, did = from, true
-			case st.From.After(oldest):
-				from := st.From.Add(-24 * time.Hour).Truncate(24 * time.Hour)
-				if from.Before(oldest) {
-					from = oldest
-				}
-				if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, from, st.From); err != nil {
-					w.Log.Warn("rollup backfill failed", "integration", sc.ID, "err", err)
-					stopped[p] = true
-					continue
-				}
+			}
+		case st.From.After(oldest):
+			from := st.From.Add(-24 * time.Hour).Truncate(24 * time.Hour)
+			if from.Before(oldest) {
+				from = oldest
+			}
+			if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, from, st.From); err != nil {
+				w.Log.Warn("rollup backfill failed", "integration", sc.ID, "err", err)
+				stopped[p] = true
+			} else {
 				st.From, st.CompleteFrom, did = from, from, true
 			}
-			progressed = progressed || did
 		}
-		if !progressed {
-			return
+		if did {
+			idle = 0
+		} else {
+			idle++
 		}
 	}
 }

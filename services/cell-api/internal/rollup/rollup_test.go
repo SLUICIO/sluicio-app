@@ -5,6 +5,7 @@ package rollup
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"testing"
@@ -341,5 +342,32 @@ func TestBudgetStopsTheBackfillAndTurnsAreShared(t *testing.T) {
 	}
 	if seen[a.String()] == 0 || seen[b.String()] == 0 {
 		t.Fatalf("hourly rolls per integration %v: both should have had a turn", seen)
+	}
+}
+
+// A budget that runs out part way through the integrations does not
+// starve the ones after it: the next tick's turns start where it stopped.
+func TestTurnsGoOnAcrossTicks(t *testing.T) {
+	ids := []uuid.UUID{uuid.New(), uuid.New(), uuid.New()}
+	var scopes []Scope
+	for i, id := range ids {
+		scopes = append(scopes, Scope{ID: id, Services: []string{fmt.Sprintf("svc-%d", i)}})
+	}
+	now := time.Date(2026, 12, 4, 21, 20, 0, 0, time.UTC)
+	r, st := &fakeRoller{}, memState{}
+	// Each roll takes 10 s and the budget is 15 s: a tick's backfill gets
+	// one integration's turn (its minute step, then its hour step) and stops.
+	r.each = func() { now = now.Add(10 * time.Second) }
+	w := worker(r, st, scopes, &now)
+	w.rounds, w.Budget = 0, 15*time.Second
+	for i := 0; i < 3; i++ {
+		if err := w.Tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range ids {
+		if got := st[id]; !got.From.Before(now.Truncate(time.Hour)) {
+			t.Errorf("integration %s had no hour step in three ticks: %+v", id, got)
+		}
 	}
 }
