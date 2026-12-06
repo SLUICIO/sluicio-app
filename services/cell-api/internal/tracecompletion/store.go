@@ -518,6 +518,8 @@ type OpenFiring struct {
 	// Environment is the trace's environment; nil when the firing names
 	// none, which is also how firings from before they did read.
 	Environment *string
+	// StartedAt is when the firing opened: the trace started before it.
+	StartedAt time.Time
 }
 
 // OpenFirings returns every alert_instance in state='firing' for one
@@ -526,7 +528,7 @@ type OpenFiring struct {
 // ClickHouse for late-arriving spans.
 func (s *Store) OpenFirings(ctx context.Context, orgID, ruleID uuid.UUID) ([]OpenFiring, error) {
 	const q = `
-		SELECT i.fingerprint, i.labels->>'environment'
+		SELECT i.fingerprint, i.labels->>'environment', i.started_at
 		FROM alert_instances i
 		JOIN alert_rules r ON r.id = i.alert_rule_id
 		WHERE r.organization_id = $1
@@ -543,11 +545,12 @@ func (s *Store) OpenFirings(ctx context.Context, orgID, ruleID uuid.UUID) ([]Ope
 	for rows.Next() {
 		var fp string
 		var env *string
-		if err := rows.Scan(&fp, &env); err != nil {
+		var started time.Time
+		if err := rows.Scan(&fp, &env, &started); err != nil {
 			return nil, err
 		}
 		tid, stage := parseFingerprint(fp)
-		out = append(out, OpenFiring{Fingerprint: fp, TraceID: tid, Stage: stage, Environment: env})
+		out = append(out, OpenFiring{Fingerprint: fp, TraceID: tid, Stage: stage, Environment: env, StartedAt: started.UTC()})
 	}
 	return out, rows.Err()
 }

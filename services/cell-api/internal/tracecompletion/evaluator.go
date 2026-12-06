@@ -295,7 +295,7 @@ func (e *Evaluator) sweepStaleFirings(ctx context.Context, rules []Rule) error {
 			for _, of := range firings {
 				traceIDs = append(traceIDs, of.TraceID)
 			}
-			closed, err := e.findClosedTraces(ctx, stages[stage-1], services, traceIDs)
+			closed, err := e.findClosedTraces(ctx, stages[stage-1], services, traceIDs, sweepSince(rule.Spec, stages, firings))
 			if err != nil {
 				e.logger.Warn("tracecompletion: closed-traces query failed",
 					"rule_id", rule.ID, "stage", stage, "err", err)
@@ -338,11 +338,39 @@ func (e *Evaluator) closeUncovered(ctx context.Context, rule Rule, open []OpenFi
 	return kept
 }
 
+// sweepSince is how far back the late sweep reads for firings: their
+// traces started before the oldest of them opened, at most the rule's
+// chained timeouts (or its lookback, when longer) earlier, and an hour
+// more covers clocks that disagree between services. The sweep runs every
+// tick for every rule with an open firing; unbounded, it read the
+// members' spans over the whole retention to find a few dozen traces (278
+// MiB a tick for one rule at 120M stored spans). Zero, no bound, when no
+// firing says when it opened.
+func sweepSince(spec RuleSpec, stages []EffectiveStage, firings []OpenFiring) time.Time {
+	var oldest time.Time
+	for _, f := range firings {
+		if f.StartedAt.IsZero() {
+			return time.Time{}
+		}
+		if oldest.IsZero() || f.StartedAt.Before(oldest) {
+			oldest = f.StartedAt
+		}
+	}
+	if oldest.IsZero() {
+		return time.Time{}
+	}
+	var chain time.Duration
+	for _, st := range stages {
+		chain += time.Duration(st.TimeoutSeconds) * time.Second
+	}
+	return oldest.Add(-max(chain, spec.Lookback()) - time.Hour)
+}
+
 // findClosedTraces returns, for the given trace_ids, the ones that
 // have since reached stage, and when: one of its spans for an "any"
 // stage, every one of them for an "all" stage, from the integration's
-// services and regardless of when the trace started.
-func (e *Evaluator) findClosedTraces(ctx context.Context, stage EffectiveStage, services, traceIDs []string) (map[string]time.Time, error) {
+// services, in spans from since on (sweepSince; zero reads them all).
+func (e *Evaluator) findClosedTraces(ctx context.Context, stage EffectiveStage, services, traceIDs []string, since time.Time) (map[string]time.Time, error) {
 	if len(traceIDs) == 0 || len(stage.Spans) == 0 || len(services) == 0 {
 		return nil, nil
 	}
@@ -350,7 +378,7 @@ func (e *Evaluator) findClosedTraces(ctx context.Context, stage EffectiveStage, 
 	var sb strings.Builder
 	sb.WriteString("SELECT TraceId")
 	args := appendSpanColumns(&sb, nil, stages)
-	fmt.Fprintf(&sb, " FROM traces WHERE TraceId IN (%s) AND ServiceName IN (%s) GROUP BY TraceId",
+	fmt.Fprintf(&sb, " FROM traces WHERE TraceId IN (%s) AND ServiceName IN (%s)",
 		qPlaceholders(len(traceIDs)), qPlaceholders(len(services)))
 	for _, t := range traceIDs {
 		args = append(args, t)
@@ -358,6 +386,11 @@ func (e *Evaluator) findClosedTraces(ctx context.Context, stage EffectiveStage, 
 	for _, s := range services {
 		args = append(args, s)
 	}
+	if !since.IsZero() {
+		sb.WriteString(" AND Timestamp >= ?")
+		args = append(args, since)
+	}
+	sb.WriteString(" GROUP BY TraceId")
 	rows, err := e.ch.Query(ctx, sb.String(), args...)
 	if err != nil {
 		return nil, fmt.Errorf("clickhouse query: %w", err)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -80,5 +81,22 @@ func TestCloseUncovered(t *testing.T) {
 	rule.EnvironmentScope = EnvironmentScope{}
 	if kept := e.closeUncovered(context.Background(), rule, []OpenFiring{{Fingerprint: "b#1", TraceID: "b", Environment: &test}}); len(kept) != 1 || alerts.resolved != 1 {
 		t.Fatal("a rule for every environment closes nothing")
+	}
+}
+
+// The late sweep reads from before the oldest open firing by the rule's
+// chained timeouts or its lookback, whichever is longer, and an hour.
+func TestSweepSince(t *testing.T) {
+	opened := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	stages := []EffectiveStage{{TimeoutSeconds: 600}, {TimeoutSeconds: 1200}}
+	firings := []OpenFiring{{StartedAt: opened.Add(time.Hour)}, {StartedAt: opened}}
+	if got, want := sweepSince(RuleSpec{}, stages, firings), opened.Add(-30*time.Minute-time.Hour); !got.Equal(want) {
+		t.Errorf("chained timeouts: since %s, want %s", got, want)
+	}
+	if got, want := sweepSince(RuleSpec{LookbackSeconds: 6 * 3600}, stages, firings), opened.Add(-7*time.Hour); !got.Equal(want) {
+		t.Errorf("longer lookback: since %s, want %s", got, want)
+	}
+	if got := sweepSince(RuleSpec{}, stages, []OpenFiring{{StartedAt: opened}, {}}); !got.IsZero() {
+		t.Errorf("a firing without its start: since %s, want no bound", got)
 	}
 }
