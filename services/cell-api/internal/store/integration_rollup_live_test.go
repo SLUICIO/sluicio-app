@@ -237,7 +237,11 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 			t.Fatal(err)
 		}
 		liveMembers := map[string]map[string][2]uint64{}
+		liveEdges := map[string][]ServiceEdgeRow{}
 		for _, sl := range read {
+			if liveEdges[sl.Key], err = s.ServiceEdges(rctx, sl.Services, from, now, sl.Groups); err != nil {
+				t.Fatal(err)
+			}
 			if len(sl.Groups) == 0 {
 				continue
 			}
@@ -278,6 +282,21 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 			}
 			if rs.OpenErrorTraces != ls.OpenErrorTraces || rs.SampleTraceID != ls.SampleTraceID {
 				t.Errorf("%s %s: open errors %d (%s) from rollups, %d (%s) from spans", name, sl.Key, rs.OpenErrorTraces, rs.SampleTraceID, ls.OpenErrorTraces, ls.SampleTraceID)
+			}
+			re, ok, err := s.RolledEdges(rctx, sl, from, now)
+			if err != nil || !ok {
+				t.Fatalf("%s %s: edges not read from the rollups (ok=%v, err=%v)", name, sl.Key, ok, err)
+			}
+			le := liveEdges[sl.Key]
+			if len(le) == 0 || len(re) != len(le) {
+				t.Errorf("%s %s: edges %+v from rollups, %+v from spans", name, sl.Key, re, le)
+			} else {
+				for i := range le {
+					if re[i].Source != le[i].Source || re[i].Target != le[i].Target ||
+						!within(int(re[i].TraceCount), int(le[i].TraceCount), 0.03) || !within(int(re[i].ErrorCount), int(le[i].ErrorCount), 0.05) {
+						t.Errorf("%s %s: edge %+v from rollups, %+v from spans", name, sl.Key, re[i], le[i])
+					}
+				}
 			}
 			if len(sl.Groups) == 0 {
 				continue

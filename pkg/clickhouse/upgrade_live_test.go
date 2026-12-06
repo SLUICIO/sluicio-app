@@ -121,12 +121,13 @@ func TestReadsAcrossUpgrade(t *testing.T) {
 			t.Errorf("%s after 0019: %d rows, engine %s", table, n, engine)
 		}
 	}
-	// And the way the member list reads them (0018): empty, no failure.
+	// And the way the member list (0018) and the flow graph (0020) read
+	// them: empty, no failure.
 	var members, memberErrs map[string]uint64
 	if err := conn.QueryRow(ctx, `
 		SELECT uniqMapMerge(t), uniqMapMerge(e) FROM (
-		    SELECT MemberTraces AS t, MemberErrorTraces AS e FROM integration_hourly FINAL WHERE IntegrationId = 'i'
-		    UNION ALL SELECT MemberTraces AS t, MemberErrorTraces AS e FROM integration_minutely FINAL WHERE IntegrationId = 'i'
+		    SELECT MemberTraces AS t, EdgeTraces AS e FROM integration_hourly FINAL WHERE IntegrationId = 'i'
+		    UNION ALL SELECT MemberTraces AS t, EdgeTraces AS e FROM integration_minutely FINAL WHERE IntegrationId = 'i'
 		)`).Scan(&members, &memberErrs); err != nil {
 		t.Fatalf("old rollup rows are unreadable through MemberTraces: %v", err)
 	}

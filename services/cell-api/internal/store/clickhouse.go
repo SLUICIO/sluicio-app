@@ -507,6 +507,21 @@ func (s *Store) MemberTraceCounts(ctx context.Context, sl IntegrationSlice, from
 	return s.ServiceTraceCountsFiltered(ctx, sl.Services, from, to, sl.Groups)
 }
 
+// IntegrationEdges is ServiceEdges for an integration's slice, read from
+// its rollups when they cover the window (RolledEdges) and from spans when
+// they do not or the read fails. The flow graph asks it on every view and
+// refresh of an integration page; from spans it joined every member span
+// of the window to its parent.
+func (s *Store) IntegrationEdges(ctx context.Context, sl IntegrationSlice, from, to time.Time) ([]ServiceEdgeRow, error) {
+	if len(sl.Services) < 2 {
+		return nil, nil
+	}
+	if edges, ok, err := s.RolledEdges(ctx, sl, from, to); err == nil && ok {
+		return edges, nil
+	}
+	return s.ServiceEdges(ctx, sl.Services, from, to, sl.Groups)
+}
+
 func (s *Store) CountDistinctTracesIn(ctx context.Context, serviceNames, traceIDs []string, from, to time.Time, attrGroups [][]LogAttrFilter) (uint64, error) {
 	if len(serviceNames) == 0 || len(traceIDs) == 0 {
 		return 0, nil

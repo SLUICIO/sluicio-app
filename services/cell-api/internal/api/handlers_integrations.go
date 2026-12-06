@@ -815,7 +815,8 @@ func (h *Handlers) integrationFlow(w http.ResponseWriter, r *http.Request) {
 	edgesFrom, edgesTo := tr.From, tr.To
 	historical := false
 
-	edgeRows, err := h.Store.ServiceEdges(r.Context(), serviceNames, edgesFrom, edgesTo, flowAttrs)
+	flowSlice := store.IntegrationSlice{Key: id.String(), Services: serviceNames, Groups: flowAttrs}
+	edgeRows, err := h.Store.IntegrationEdges(r.Context(), flowSlice, edgesFrom, edgesTo)
 	if err != nil {
 		h.Logger.Error("service edges failed", "err", err)
 		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
@@ -848,7 +849,7 @@ func (h *Handlers) integrationFlow(w http.ResponseWriter, r *http.Request) {
 	if historicalAvailable && r.URL.Query().Get("historical") == "1" {
 		histFrom := time.Now().UTC().Add(-90 * 24 * time.Hour)
 		histTo := time.Now().UTC()
-		if histEdges, errH := h.Store.ServiceEdges(r.Context(), serviceNames, histFrom, histTo, flowAttrs); errH == nil && len(histEdges) > 0 {
+		if histEdges, errH := h.Store.IntegrationEdges(r.Context(), flowSlice, histFrom, histTo); errH == nil && len(histEdges) > 0 {
 			edgeRows = histEdges
 			edgesFrom, edgesTo = histFrom, histTo
 			historical = true

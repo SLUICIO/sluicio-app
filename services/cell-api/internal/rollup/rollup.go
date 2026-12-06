@@ -64,10 +64,10 @@ const maxBackfillRounds = 1000
 
 // RowShape is the version of the rows the job writes. Hours of an older
 // shape lack columns the readers use (1: the newest error per service; 2:
-// the member traces), so when a state's shape is behind, CompleteFrom
+// the member traces; 3: the calls between members), so when a state's shape is behind, CompleteFrom
 // moves to the newest hour, the hours before it are rebuilt backwards and
 // the minutes start over. Bump it with every new rollup column.
-const RowShape = 2
+const RowShape = 3
 
 // Scope is one integration as the rollups read it.
 type Scope struct {
