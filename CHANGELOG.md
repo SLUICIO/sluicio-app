@@ -3,8 +3,14 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.245 — 2026-12-06
+
+- fix(catalog): a service whose telemetry arrives late is found by the next pass (501979d)
+- fix(environments): a full page load reads the integration's environment (affa791)
+
 ## v0.11.244 — 2026-12-06
 
+- release v0.11.244 - refresh internal changelog (e989ed3)
 - fix(access): a reader granted one integration sees the split points of a shared service (589ce07)
 - feat(alerts): say why a metric check on an integration reads nothing (771033f)
 - fix(integrations): a member condition on a span-only key no longer hides the member's metrics (726968c)
