@@ -110,6 +110,17 @@ func TestReadsAcrossUpgrade(t *testing.T) {
 	if rolledErrs != 0 {
 		t.Errorf("old rollup rows read as %d errors", rolledErrs)
 	}
+	// 0019 copied them into tables with a finer index.
+	for _, table := range []string{"integration_hourly", "integration_minutely"} {
+		var n uint64
+		var engine string
+		if err := conn.QueryRow(ctx, "SELECT (SELECT count() FROM "+table+" WHERE IntegrationId = 'i'), (SELECT engine_full FROM system.tables WHERE database = currentDatabase() AND name = '"+table+"')").Scan(&n, &engine); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 || !strings.Contains(engine, "index_granularity = 256") {
+			t.Errorf("%s after 0019: %d rows, engine %s", table, n, engine)
+		}
+	}
 	// And the way the member list reads them (0018): empty, no failure.
 	var members, memberErrs map[string]uint64
 	if err := conn.QueryRow(ctx, `
