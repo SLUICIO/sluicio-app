@@ -68,6 +68,7 @@ import (
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/envctx"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/envrole"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/erroracks"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/errordays"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/errornotify"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/eventsubs"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/facetmappings"
@@ -333,6 +334,8 @@ func main() {
 	}
 
 	chStore := store.New(chConn)
+	// The open-error history's finished days outlive a restart.
+	chStore.SetErrorDays(errordays.PG{Pool: pg})
 	// cell-api's own loopback base, for the HTTP MCP endpoint's self-dispatch.
 	selfAddr := env.String("CELL_API_ADDR", ":8081")
 	selfPort := selfAddr[strings.LastIndex(selfAddr, ":")+1:]

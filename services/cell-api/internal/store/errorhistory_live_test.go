@@ -92,4 +92,30 @@ func TestErrorHistoryLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("scoped, from stored days", again)
+
+	// Through stored days (an ErrorDayStore, as cell-api runs): the first
+	// read stores the whole days, and a restart (empty caches) reads them
+	// back with the same answer.
+	ds := &memErrorDays{days: map[time.Time][]ServiceErrorStat{}, saved: map[time.Time][]ServiceErrorStat{}}
+	fresh := New(conn)
+	fresh.SetErrorDays(ds)
+	viaDays, err := fresh.RecentErrorTraceStats(ctx, 30*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("all services, through stored days", viaDays)
+	if len(ds.days) < 28 {
+		t.Errorf("stored %d days of the month", len(ds.days))
+	}
+	restarted := New(conn)
+	restarted.SetErrorDays(ds)
+	ds.saved = map[time.Time][]ServiceErrorStat{}
+	afterRestart, err := restarted.RecentErrorTraceStats(ctx, 30*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("all services, after a restart", afterRestart)
+	if len(ds.saved) != 0 {
+		t.Errorf("a restart read %d stored days again", len(ds.saved))
+	}
 }

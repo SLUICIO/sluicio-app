@@ -191,14 +191,82 @@ func (c *errorHistoryCache) get(key string, from, to, now time.Time, read func()
 	return stats, nil
 }
 
+// ErrorDayStore keeps the open-error stats of finished days, per telemetry
+// filter key, so they outlive a restart (cell-api's errordays.PG).
+type ErrorDayStore interface {
+	// LoadErrorDays returns the stored days in [from, to) that were read,
+	// with their stats (a day read with no errors has none).
+	LoadErrorDays(ctx context.Context, key string, from, to time.Time) (map[time.Time][]ServiceErrorStat, error)
+	// SaveErrorDays records days as read, with their stats.
+	SaveErrorDays(ctx context.Context, key string, days map[time.Time][]ServiceErrorStat) error
+}
+
+// SetErrorDays keeps the open-error history's finished days in ds.
+func (s *Store) SetErrorDays(ds ErrorDayStore) { s.errorDays = ds }
+
+// historyFromDays is the open-error history over the whole days [from, to)
+// from the stored days, reading from ClickHouse only the days not stored
+// yet (each run of them in one read) and storing them. A failure to load
+// or save the stored days costs a read, never an answer.
+func (s *Store) historyFromDays(ctx context.Context, key string, from, to time.Time, readDays func(from, to time.Time) (map[time.Time][]ServiceErrorStat, error)) ([]ServiceErrorStat, error) {
+	stored, err := s.errorDays.LoadErrorDays(ctx, key, from, to)
+	if err != nil {
+		stored = nil
+	}
+	fresh := map[time.Time][]ServiceErrorStat{}
+	var runFrom time.Time
+	flush := func(until time.Time) error {
+		if runFrom.IsZero() {
+			return nil
+		}
+		days, err := readDays(runFrom, until)
+		if err != nil {
+			return err
+		}
+		for d := runFrom; d.Before(until); d = d.Add(24 * time.Hour) {
+			fresh[d] = days[d]
+		}
+		runFrom = time.Time{}
+		return nil
+	}
+	var out []ServiceErrorStat
+	for d := from; d.Before(to); d = d.Add(24 * time.Hour) {
+		if st, ok := stored[d]; ok {
+			if err := flush(d); err != nil {
+				return nil, err
+			}
+			out = mergeErrorStats(out, st)
+			continue
+		}
+		if runFrom.IsZero() {
+			runFrom = d
+		}
+	}
+	if err := flush(to); err != nil {
+		return nil, err
+	}
+	for _, st := range fresh {
+		out = mergeErrorStats(out, st)
+	}
+	if len(fresh) > 0 {
+		_ = s.errorDays.SaveErrorDays(ctx, key, fresh)
+	}
+	return out, nil
+}
+
 // recentErrorStats reads the open-error stats of the lookback ending now
-// as stored whole days plus a fresh read of yesterday and today.
-func (s *Store) recentErrorStats(key string, lookback time.Duration, read func(from, to time.Time) ([]ServiceErrorStat, error)) ([]ServiceErrorStat, error) {
+// as stored whole days plus a fresh read of yesterday and today. With
+// readDays and an ErrorDayStore the whole days come from the stored days,
+// so a restart or a new day reads only the days not stored yet.
+func (s *Store) recentErrorStats(ctx context.Context, key string, lookback time.Duration, read func(from, to time.Time) ([]ServiceErrorStat, error), readDays func(from, to time.Time) (map[time.Time][]ServiceErrorStat, error)) ([]ServiceErrorStat, error) {
 	now := time.Now().UTC()
 	start, histEnd := errorWindow(now, lookback)
 	var hist []ServiceErrorStat
 	if histEnd.After(start) {
 		h, err := s.errorHistory.get(key, start, histEnd, now, func() ([]ServiceErrorStat, error) {
+			if s.errorDays != nil && readDays != nil {
+				return s.historyFromDays(ctx, key, start, histEnd, readDays)
+			}
 			// The read is inclusive at both ends; stop just short of the
 			// fresh part so a span at midnight is counted once.
 			return read(start, histEnd.Add(-time.Nanosecond))
@@ -221,8 +289,10 @@ func (s *Store) recentErrorStats(key string, lookback time.Duration, read func(f
 func (s *Store) RecentErrorTraceStats(ctx context.Context, lookback time.Duration) ([]ServiceErrorStat, error) {
 	key := fmt.Sprintf("all|%s|%s", lookback, imclickhouse.TableFilterKey(ctx))
 	return s.errorStats.get(key, time.Now, func() ([]ServiceErrorStat, error) {
-		return s.recentErrorStats(key, lookback, func(from, to time.Time) ([]ServiceErrorStat, error) {
+		return s.recentErrorStats(ctx, key, lookback, func(from, to time.Time) ([]ServiceErrorStat, error) {
 			return s.ErrorTraceStatsByService(ctx, from, to)
+		}, func(from, to time.Time) (map[time.Time][]ServiceErrorStat, error) {
+			return s.ErrorTraceStatsByServiceDays(ctx, from, to)
 		})
 	})
 }
@@ -264,9 +334,11 @@ func (s *Store) RecentErrorTraceStatsScoped(ctx context.Context, sl IntegrationS
 		if stats, ok, err := s.rolledErrorStats(ctx, sl, start, now); ok || err != nil {
 			return stats, err
 		}
-		return s.recentErrorStats(key, lookback, func(from, to time.Time) ([]ServiceErrorStat, error) {
+		// Only while the rollups do not cover the lookback, so its days are
+		// not stored.
+		return s.recentErrorStats(ctx, key, lookback, func(from, to time.Time) ([]ServiceErrorStat, error) {
 			return s.ErrorTraceStatsScoped(ctx, sl.Services, from, to, sl.Groups)
-		})
+		}, nil)
 	})
 }
 

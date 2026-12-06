@@ -30,6 +30,7 @@ type Store struct {
 	sliceStats   sliceStatCache
 	services     servicesCache
 	rolledAll    rolledAllCache
+	errorDays    ErrorDayStore
 }
 
 // New returns a Store backed by the given ClickHouse connection.
@@ -1140,6 +1141,37 @@ func (s *Store) ErrorTraceStatsByService(ctx context.Context, from, to time.Time
 			return nil, err
 		}
 		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
+// ErrorTraceStatsByServiceDays is ErrorTraceStatsByService over [from,
+// to) per UTC day, keyed by the day's midnight: the days the open-error
+// history keeps (ErrorDayStore). A day with no errors has no entry.
+func (s *Store) ErrorTraceStatsByServiceDays(ctx context.Context, from, to time.Time) (map[time.Time][]ServiceErrorStat, error) {
+	const q = `
+		SELECT toDate(Timestamp) AS d, ServiceName,
+		       toUInt64(uniqExact(TraceId)) AS errs,
+		       min(Timestamp) AS first_at,
+		       max(Timestamp) AS last_at,
+		       argMax(TraceId, Timestamp) AS sample
+		FROM traces
+		WHERE Timestamp >= ? AND Timestamp < ? AND StatusCode = 'Error'
+		GROUP BY d, ServiceName`
+	rows, err := s.conn.Query(ctx, q, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("error trace stats by service and day: %w", err)
+	}
+	defer rows.Close()
+	out := map[time.Time][]ServiceErrorStat{}
+	for rows.Next() {
+		var d time.Time
+		var st ServiceErrorStat
+		if err := rows.Scan(&d, &st.ServiceName, &st.ErrorTraces, &st.FirstErrorAt, &st.LastErrorAt, &st.SampleTraceID); err != nil {
+			return nil, err
+		}
+		day := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC)
+		out[day] = append(out[day], st)
 	}
 	return out, rows.Err()
 }
