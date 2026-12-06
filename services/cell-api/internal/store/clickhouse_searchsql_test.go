@@ -243,3 +243,18 @@ func TestSliceSummaryReadsOnlyTheSlice(t *testing.T) {
 		t.Errorf("a search outside an integration bounds the summary:\n%s", s)
 	}
 }
+
+// The summary reads the page's messages around their own times, not every
+// stored day of the services: unbounded, an hour's page at 120M spans read
+// 22M rows to describe a hundred messages.
+func TestSummaryIsBoundedInTime(t *testing.T) {
+	sql, args := buildMessagesSearchSQL(baseParams())
+	summary := between(t, sql, "summary AS (", "SELECT\n\t\t    s.TraceId")
+	if !strings.Contains(summary, "Timestamp >= (SELECT min(first_match) FROM candidates) - INTERVAL 1 HOUR") ||
+		!strings.Contains(summary, "Timestamp <= (SELECT max(first_match) FROM candidates) + INTERVAL 1 DAY") {
+		t.Fatalf("the summary reads every stored day:\n%s", summary)
+	}
+	if got, want := strings.Count(sql, "?"), len(args); got != want {
+		t.Fatalf("%d placeholders, %d binds", got, want)
+	}
+}

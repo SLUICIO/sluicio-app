@@ -1454,7 +1454,15 @@ func buildMessagesSearchSQL(p MessagesSearchParams) (string, []any) {
 	args = append(args, whereArgs...)     // matching, the same row predicates
 	args = append(args, promotedArgs...)  // summary SELECT
 
-	summaryWhere := "TraceId IN (SELECT TraceId FROM candidates)"
+	// The summary reads the page's messages from an hour before the
+	// earliest to a day after the latest. Unbounded it looked the hundred
+	// trace ids up in every stored day of the services: on a 2-CPU cell at
+	// 120M spans 22M rows and up to 10 s for an hour's page of an
+	// integration's messages, where the bound reads 0.4M. A trace that runs
+	// longer than a day shows the part inside it.
+	summaryWhere := "TraceId IN (SELECT TraceId FROM candidates)" +
+		" AND Timestamp >= (SELECT min(first_match) FROM candidates) - INTERVAL 1 HOUR" +
+		" AND Timestamp <= (SELECT max(first_match) FROM candidates) + INTERVAL 1 DAY"
 	if p.SliceSummary {
 		if len(p.ServiceFilter) > 0 {
 			summaryWhere += " AND ServiceName IN (" + strings.TrimSuffix(strings.Repeat("?,", len(p.ServiceFilter)), ",") + ")"
