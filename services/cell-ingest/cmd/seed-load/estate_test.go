@@ -239,7 +239,7 @@ func TestPlanHitsTheSpanTarget(t *testing.T) {
 
 func TestSetupSelectsTheEstate(t *testing.T) {
 	est := buildEstate(60, 1)
-	doc := buildSetup(est, "environment")
+	doc := buildSetup(est, "environment", 30)
 	if doc.TelemetryEnvironment.Key != "environment" || doc.TelemetryEnvironment.Aliases["prd"] != "production" {
 		t.Errorf("environment setting %+v", doc.TelemetryEnvironment)
 	}
@@ -328,5 +328,42 @@ func TestLeanEstateWithLogs(t *testing.T) {
 	logs := g.extraLogsBeside(spans, int(float64(len(spans))*2.9))
 	if len(logs) != int(float64(len(spans))*2.9) {
 		t.Errorf("%d log lines for %d spans", len(logs), len(spans))
+	}
+}
+
+// The cell keeps as many days as the history: a month needs a licence,
+// the nightly gate's week does not.
+func TestSetupKeepsTheHistory(t *testing.T) {
+	est := buildEstate(8, 1)
+	for _, days := range []int{7, 30} {
+		r := buildSetup(est, "environment", days).Retention
+		if r["traces_days"] != days || r["logs_days"] != days || r["metrics_days"] != days {
+			t.Errorf("%d days of history keep %v", days, r)
+		}
+	}
+}
+
+// With -flat a Sunday carries what a Monday does and today has its share
+// by the hour, so the last hour a page reads holds the same traffic
+// whenever the estate is written.
+func TestFlatShapeEvensDaysAndHours(t *testing.T) {
+	hw, hs, ww := hourWeight, hourWeightSum, weekendWeight
+	t.Cleanup(func() { hourWeight, hourWeightSum, weekendWeight = hw, hs, ww })
+	flatten()
+	est := buildEstate(32, 1)
+	cfg := config{spans: 1_000_000, days: 7, integrations: 32, seed: 1}
+	// Sunday 6 December 2026, a quarter of the way through the day.
+	end := time.Date(2026, 12, 6, 6, 0, 0, 0, time.UTC)
+	days, traces := plan(cfg, est, end)
+	if len(days) != 7 {
+		t.Fatalf("%d days", len(days))
+	}
+	for i := 1; i < 6; i++ {
+		if traces[i] != traces[0] {
+			t.Errorf("day %s has %d traces, day %s %d", days[i].Weekday(), traces[i], days[0].Weekday(), traces[0])
+		}
+	}
+	if today := float64(traces[6]) / float64(traces[0]); math.Abs(today-0.25) > 0.01 {
+		t.Errorf("six hours of today hold %.3f of a day", today)
 	}
 }

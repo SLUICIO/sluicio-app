@@ -18,8 +18,9 @@ type setupDoc struct {
 	Bundle bundle `json:"bundle"`
 	// TelemetryEnvironment goes to PUT /api/v1/cell-settings/telemetry-environment.
 	TelemetryEnvironment telemetryEnvironment `json:"telemetry_environment"`
-	// Retention goes to PATCH /api/v1/cell-settings/retention: the estate
-	// is a month, as a licensed customer cell keeps.
+	// Retention goes to PATCH /api/v1/cell-settings/retention: as many
+	// days as the history. Past 14 days that needs a licence; the nightly
+	// gate's week does not, and its rollups have only the week to rebuild.
 	Retention map[string]int `json:"retention"`
 }
 
@@ -151,7 +152,7 @@ func hasCompletionRule(f flow) bool { return f.Kind == kindChain && f.Index%10 <
 // hasErrorRule: every third integration alerts on errors.
 func hasErrorRule(f flow) bool { return f.Index%3 == 0 }
 
-func buildSetup(est estate, envKey string) setupDoc {
+func buildSetup(est estate, envKey string, days int) setupDoc {
 	_, te := envSetup(envKey)
 	b := bundle{
 		FormatVersion: 1, AppVersion: "0.0.0-load", ExportedAt: "2026-12-04T00:00:00Z",
@@ -196,5 +197,5 @@ func buildSetup(est estate, envKey string) setupDoc {
 		})
 	}
 	b.Sections.Dashboards = []bDashboard{dash}
-	return setupDoc{Bundle: b, TelemetryEnvironment: te, Retention: map[string]int{"traces_days": 30, "logs_days": 30, "metrics_days": 30}}
+	return setupDoc{Bundle: b, TelemetryEnvironment: te, Retention: map[string]int{"traces_days": days, "logs_days": days, "metrics_days": days}}
 }

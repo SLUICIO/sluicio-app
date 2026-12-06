@@ -72,6 +72,7 @@ func main() {
 	flag.IntVar(&cfg.workers, "workers", 2, "days written at the same time")
 	attrs := flag.String("attrs", "wide", "span attribute maps: wide (~650 B a row, like the Voice cell) or lean (the flow's own attributes only, like Maxbo's ~70 B a span on disk)")
 	flag.Float64Var(&cfg.logsPerSpan, "logs-per-span", 0, "application log lines per span beside the spans' own (Maxbo: ~2.9)")
+	flat := flag.Bool("flat", false, "every hour and every day carries the same traffic, so what the last hour holds does not depend on when the estate is written (the nightly gate)")
 	truncate := flag.Bool("truncate", false, "empty traces, logs and metrics first")
 	noBackfill := flag.Bool("no-backfill", false, "write no history")
 	follow := flag.Bool("follow", false, "after the history, keep writing live traffic at the same rate until interrupted")
@@ -86,6 +87,9 @@ func main() {
 	flag.IntVar(&oc.collectors, "collectors", 4, "with -otlp: collectors sending, one request per signal per second each")
 	flag.StringVar(&oc.statsPath, "stats", "", "with -otlp: write the sender's counters here every ten seconds")
 	flag.Parse()
+	if *flat {
+		flatten()
+	}
 	cfg.seed = *seed
 	cfg.lean = *attrs == "lean"
 	est := buildEstate(cfg.integrations, cfg.seed)
@@ -93,7 +97,7 @@ func main() {
 		cfg.seed = *dataSeed
 	}
 	if *setupOut != "" {
-		b, _ := json.MarshalIndent(buildSetup(est, cfg.envKey), "", "  ")
+		b, _ := json.MarshalIndent(buildSetup(est, cfg.envKey, cfg.days), "", "  ")
 		if err := os.WriteFile(*setupOut, b, 0o644); err != nil {
 			log.Fatalf("write setup: %v", err)
 		}
@@ -157,9 +161,24 @@ var hourWeightSum = func() float64 {
 	return s
 }()
 
+// weekendWeight is a Saturday's or Sunday's traffic against a weekday's.
+var weekendWeight = 0.4
+
+// flatten gives every hour and day the same weight. A gate that budgets
+// bytes read per page compares runs made at any hour on any day; with the
+// working day's shape, the last hour a page reads holds ten times more
+// traffic at nine on a Monday than at three on a Sunday.
+func flatten() {
+	for h := range hourWeight {
+		hourWeight[h] = 1
+	}
+	hourWeightSum = float64(len(hourWeight))
+	weekendWeight = 1
+}
+
 func dayWeight(d time.Time) float64 {
 	if wd := d.Weekday(); wd == time.Saturday || wd == time.Sunday {
-		return 0.4
+		return weekendWeight
 	}
 	return 1
 }

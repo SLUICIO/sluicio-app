@@ -103,7 +103,7 @@ func setupCmd(ctx context.Context, args []string) {
 	if len(doc.Retention) > 0 {
 		// Past the free cap this needs a licence with long retention.
 		if _, err := cl.do(ctx, http.MethodPatch, "/api/v1/cell-settings/retention", doc.Retention, nil); err != nil {
-			log.Fatalf("retention: %v (a month needs a licensed cell)", err)
+			log.Fatalf("retention: %v (past 14 days it needs a licensed cell)", err)
 		}
 	}
 	var report map[string]any
@@ -117,15 +117,19 @@ func setupCmd(ctx context.Context, args []string) {
 		}
 	}
 	ch := newCH(c.ch)
-	if len(doc.Retention) > 0 {
+	var keep struct {
+		Traces int `json:"traces_days"`
+	}
+	if len(doc.Retention) > 0 && json.Unmarshal(doc.Retention, &keep) == nil && keep.Traces > 0 {
 		// The enforcer applies retention as a table TTL in the background;
 		// rows written before it would be dropped at the old one.
+		want := fmt.Sprintf("toIntervalDay(%d)", keep.Traces)
 		for {
 			ttl, err := ch.tracesTTL(ctx)
 			if err != nil {
 				log.Fatalf("ttl: %v", err)
 			}
-			if strings.Contains(ttl, "toIntervalDay(30)") {
+			if strings.Contains(ttl, want) {
 				break
 			}
 			log.Printf("waiting for the retention to reach the table (%s)", ttl)
