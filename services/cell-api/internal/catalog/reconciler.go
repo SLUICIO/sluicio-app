@@ -16,9 +16,9 @@ package catalog
 
 import (
 	"context"
-	"sync"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/cellhealth"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
