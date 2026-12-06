@@ -14,7 +14,7 @@ import (
 func TestEnvironmentPredicate(t *testing.T) {
 	t.Cleanup(func() { store.SetEnvironmentConfig(store.EnvironmentConfig{}) })
 	store.SetEnvironmentConfig(store.EnvironmentConfig{})
-	plain := "coalesce(nullIf(Environment, ''), nullIf(LogAttributes['deployment.environment.name'], ''), nullIf(LogAttributes['deployment.environment'], ''), '')"
+	plain := "coalesce(nullIf(Environment, ''), nullIf(RecordEnvironment, ''), '')"
 	if got := environmentPredicate("logs", []string{"production", ""}); got != "("+plain+") IN ('production', '')" {
 		t.Errorf("plain: %s", got)
 	}
@@ -23,7 +23,8 @@ func TestEnvironmentPredicate(t *testing.T) {
 	}
 	// Each table reads its own record attributes: the request filter is
 	// set per table.
-	if got := environmentPredicate("metrics", []string{"prod"}); !strings.Contains(got, "MetricAttributes['deployment.environment']") {
+	store.SetEnvironmentConfig(store.EnvironmentConfig{Key: "env"})
+	if got := environmentPredicate("metrics", []string{"prod"}); !strings.Contains(got, "MetricAttributes['env']") {
 		t.Errorf("metrics: %s", got)
 	}
 }

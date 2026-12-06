@@ -4,7 +4,12 @@
 // unlicensed cell, show an upgrade notice rather than a raw 402, a broken
 // control, or a silently-missing panel. Each check is license-adaptive:
 // licensed cell → the real control renders; unlicensed → the upsell. So it
-// asserts something meaningful in both CI (CE) and dev (EE).
+// asserts something meaningful in both CI (EE) and a Community cell.
+//
+// The notices name no product (a white-labelled cell shows its own name),
+// so neither may these strings: with "a Sluicio Enterprise feature" left
+// in after the copy changed, the licensed run kept passing (the text was
+// absent either way) and only an unlicensed run noticed.
 import { test, expect, type Page } from "@playwright/test";
 import { logIn } from "./fixtures";
 
@@ -22,9 +27,9 @@ test.describe("Enterprise features upsell in the Community edition", () => {
     const ee = await entitled(page, "sso");
     await page.goto("/settings?tab=sso");
     if (ee) {
-      await expect(page.getByText("SSO is a Sluicio Enterprise feature")).toHaveCount(0);
+      await expect(page.getByText("SSO is an Enterprise feature")).toHaveCount(0);
     } else {
-      await expect(page.getByText("SSO is a Sluicio Enterprise feature")).toBeVisible();
+      await expect(page.getByText("SSO is an Enterprise feature")).toBeVisible();
     }
   });
 
@@ -32,9 +37,9 @@ test.describe("Enterprise features upsell in the Community edition", () => {
     const ee = await entitled(page, "audit_log");
     await page.goto("/settings?tab=audit");
     if (ee) {
-      await expect(page.getByText("Audit log is a Sluicio Enterprise feature")).toHaveCount(0);
+      await expect(page.getByText("Audit log is an Enterprise feature")).toHaveCount(0);
     } else {
-      await expect(page.getByText("Audit log is a Sluicio Enterprise feature")).toBeVisible();
+      await expect(page.getByText("Audit log is an Enterprise feature")).toBeVisible();
     }
   });
 
@@ -56,7 +61,7 @@ test.describe("Enterprise features upsell in the Community edition", () => {
       if (ee) {
         await expect(page.getByRole("button", { name: "+ Add policy" })).toBeVisible();
       } else {
-        await expect(page.getByText("Access policies are a Sluicio Enterprise feature")).toBeVisible();
+        await expect(page.getByText("Access policies are an Enterprise feature")).toBeVisible();
         await expect(page.getByRole("button", { name: "+ Add policy" })).toHaveCount(0);
       }
     } finally {
@@ -78,12 +83,14 @@ test.describe("Enterprise features upsell in the Community edition", () => {
     const ee = await entitled(page, "rbac_advanced");
     const integs = (await (await page.request.get("/api/v1/integrations?range=30d")).json()).integrations ?? [];
     test.skip(integs.length === 0, "no integrations to open");
-    await page.goto(`/integrations/${integs[0].id}/settings`);
+    // Sharing lives on the settings page's Access tab, not the General one
+    // it opens on.
+    await page.goto(`/integrations/${integs[0].id}/settings?tab=access`);
     if (ee) {
       // Sharing card present with its real copy (view-only share).
-      await expect(page.getByText("Resource sharing is a Sluicio Enterprise feature")).toHaveCount(0);
+      await expect(page.getByText("Resource sharing is an Enterprise feature")).toHaveCount(0);
     } else {
-      await expect(page.getByText("Resource sharing is a Sluicio Enterprise feature")).toBeVisible();
+      await expect(page.getByText("Resource sharing is an Enterprise feature")).toBeVisible();
     }
   });
 });

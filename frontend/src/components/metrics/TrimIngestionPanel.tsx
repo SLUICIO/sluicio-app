@@ -331,7 +331,23 @@ function ServiceTrimList({
   );
 }
 
-export default function TrimIngestionPanel({ window: win, onClose }: { window: string; onClose: () => void }) {
+export default function TrimIngestionPanel({
+  window: win,
+  onClose,
+  signal = "metrics",
+  suggest = false,
+}: {
+  window: string;
+  onClose: () => void;
+  // The signal it opens on, as when a savings card on the Usage page asks
+  // for its own signal's suggestion.
+  signal?: "metrics" | "logs" | "traces";
+  // Open with that signal's suggestion already picked: every metric and
+  // every service no alert rule watches, with the safe defaults a click
+  // would give (a warning floor for logs, sampling for traces that feed an
+  // integration). The reader unticks what to keep.
+  suggest?: boolean;
+}) {
   const [all, setAll] = useState<MetricCatalogEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState("");
@@ -341,7 +357,7 @@ export default function TrimIngestionPanel({ window: win, onClose }: { window: s
   // Which metric row's attribute picker is expanded (one at a time).
   const [attrOpenFor, setAttrOpenFor] = useState<string | null>(null);
   // Which signal the left pane is picking from.
-  const [tab, setTab] = useState<"metrics" | "logs" | "traces">("metrics");
+  const [tab, setTab] = useState<"metrics" | "logs" | "traces">(signal);
   // Usage report feeds the logs/traces service lists (rows + sizes +
   // covered-by-alerts flags). Null when unavailable (non-admin) — the
   // logs/traces tabs then show a hint instead of a list.
@@ -353,6 +369,9 @@ export default function TrimIngestionPanel({ window: win, onClose }: { window: s
   // service name → integration names it feeds; dropping such a service's
   // traces blinds those integrations' health checks, so we warn.
   const [svcIntegrations, setSvcIntegrations] = useState<Map<string, string[]>>(new Map());
+  // Whether that map has been read, so a suggestion never defaults a
+  // service that feeds an integration to "drop" before it is known.
+  const [membershipLoaded, setMembershipLoaded] = useState(false);
   const [copied, setCopied] = useState(false);
   // Full screen + draggable split between the metric picker and the
   // generated config; leftPct is the picker's share of the width.
@@ -398,8 +417,9 @@ export default function TrimIngestionPanel({ window: win, onClose }: { window: s
       .usageReport(win)
       .then(setReport)
       .catch(() => setReport(null));
+    // Membership only: the list's numbers are not needed here (stats=defer).
     api
-      .listIntegrations(win)
+      .listIntegrations(win, { stats: "defer" })
       .then((r) => {
         const m = new Map<string, string[]>();
         for (const integ of r.integrations ?? []) {
@@ -409,7 +429,8 @@ export default function TrimIngestionPanel({ window: win, onClose }: { window: s
         }
         setSvcIntegrations(m);
       })
-      .catch(() => setSvcIntegrations(new Map()));
+      .catch(() => setSvcIntegrations(new Map()))
+      .finally(() => setMembershipLoaded(true));
   }, [win]);
 
   useEffect(() => {
@@ -492,6 +513,23 @@ export default function TrimIngestionPanel({ window: win, onClose }: { window: s
   const setTraceMode = (service: string, mode: TraceTrimRule["mode"]) =>
     setTraceRules((prev) => prev.map((r) => (r.service === service ? { ...r, mode } : r)));
 
+  // The suggestion is picked once, when what it is built from has loaded.
+  const suggested = useRef(false);
+  useEffect(() => {
+    if (!suggest || suggested.current || loading) return;
+    if (signal === "metrics") {
+      suggested.current = true;
+      setExcluded(new Set(all.filter((m) => (m.rule_count ?? 0) === 0).map((m) => m.name)));
+      return;
+    }
+    if (!report || (signal === "traces" && !membershipLoaded)) return;
+    suggested.current = true;
+    const uncovered = (signal === "logs" ? report.logs.services : report.traces.services) ?? [];
+    const names = uncovered.filter((x) => !x.covered).map((x) => x.service_name);
+    if (signal === "logs") setLogRules(names.map((service) => ({ service, floor: "warn" })));
+    else setTraceRules(names.map((service) => ({ service, mode: svcIntegrations.has(service) ? "sample" : "drop" })));
+  }, [suggest, signal, loading, all, report, svcIntegrations, membershipLoaded]);
+
   const addAttrRule = (metric: string, key: string, value: string) =>
     setAttrRules((prev) =>
       prev.some((r) => r.metric === metric && r.key === key && r.value === value)
@@ -523,7 +561,9 @@ export default function TrimIngestionPanel({ window: win, onClose }: { window: s
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        zIndex: 200,
+        // Above the right-hand drawers (2000), which can open it, and
+        // below the portaled popovers (2100) it may itself open.
+        zIndex: 2050,
         padding: 24,
       }}
     >

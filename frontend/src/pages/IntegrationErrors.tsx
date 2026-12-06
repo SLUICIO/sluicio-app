@@ -18,23 +18,19 @@
 // service; a trace → the trace blade), and an all-clear empty state.
 // When all three are clear the page says so plainly.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import ServiceRef from "../components/ServiceRef";
 import { checkEditHref } from "../lib/checkEditHref";
-import { Link, useParams } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { traceOnFlowHref } from "../lib/traceOnFlowHref";
 import { api } from "../api/client";
 import AlertInstanceActions from "../components/AlertInstanceActions";
 import AlertInstanceContext from "../components/AlertInstanceContext";
-import IntegrationPageHeader from "../components/IntegrationPageHeader";
-import IntegrationTabs from "../components/IntegrationTabs";
-import { integrationProblemCount } from "../lib/integrationHealth";
 import TraceDrawer from "../components/TraceDrawer";
 import { StatusPip } from "../components/primitives";
 import { useCurrentUser } from "../lib/useCurrentUser";
 import type {
   FailingCheck,
-  IntegrationDetail,
   OpenServiceError,
   TraceCompletionFiring,
   TraceSearchResult,
@@ -44,6 +40,7 @@ import { usePageTitle } from "../lib/usePageTitle";
 import { useTimeWindow } from "../lib/useTimeWindow";
 import { useInstanceHighlight } from "../lib/useInstanceHighlight";
 import { useAutoRefresh } from "../lib/autoRefresh";
+import { useIntegrationPage } from "../lib/integrationPage";
 
 // How many trace rows to preview per section. The headline counts come
 // from the server (window-accurate); these lists are a recent sample
@@ -57,52 +54,37 @@ function sevPip(sev: string): "err" | "warn" | "ok" {
 }
 
 export default function IntegrationErrors() {
-  const { id = "" } = useParams();
+  const { id, detail, reload } = useIntegrationPage();
   const [windowVal] = useTimeWindow();
   const { can } = useCurrentUser();
   const canWrite = can("integration.write");
   // Notification deep links land here with ?instance=<id> — pulse the row.
   const highlight = useInstanceHighlight();
 
-  const [detail, setDetail] = useState<IntegrationDetail | null>(null);
   const [checks, setChecks] = useState<FailingCheck[]>([]);
   const [openErrors, setOpenErrors] = useState<OpenServiceError[]>([]);
   const [firings, setFirings] = useState<TraceCompletionFiring[]>([]);
   const [errorTraces, setErrorTraces] = useState<TraceSearchResult[]>([]);
+  // An acknowledge or resolve that failed.
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
   const [openTraceId, setOpenTraceId] = useState<string | null>(null);
-  // Bumped after acknowledging/resolving a check so the feed + the
-  // integration header (its status may flip back to healthy on resolve)
-  // re-fetch.
+  // Bumped after acknowledging/resolving a check so the feed re-fetches,
+  // and the header with it (its status may flip back to healthy on
+  // resolve).
   const [bump, setBump] = useState(0);
-  // Live state: an alert that fires while this tab is open has to show
-  // without a reload. A re-read of the same view is quiet: no loading
-  // state, and a failed one keeps what is on screen.
-  const tick = useAutoRefresh();
-  const loadedFor = useRef("");
-
-  usePageTitle(detail ? `${detail.integration.name} · Errors` : "Integration errors");
-
-  // The integration detail + its open delayed traces only need the id.
   useEffect(() => {
-    if (!id) return;
+    if (bump > 0) reload(true);
+  }, [bump, reload]);
+  // Live state: an alert that fires while this tab is open has to show
+  // without a reload. The layout re-reads the integration on the same
+  // cadence.
+  const tick = useAutoRefresh();
+
+  usePageTitle(`${detail.integration.name} · Errors`);
+
+  // The integration's open delayed traces only need the id.
+  useEffect(() => {
     let cancelled = false;
-    const view = `${id}|${windowVal}|${bump}`;
-    const quiet = loadedFor.current === view;
-    if (!quiet) {
-      setLoading(true);
-      setError(null);
-    }
-    api
-      .getIntegration(id, windowVal)
-      .then((d) => {
-        if (cancelled) return;
-        setDetail(d);
-        loadedFor.current = view;
-      })
-      .catch((e) => !cancelled && !quiet && setError(String(e.message ?? e)))
-      .finally(() => !cancelled && !quiet && setLoading(false));
     api
       .listOpenCompletionFirings(id)
       .then((r) => !cancelled && setFirings(r.firings ?? []))
@@ -112,13 +94,12 @@ export default function IntegrationErrors() {
     return () => {
       cancelled = true;
     };
-  }, [id, windowVal, bump, tick]);
+  }, [id, bump, tick]);
 
   // Failing checks (scoped to this integration) + a recent error-trace
-  // sample need the integration's name + service set, so they wait for
-  // the detail to land.
+  // sample need the integration's name + service set, and follow it as
+  // the layout re-reads it.
   useEffect(() => {
-    if (!detail) return;
     let cancelled = false;
     const name = detail.integration.name;
     const svcSet = new Set((detail.services ?? []).map((s) => s.service_name));
@@ -185,7 +166,7 @@ export default function IntegrationErrors() {
   // Delayed traces are the open ones, not the window's: the window's
   // count read 0 beside the checks still firing for traces delayed
   // before it began.
-  const failedCount = detail?.error_message_count ?? 0;
+  const failedCount = detail.error_message_count ?? 0;
   const delayedCount = delayed.length;
   const checksCount = checks.length;
   const openCount = openErrors.length;
@@ -193,12 +174,7 @@ export default function IntegrationErrors() {
 
   return (
     <div className="flex flex-col gap-6">
-      <IntegrationPageHeader detail={detail} />
-      <IntegrationTabs integrationId={id} errorsCount={integrationProblemCount(detail)} />
-
       {error && <div className="alert alert--error">{error}</div>}
-      {loading && !detail && <div className="placeholder">Loading…</div>}
-
       {detail && (
         <>
           {/* Summary strip — the failure modes at a glance. */}

@@ -57,6 +57,12 @@ type BacktestResult struct {
 	Min  *float64 `json:"min,omitempty"`
 	Max  *float64 `json:"max,omitempty"`
 	Note string   `json:"note"`
+	// Warning says why a check read no data at all, when the reason is
+	// in its scope rather than in the period: a metric check on an
+	// integration whose members never report the metric, or whose
+	// conditions exclude every point. Set by the API, which knows the
+	// scope.
+	Warning string `json:"warning,omitempty"`
 }
 
 // measurement is one look: the value the check compares, whether there

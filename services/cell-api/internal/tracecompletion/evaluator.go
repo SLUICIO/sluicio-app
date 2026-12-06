@@ -32,6 +32,11 @@ type Evaluator struct {
 	logger   *slog.Logger
 	interval time.Duration
 	resolver ChannelResolver
+	// states is each rule's incremental state between ticks (see
+	// incremental.go). Only the Run goroutine touches it.
+	states map[uuid.UUID]*ruleState
+	// state overrides where rule states are kept (tests); nil is rules.
+	state stateStore
 }
 
 // ChannelResolver turns a rule's own channels, or the notification
@@ -120,6 +125,7 @@ func New(rules *Store, alerts AlertingStore, catalog CatalogStore, ch driver.Con
 	return &Evaluator{
 		rules: rules, alerts: alerts, catalog: catalog, ch: ch,
 		orgID: orgID, logger: logger, interval: interval,
+		states: map[uuid.UUID]*ruleState{},
 	}
 }
 
@@ -157,10 +163,19 @@ func (e *Evaluator) EvaluateOnce(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("tracecompletion: load rules: %w", err)
 	}
+	live := make(map[uuid.UUID]bool, len(rules))
 	for _, rule := range rules {
+		live[rule.ID] = true
 		if err := e.evaluateRule(ctx, rule); err != nil {
 			e.logger.Warn("tracecompletion: rule eval failed",
 				"rule_id", rule.ID, "integration_id", rule.IntegrationID, "err", err)
+		}
+	}
+	// A rule disabled or deleted since: its next evaluation, if any,
+	// starts from what Postgres holds.
+	for id := range e.states {
+		if !live[id] {
+			delete(e.states, id)
 		}
 	}
 	if err := e.sweepStaleFirings(ctx, rules); err != nil {
@@ -169,9 +184,11 @@ func (e *Evaluator) EvaluateOnce(ctx context.Context) error {
 	return nil
 }
 
-// evaluateRule runs one rule's ClickHouse query and opens (or touches)
-// alert instances for any trace currently delayed at one of its stages.
-// Resolution is handled centrally by sweepStaleFirings.
+// evaluateRule advances one rule's stored state by the spans since its
+// last tick (or rebuilds it with a full scan when due, see incremental.go)
+// and opens (or touches) alert instances for every trace currently
+// delayed at one of its stages. Resolution is handled centrally by
+// sweepStaleFirings.
 func (e *Evaluator) evaluateRule(ctx context.Context, rule Rule) error {
 	if err := rule.Spec.Validate(); err != nil {
 		return err
@@ -186,13 +203,21 @@ func (e *Evaluator) evaluateRule(ctx context.Context, rule Rule) error {
 	}
 
 	now := time.Now().UTC()
-	delayed, counts, err := e.scanAndBucket(ctx, rule.Spec, services, now, now.Add(-rule.Spec.Lookback()), now)
+	def := ruleDefinition(rule, services)
+	st, err := e.stateFor(ctx, rule.ID)
 	if err != nil {
 		return err
 	}
-	e.logger.Debug("tracecompletion: classified",
-		"rule_id", rule.ID,
-		"completed", counts.Completed, "pending", counts.Pending, "delayed", counts.Delayed)
+	var delayed []TraceClassification
+	if needsRebuild(st, def, rule.Spec.Lookback(), now) {
+		delayed, err = e.rebuild(ctx, rule, services, def, now)
+	} else {
+		delayed, err = e.advance(ctx, rule, services, st, now)
+	}
+	if err != nil {
+		return err
+	}
+	e.logger.Debug("tracecompletion: evaluated", "rule_id", rule.ID, "delayed", len(delayed))
 
 	// Resolve any covering maintenance window once per rule per tick.
 	// Lookup errors fail toward delivery (page rather than silently
@@ -238,6 +263,9 @@ func (e *Evaluator) sweepStaleFirings(ctx context.Context, rules []Rule) error {
 		if len(open) == 0 {
 			continue
 		}
+		if open = e.closeUncovered(ctx, rule, open); len(open) == 0 {
+			continue
+		}
 		// A late span counts only from the integration's own services,
 		// as it does when the trace is first evaluated.
 		services, err := e.catalog.IntegrationServices(ctx, rule.IntegrationID)
@@ -267,7 +295,7 @@ func (e *Evaluator) sweepStaleFirings(ctx context.Context, rules []Rule) error {
 			for _, of := range firings {
 				traceIDs = append(traceIDs, of.TraceID)
 			}
-			closed, err := e.findClosedTraces(ctx, stages[stage-1], services, traceIDs)
+			closed, err := e.findClosedTraces(ctx, stages[stage-1], services, traceIDs, sweepSince(rule.Spec, stages, firings))
 			if err != nil {
 				e.logger.Warn("tracecompletion: closed-traces query failed",
 					"rule_id", rule.ID, "stage", stage, "err", err)
@@ -288,11 +316,61 @@ func (e *Evaluator) sweepStaleFirings(ctx context.Context, rules []Rule) error {
 	return nil
 }
 
+// closeUncovered closes the firings of environments the rule no longer
+// covers and returns the rest. Nothing else would: a trace that is stuck
+// stays stuck, so narrowing a rule to production because test was noisy
+// would leave test's delays open, and re-notifying. A firing that names no
+// environment is left alone, since it may predate firings naming one.
+func (e *Evaluator) closeUncovered(ctx context.Context, rule Rule, open []OpenFiring) []OpenFiring {
+	kept := open[:0]
+	for _, of := range open {
+		if of.Environment == nil || rule.Covers(*of.Environment) {
+			kept = append(kept, of)
+			continue
+		}
+		summary := fmt.Sprintf("Trace %s is no longer followed: %q does not cover %s",
+			short(of.TraceID), rule.Name, envctx.Display(*of.Environment))
+		if err := e.closeFiring(ctx, rule, of.Fingerprint, summary); err != nil {
+			e.logger.Warn("tracecompletion: close of an uncovered firing failed",
+				"rule_id", rule.ID, "trace_id", of.TraceID, "err", err)
+		}
+	}
+	return kept
+}
+
+// sweepSince is how far back the late sweep reads for firings: their
+// traces started before the oldest of them opened, at most the rule's
+// chained timeouts (or its lookback, when longer) earlier, and an hour
+// more covers clocks that disagree between services. The sweep runs every
+// tick for every rule with an open firing; unbounded, it read the
+// members' spans over the whole retention to find a few dozen traces (278
+// MiB a tick for one rule at 120M stored spans). Zero, no bound, when no
+// firing says when it opened.
+func sweepSince(spec RuleSpec, stages []EffectiveStage, firings []OpenFiring) time.Time {
+	var oldest time.Time
+	for _, f := range firings {
+		if f.StartedAt.IsZero() {
+			return time.Time{}
+		}
+		if oldest.IsZero() || f.StartedAt.Before(oldest) {
+			oldest = f.StartedAt
+		}
+	}
+	if oldest.IsZero() {
+		return time.Time{}
+	}
+	var chain time.Duration
+	for _, st := range stages {
+		chain += time.Duration(st.TimeoutSeconds) * time.Second
+	}
+	return oldest.Add(-max(chain, spec.Lookback()) - time.Hour)
+}
+
 // findClosedTraces returns, for the given trace_ids, the ones that
 // have since reached stage, and when: one of its spans for an "any"
 // stage, every one of them for an "all" stage, from the integration's
-// services and regardless of when the trace started.
-func (e *Evaluator) findClosedTraces(ctx context.Context, stage EffectiveStage, services, traceIDs []string) (map[string]time.Time, error) {
+// services, in spans from since on (sweepSince; zero reads them all).
+func (e *Evaluator) findClosedTraces(ctx context.Context, stage EffectiveStage, services, traceIDs []string, since time.Time) (map[string]time.Time, error) {
 	if len(traceIDs) == 0 || len(stage.Spans) == 0 || len(services) == 0 {
 		return nil, nil
 	}
@@ -300,7 +378,7 @@ func (e *Evaluator) findClosedTraces(ctx context.Context, stage EffectiveStage, 
 	var sb strings.Builder
 	sb.WriteString("SELECT TraceId")
 	args := appendSpanColumns(&sb, nil, stages)
-	fmt.Fprintf(&sb, " FROM traces WHERE TraceId IN (%s) AND ServiceName IN (%s) GROUP BY TraceId",
+	fmt.Fprintf(&sb, " FROM traces WHERE TraceId IN (%s) AND ServiceName IN (%s)",
 		qPlaceholders(len(traceIDs)), qPlaceholders(len(services)))
 	for _, t := range traceIDs {
 		args = append(args, t)
@@ -308,6 +386,11 @@ func (e *Evaluator) findClosedTraces(ctx context.Context, stage EffectiveStage, 
 	for _, s := range services {
 		args = append(args, s)
 	}
+	if !since.IsZero() {
+		sb.WriteString(" AND Timestamp >= ?")
+		args = append(args, since)
+	}
+	sb.WriteString(" GROUP BY TraceId")
 	rows, err := e.ch.Query(ctx, sb.String(), args...)
 	if err != nil {
 		return nil, fmt.Errorf("clickhouse query: %w", err)
@@ -328,16 +411,8 @@ func (e *Evaluator) findClosedTraces(ctx context.Context, stage EffectiveStage, 
 }
 
 // resolveStageFiring closes one open (trace, stage) firing once that
-// stage's span arrives. No-op if there's no active firing for the
-// fingerprint.
+// stage's span arrives.
 func (e *Evaluator) resolveStageFiring(ctx context.Context, rule Rule, fingerprint, traceID string, stage int, closedAt time.Time) error {
-	active, err := e.alerts.ActiveInstanceByFingerprint(ctx, rule.ID, fingerprint)
-	if err != nil {
-		return fmt.Errorf("active instance lookup: %w", err)
-	}
-	if active == nil {
-		return nil
-	}
 	stages := rule.Spec.EffectiveStages()
 	stageName := ""
 	timeout := 0
@@ -351,6 +426,19 @@ func (e *Evaluator) resolveStageFiring(ctx context.Context, rule Rule, fingerpri
 	)
 	e.logger.Info("tracecompletion: stage delivered with delay",
 		"rule_id", rule.ID, "trace_id", traceID, "stage", stage, "closed_at", closedAt)
+	return e.closeFiring(ctx, rule, fingerprint, summary)
+}
+
+// closeFiring resolves the open firing of a fingerprint and tells whoever
+// was paged. No-op if there is none.
+func (e *Evaluator) closeFiring(ctx context.Context, rule Rule, fingerprint, summary string) error {
+	active, err := e.alerts.ActiveInstanceByFingerprint(ctx, rule.ID, fingerprint)
+	if err != nil {
+		return fmt.Errorf("active instance lookup: %w", err)
+	}
+	if active == nil {
+		return nil
+	}
 	if err := e.alerts.ResolveInstance(ctx, active.ID, summary); err != nil {
 		return fmt.Errorf("resolve instance: %w", err)
 	}
@@ -415,7 +503,7 @@ func (e *Evaluator) fireDelayed(ctx context.Context, rule Rule, c TraceClassific
 		// (the prior stage's / start span's timestamp).
 		"started_at": c.StartedAt.UTC().Format(time.RFC3339Nano),
 	}
-	// The rule reads every environment at once, so each firing names the
+	// The rule reads its environments at once, so each firing names the
 	// environment of its own trace, as a per-environment check's firing
 	// does: the Errors pages and the environment picker read it, and the
 	// trace's environment picks the notification profile.
@@ -463,6 +551,11 @@ func (e *Evaluator) fireDelayed(ctx context.Context, rule Rule, c TraceClassific
 
 // CountsFor returns the per-integration completed/pending/delayed counts
 // without firing anything. Used by the integration-detail chip.
+//
+// Read from the evaluator's stored state when it is current for the
+// rule's definition, which costs one small Postgres query; the scan over
+// the lookback is the fallback for a rule the evaluator has not caught up
+// with (just created or edited, or disabled).
 func (e *Evaluator) CountsFor(ctx context.Context, rule Rule) (Counts, error) {
 	if err := rule.Spec.Validate(); err != nil {
 		return Counts{}, err
@@ -475,14 +568,20 @@ func (e *Evaluator) CountsFor(ctx context.Context, rule Rule) (Counts, error) {
 		return Counts{}, nil
 	}
 	now := time.Now().UTC()
-	_, counts, err := e.scanAndBucket(ctx, rule.Spec, services, now, now.Add(-rule.Spec.Lookback()), now)
+	if p, ok, err := e.stateStore().loadProgress(ctx, rule.ID); err == nil && ok &&
+		p.Definition == ruleDefinition(rule, services) && now.Sub(p.ScannedUntil) <= 3*e.interval+overlap {
+		if c, err := e.stateStore().storedCounts(ctx, rule.ID, now.Add(-rule.Spec.Lookback())); err == nil {
+			return c, nil
+		}
+	}
+	_, counts, err := e.scanAndBucket(ctx, rule, services, now, now.Add(-rule.Spec.Lookback()), now)
 	return counts, err
 }
 
 // Completion states of one trace against one rule, as a reader sees
 // them: the evaluator's own states (completed, pending, delayed) plus
-// not_started, a trace that never emitted the rule's start span, which
-// the rule therefore does not follow.
+// not_started, a trace the rule does not follow: it never emitted the
+// rule's start span, or ran in an environment the rule does not cover.
 const (
 	StatusComplete   = "complete"
 	StatusWaiting    = "waiting"
@@ -514,7 +613,8 @@ type TraceStatus struct {
 // state of the rows it already has.
 //
 // A trace with no span on the integration's services in the window
-// reads not_started, as does one without the start span of a gated rule.
+// reads not_started, as does one without the start span of a gated rule
+// and one of an environment the rule does not cover.
 func (e *Evaluator) StatusOf(ctx context.Context, rule Rule, traceIDs []string, from time.Time) (map[string]TraceStatus, error) {
 	out := make(map[string]TraceStatus, len(traceIDs))
 	if len(traceIDs) == 0 {
@@ -541,6 +641,9 @@ func (e *Evaluator) StatusOf(ctx context.Context, rule Rule, traceIDs []string, 
 		return nil, err
 	}
 	for _, a := range aggs {
+		if !rule.Covers(a.Environment) {
+			continue
+		}
 		out[a.TraceID] = statusOf(rule, a, now)
 	}
 	return out, nil
@@ -607,6 +710,9 @@ type traceAgg struct {
 	// Environment is the trace's telemetry environment, "" when its
 	// spans named none.
 	Environment string
+	// raw is the per-span sightings the stages were folded from, which
+	// the incremental evaluator stores and merges.
+	raw sightings
 }
 
 // sightings is one trace's first-seen timestamp and presence of every
@@ -700,17 +806,20 @@ func appendSpanColumns(sb *strings.Builder, args []any, stages []EffectiveStage)
 	return args
 }
 
-// scanAndBucket scans the gated traces in [from, to] and buckets them as
-// of `now`, returning the delayed classifications plus the full counts.
-func (e *Evaluator) scanAndBucket(ctx context.Context, spec RuleSpec, services []string, now, from, to time.Time) ([]TraceClassification, Counts, error) {
-	aggs, err := e.scanTraces(ctx, spec, services, from, to, nil)
+// scanAndBucket scans the gated traces in [from, to] and buckets those of
+// the rule's environments as of `now`, returning the delayed classifications plus the full counts.
+func (e *Evaluator) scanAndBucket(ctx context.Context, rule Rule, services []string, now, from, to time.Time) ([]TraceClassification, Counts, error) {
+	aggs, err := e.scanTraces(ctx, rule.Spec, services, from, to, nil)
 	if err != nil {
 		return nil, Counts{}, err
 	}
 	var delayed []TraceClassification
 	var counts Counts
 	for _, a := range aggs {
-		c := classify(spec, a, now)
+		if !rule.Covers(a.Environment) {
+			continue
+		}
+		c := classify(rule.Spec, a, now)
 		switch c.State {
 		case StateCompleted:
 			counts.Completed++
@@ -724,6 +833,15 @@ func (e *Evaluator) scanAndBucket(ctx context.Context, spec RuleSpec, services [
 	return delayed, counts, nil
 }
 
+// traceEnvironment is a trace's environment, read per TraceId. One trace
+// runs in one environment; max() prefers a named one over a span that
+// carried none. Read through the cell's environment setting (its key and
+// aliases), as every other environment read is, so the label matches what
+// the environment picker offers.
+func traceEnvironment() string {
+	return "max(" + store.EnvironmentExprIn(store.SpansPrimaryMap) + ")"
+}
+
 // scanTraces runs the per-stage GROUP BY TraceId query. For a gated rule
 // the HAVING clause drops every trace that doesn't carry the start span,
 // so only the integration's own traces are returned.
@@ -732,6 +850,15 @@ func (e *Evaluator) scanAndBucket(ctx context.Context, spec RuleSpec, services [
 // without the start span, so a caller can tell "not one of this rule's
 // messages" from "not found".
 func (e *Evaluator) scanTraces(ctx context.Context, spec RuleSpec, services []string, from, to time.Time, traceIDs []string) ([]traceAgg, error) {
+	return e.scanTracesIn(ctx, spec, services, from, to, traceIDs, false)
+}
+
+// scanTracesIn is scanTraces with a window mode for the incremental
+// evaluator: every trace with one of the rule's spans in [from, to], with
+// or without the start span there (a message that started before the
+// window reaches its stages inside it), reading only the rule's spans
+// when it is gated.
+func (e *Evaluator) scanTracesIn(ctx context.Context, spec RuleSpec, services []string, from, to time.Time, traceIDs []string, window bool) ([]traceAgg, error) {
 	stages := spec.EffectiveStages()
 	gated := spec.Gated()
 
@@ -747,15 +874,18 @@ func (e *Evaluator) scanTraces(ctx context.Context, spec RuleSpec, services []st
 	args = appendSpanColumns(&sb, args, stages)
 	sb.WriteString(", min(Timestamp) AS trace_min")
 	sb.WriteString(", max(Timestamp) AS last_span")
-	// One trace runs in one environment; max() prefers a named one over a
-	// span that carried none. Read through the cell's environment setting
-	// (its key and aliases), as every other environment read is, so the
-	// label matches what the environment picker offers.
-	sb.WriteString(", max(" + store.EnvironmentExprIn(store.SpansPrimaryMap) + ") AS env")
+	sb.WriteString(", " + traceEnvironment() + " AS env")
 	fmt.Fprintf(&sb, " FROM traces WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (%s)", qPlaceholders(len(services)))
 	args = append(args, from, to)
 	for _, s := range services {
 		args = append(args, s)
+	}
+	if window && gated && len(traceIDs) == 0 {
+		names := spanNamesOf(spec)
+		fmt.Fprintf(&sb, " AND SpanName IN (%s)", qPlaceholders(len(names)))
+		for _, n := range names {
+			args = append(args, n)
+		}
 	}
 	if len(traceIDs) > 0 {
 		// For a gated rule only its own spans matter: the start span is
@@ -778,7 +908,7 @@ func (e *Evaluator) scanTraces(ctx context.Context, spec RuleSpec, services []st
 		}
 	}
 	sb.WriteString(" GROUP BY TraceId")
-	if gated && len(traceIDs) == 0 {
+	if gated && len(traceIDs) == 0 && !window {
 		// The start-span gate: only traces carrying the start span are
 		// evaluated/counted as this integration's messages.
 		sb.WriteString(" HAVING has_start")
@@ -804,6 +934,7 @@ func (e *Evaluator) scanTraces(ctx context.Context, spec RuleSpec, services []st
 			return nil, err
 		}
 		a.foldStages(stages, sp)
+		a.raw = sp
 		out = append(out, a)
 	}
 	return out, rows.Err()
@@ -922,7 +1053,7 @@ type DryRunResult struct {
 	// span, or every trace of the services when it has none.
 	Traces int `json:"traces"`
 	// TracesOnServices is every trace of the integration's services in
-	// the window, so a start span no trace carries shows as 0 of N.
+	// the window, in the environments the rule covers, so a start span no trace carries shows as 0 of N.
 	TracesOnServices int           `json:"traces_on_services"`
 	Completed        int           `json:"completed"`
 	Pending          int           `json:"pending"`
@@ -934,27 +1065,27 @@ type DryRunResult struct {
 
 // DryRun evaluates a draft rule over [from, to] on the given services
 // without firing anything.
-func (e *Evaluator) DryRun(ctx context.Context, spec RuleSpec, services []string, from, to time.Time) (DryRunResult, error) {
+func (e *Evaluator) DryRun(ctx context.Context, spec RuleSpec, scope EnvironmentScope, services []string, from, to time.Time) (DryRunResult, error) {
 	stages := spec.EffectiveStages()
 	res := DryRunResult{From: from, To: to, ReachedStage: make([]int, len(stages)), DelayedAtStage: make([]int, len(stages)), Samples: []DryRunTrace{}}
 	if len(services) == 0 {
 		return res, nil
 	}
-	var total uint64
-	if err := e.ch.QueryRow(ctx,
-		fmt.Sprintf("SELECT toUInt64(uniq(TraceId)) FROM traces WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (%s)", qPlaceholders(len(services))),
-		append([]any{from, to}, stringsAsAny(services)...)...,
-	).Scan(&total); err != nil {
-		return res, fmt.Errorf("clickhouse query: %w", err)
+	total, err := e.tracesOnServices(ctx, scope, services, from, to)
+	if err != nil {
+		return res, err
 	}
-	res.TracesOnServices = int(total)
+	res.TracesOnServices = total
 	aggs, err := e.scanTraces(ctx, spec, services, from, to, nil)
 	if err != nil {
 		return res, err
 	}
 	now := time.Now().UTC()
-	res.Traces = len(aggs)
 	for _, a := range aggs {
+		if !scope.Covers(a.Environment) {
+			continue
+		}
+		res.Traces++
 		for i := range stages {
 			if i < len(a.HasStage) && a.HasStage[i] {
 				res.ReachedStage[i]++
@@ -977,6 +1108,39 @@ func (e *Evaluator) DryRun(ctx context.Context, spec RuleSpec, services []string
 		}
 	}
 	return res, nil
+}
+
+// tracesOnServices counts the services' traces in the window, of the
+// environments scope covers. Which of them are production is the cell's
+// setting, not ClickHouse's, so a scoped count reads one row per
+// environment and adds up the covered ones.
+func (e *Evaluator) tracesOnServices(ctx context.Context, scope EnvironmentScope, services []string, from, to time.Time) (int, error) {
+	where := fmt.Sprintf("FROM traces WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (%s)", qPlaceholders(len(services)))
+	args := append([]any{from, to}, stringsAsAny(services)...)
+	if scope.EnvironmentMode != EnvironmentOnly {
+		var total uint64
+		if err := e.ch.QueryRow(ctx, "SELECT toUInt64(uniq(TraceId)) "+where, args...).Scan(&total); err != nil {
+			return 0, fmt.Errorf("clickhouse query: %w", err)
+		}
+		return int(total), nil
+	}
+	rows, err := e.ch.Query(ctx, "SELECT env, toUInt64(count()) FROM (SELECT TraceId, "+traceEnvironment()+" AS env "+where+" GROUP BY TraceId) GROUP BY env", args...)
+	if err != nil {
+		return 0, fmt.Errorf("clickhouse query: %w", err)
+	}
+	defer rows.Close()
+	total := 0
+	for rows.Next() {
+		var env string
+		var n uint64
+		if err := rows.Scan(&env, &n); err != nil {
+			return 0, err
+		}
+		if scope.Covers(env) {
+			total += int(n)
+		}
+	}
+	return total, rows.Err()
 }
 
 func stringsAsAny(in []string) []any {

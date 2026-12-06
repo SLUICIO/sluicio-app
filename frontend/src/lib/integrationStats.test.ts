@@ -34,7 +34,7 @@ describe("prioritise", () => {
 });
 
 describe("fillStatsInBatches", () => {
-  it("asks one batch at a time, in order", async () => {
+  it("asks one batch at a time, in order, when told to", async () => {
     const asked: string[][] = [];
     const done: string[][] = [];
     let inFlight = 0;
@@ -51,10 +51,42 @@ describe("fillStatsInBatches", () => {
       },
       { isCurrent: () => true, stats: () => {}, done: (b) => done.push(b) },
       2,
+      1,
     );
     expect(asked).toEqual([["a", "b"], ["c", "d"], ["e"]]);
     expect(done).toEqual(asked);
     expect(maxInFlight).toBe(1);
+  });
+
+  it("keeps a few batches in flight, started in order", async () => {
+    const asked: string[][] = [];
+    const done: string[][] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const release: (() => void)[] = [];
+    const pass = fillStatsInBatches(
+      ["a", "b", "c", "d", "e", "f", "g"],
+      async (batch) => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        asked.push(batch);
+        await new Promise<void>((r) => release.push(r));
+        inFlight--;
+        return batch.map((id) => ({ id }) as IntegrationStats);
+      },
+      { isCurrent: () => true, stats: () => {}, done: (b) => done.push(b) },
+      2,
+      3,
+    );
+    // Let every in-flight batch answer until the pass is through.
+    while (done.length < 4) {
+      await new Promise((r) => setTimeout(r, 0));
+      release.splice(0).forEach((r) => r());
+    }
+    await pass;
+    expect(asked).toEqual([["a", "b"], ["c", "d"], ["e", "f"], ["g"]]);
+    expect(maxInFlight).toBe(3);
+    expect(done).toHaveLength(4);
   });
 
   it("reports a failed batch done without stats and carries on", async () => {

@@ -76,3 +76,6 @@ drafts/
 posts/
 sluicio-content-calendar.xlsx
 .~lock.*
+
+# Load-test results (deploy/loadtest): measurements go in a report, not the repository.
+/loadtest-results/

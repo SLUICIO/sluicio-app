@@ -70,6 +70,7 @@ import (
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/envctx"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/envrole"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/erroracks"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/errordays"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/errornotify"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/eventsubs"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/facetmappings"
@@ -90,6 +91,7 @@ import (
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/payloadlinks"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/proposals"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/retention"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/rollup"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/schemas"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/servicefacets"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/servicemeta"
@@ -339,6 +341,8 @@ func main() {
 	}
 
 	chStore := store.New(chConn)
+	// The open-error history's finished days outlive a restart.
+	chStore.SetErrorDays(errordays.PG{Pool: pg})
 	// cell-api's own loopback base, for the HTTP MCP endpoint's self-dispatch.
 	selfAddr := env.String("CELL_API_ADDR", ":8081")
 	selfPort := selfAddr[strings.LastIndex(selfAddr, ":")+1:]
@@ -423,13 +427,19 @@ func main() {
 	// reads must still be org-filtered like request reads. Request-path
 	// reconciles (handlers call RunOnce) use the request org via the
 	// middleware-stamped context instead.
-	bgCtx := imclickhouse.WithOrgFilter(ctx, integrations.DefaultOrgID.String())
+	//
+	// They also run as background work, one thread each: measured on a
+	// small cell, page reads that overlapped one of these loops were about
+	// nine times slower than those that did not, with the server under one
+	// busy core on average.
+	bgCtx := imclickhouse.WithBackground(imclickhouse.WithOrgFilter(ctx, integrations.DefaultOrgID.String()))
 
 	catalogReconciler := catalog.NewReconciler(
 		catalogStore, integrationStore, chStore, identityStore, integrations.DefaultOrgID,
 		logger, 30*time.Second, 90*24*time.Hour,
 	)
 	handlers.CatalogReconciler = catalogReconciler
+	catalogReconciler.Watermarks = catalogStore
 	// Announce first-time service discoveries to event subscriptions.
 	// handlers.Events is assigned a few lines below, well before the
 	// reconciler's first 30s tick; the closure reads it per call.
@@ -466,6 +476,28 @@ func main() {
 		store.SetEnvironmentConfig(store.EnvironmentConfig{Key: te.Key, Aliases: te.Aliases})
 		envrole.Set(envrole.Config{Roles: te.Roles})
 	}
+	// A configured environment key is materialized so reads need not open
+	// the attribute maps (#47). The pass recomputes stored data when the key
+	// changes and switches reads over once that is done; until then they
+	// read the maps. Cheap when nothing changed, so it simply runs often.
+	go func() {
+		ready := false
+		for {
+			ok, err := chStore.SyncEnvironmentColumns(ctx)
+			switch {
+			case err != nil:
+				logger.Warn("environment columns not synced; reads use the attribute maps", "err", err)
+			case ok && !ready:
+				logger.Info("environment key read from its materialized columns")
+			}
+			ready = ok
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(30 * time.Second):
+			}
+		}
+	}()
 
 	// Two windows, not one (issue #26). The pass PROFILES fourteen days,
 	// which bounds a ClickHouse read that runs every FacetInterval; a
@@ -484,6 +516,35 @@ func main() {
 	}
 	go catalogReconciler.Run(bgCtx)
 	logger.Info("catalog reconciler started")
+
+	// Every integration's traffic per hour, so a day or a week on the list
+	// and the dashboard reads hours instead of spans (internal/rollup).
+	rollupWorker := &rollup.Worker{
+		CH: chStore, State: rollup.PGState{Pool: pg}, Org: integrations.DefaultOrgID, Log: logger,
+		Retention: catalogReconciler.FacetRetention,
+		Scopes: func(ctx context.Context) ([]rollup.Scope, error) {
+			scopes, err := handlers.IntegrationScopes(ctx, integrations.DefaultOrgID)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]rollup.Scope, 0, len(scopes))
+			for _, sc := range scopes {
+				out = append(out, rollup.Scope{ID: sc.ID, Services: sc.Services, Groups: sc.Groups})
+			}
+			return out, nil
+		},
+		Busy: imclickhouse.PagesBusy,
+	}
+	// ROLLUP_INTERVAL shortens the tick for the nightly performance gate
+	// (deploy/loadtest): a fresh cell rebuilds its history a few
+	// integration-days a tick, and at a minute a tick a week of 32
+	// integrations takes the better part of an hour, while the open errors
+	// read the part not yet rolled from spans. Logged when set.
+	if d := envDuration("ROLLUP_INTERVAL", 0); d > 0 {
+		rollupWorker.Interval = d
+		logger.Warn("rollup tick shortened from the shipped default", "interval", d, "default", time.Minute)
+	}
+	go rollupWorker.Run(bgCtx)
 
 	// Background alerting: evaluate metric rules and deliver firings to
 	// channels. Shares the ClickHouse + Postgres stores; stops with ctx.
@@ -1014,7 +1075,7 @@ func main() {
 	// inside the auth wrap. It also sits in FRONT of the password-reset
 	// and MFA gates — a caller in a loop should be shed before doing any
 	// per-request work, not after.
-	inner := handlers.RateLimit(handlers.EnforcePasswordReset(handlers.EnforceMFAEnrollment(api.WithEnvironmentParam(mux))))
+	inner := handlers.RateLimit(handlers.EnforcePasswordReset(handlers.EnforceMFAEnrollment(api.WithEnvironmentParam(api.TagClickHouseQueries(mux)))))
 	authed := handlers.AuthMW.Wrap([]string{
 		// Liveness/readiness for orchestrators (Kubernetes probes can't
 		// authenticate). Returns only {"status":"ok"}.
@@ -1190,17 +1251,28 @@ type environmentListerAdapter struct {
 type environmentListing struct {
 	envs []string
 	at   time.Time
+	// signals are the environments of the integration's logs and metrics,
+	// kept for longer than the rest (environmentSignalsTTL).
+	signals   []string
+	signalsAt time.Time
 }
 
 const environmentListingTTL = 5 * time.Minute
 
+// environmentSignalsTTL is how long the environments of an integration's
+// logs and metrics are kept. Spans name nearly every environment an
+// integration runs in and come from the minute rollups at a few rows a
+// minute; logs and metrics are read from the tables themselves, a day of
+// them, and an environment that sends only logs or metrics is rare.
+const environmentSignalsTTL = 30 * time.Minute
+
 func (a *environmentListerAdapter) IntegrationEnvironments(ctx context.Context, id uuid.UUID) ([]string, error) {
 	a.mu.Lock()
-	if c, ok := a.cache[id]; ok && time.Since(c.at) < environmentListingTTL {
-		a.mu.Unlock()
+	c, cached := a.cache[id]
+	a.mu.Unlock()
+	if cached && time.Since(c.at) < environmentListingTTL {
 		return c.envs, nil
 	}
-	a.mu.Unlock()
 
 	set := map[string]bool{}
 	declared, err := a.integs.DeclaredEnvironmentsFor(ctx, id)
@@ -1214,14 +1286,37 @@ func (a *environmentListerAdapter) IntegrationEnvironments(ctx context.Context, 
 	if err != nil {
 		return nil, err
 	}
+	next := environmentListing{signals: c.signals, signalsAt: c.signalsAt}
 	if len(svcs) > 0 {
 		now := time.Now()
-		vols, err := a.s.EnvironmentsIn(ctx, svcs, groups, now.Add(-24*time.Hour), now)
+		from := now.Add(-24 * time.Hour)
+		spans, ok, err := a.s.RolledEnvironments(ctx, store.IntegrationSlice{Key: id.String(), Services: svcs, Groups: groups}, from, now)
 		if err != nil {
 			return nil, err
 		}
-		for _, v := range vols {
-			set[v.Environment] = true
+		if ok {
+			for _, e := range spans {
+				set[e] = true
+			}
+			if !cached || time.Since(c.signalsAt) >= environmentSignalsTTL {
+				if next.signals, err = a.s.SignalEnvironments(ctx, svcs, groups, from, now); err != nil {
+					return nil, err
+				}
+				next.signalsAt = now
+			}
+			for _, e := range next.signals {
+				set[e] = true
+			}
+		} else {
+			// Not rolled up yet (a new integration, a changed definition):
+			// every signal from the tables.
+			vols, err := a.s.EnvironmentsIn(ctx, svcs, groups, from, now)
+			if err != nil {
+				return nil, err
+			}
+			for _, v := range vols {
+				set[v.Environment] = true
+			}
 		}
 	}
 	envs := make([]string, 0, len(set))
@@ -1229,11 +1324,12 @@ func (a *environmentListerAdapter) IntegrationEnvironments(ctx context.Context, 
 		envs = append(envs, e)
 	}
 	sort.Strings(envs)
+	next.envs, next.at = envs, time.Now()
 	a.mu.Lock()
 	if a.cache == nil {
 		a.cache = map[uuid.UUID]environmentListing{}
 	}
-	a.cache[id] = environmentListing{envs: envs, at: time.Now()}
+	a.cache[id] = next
 	a.mu.Unlock()
 	return envs, nil
 }

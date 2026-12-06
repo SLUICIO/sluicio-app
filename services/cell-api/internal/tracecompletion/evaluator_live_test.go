@@ -110,7 +110,7 @@ func TestFanOutLive(t *testing.T) {
 
 	// A dry run sees the same: one complete, one stuck at stage 2 waiting
 	// for wms, and how far the traces got.
-	dry, err := e.DryRun(ctx, spec, services, now.Add(-time.Hour), now)
+	dry, err := e.DryRun(ctx, spec, EnvironmentScope{}, services, now.Add(-time.Hour), now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,8 +122,25 @@ func TestFanOutLive(t *testing.T) {
 	// A start span no trace carries follows nothing, out of the two there.
 	wrong := spec
 	wrong.StartSpanName = "Pipeline.process orders"
-	if dry, err := e.DryRun(ctx, wrong, services, now.Add(-time.Hour), now); err != nil || dry.Traces != 0 || dry.TracesOnServices != 2 {
+	if dry, err := e.DryRun(ctx, wrong, EnvironmentScope{}, services, now.Add(-time.Hour), now); err != nil || dry.Traces != 0 || dry.TracesOnServices != 2 {
 		t.Errorf("wrong start span: %+v %v", dry, err)
+	}
+
+	// Scoped to production, only the stuck trace is there, counted among
+	// production's own traces; scoped to test, nothing is.
+	for env, want := range map[string]int{"production": 1, "test": 0} {
+		scope := EnvironmentScope{EnvironmentOnly, []string{env}}
+		dry, err := e.DryRun(ctx, spec, scope, services, now.Add(-time.Hour), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dry.Traces != want || dry.TracesOnServices != want || dry.Delayed != want || dry.Completed != 0 {
+			t.Errorf("dry run for %s: %+v, want %d delayed", env, dry, want)
+		}
+		delayed, _, err := e.scanAndBucket(ctx, Rule{Spec: spec, EnvironmentScope: scope}, services, now, now.Add(-time.Hour), now)
+		if err != nil || len(delayed) != want {
+			t.Errorf("evaluated for %s: %+v %v, want %d delayed", env, delayed, err, want)
+		}
 	}
 
 	// The late-arrival query: the stuck trace is not closed, and a
@@ -139,7 +156,7 @@ func TestFanOutLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	stage := spec.EffectiveStages()[1]
-	closed, err := e.findClosedTraces(ctx, stage, services, []string{both, stuck})
+	closed, err := e.findClosedTraces(ctx, stage, services, []string{both, stuck}, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,5 +165,13 @@ func TestFanOutLive(t *testing.T) {
 	}
 	if at, ok := closed[both]; !ok || at.Sub(start.Add(3*time.Second)).Abs() > time.Millisecond {
 		t.Errorf("the delivered trace is closed at its last loader: %v %v", at, ok)
+	}
+	// Bounded as the sweep bounds it: from before the trace, the same;
+	// from after its spans, nothing.
+	if bounded, err := e.findClosedTraces(ctx, stage, services, []string{both, stuck}, start.Add(-time.Hour)); err != nil || len(bounded) != len(closed) {
+		t.Errorf("bounded from before the trace: %v (err %v), want %v", bounded, err, closed)
+	}
+	if late, err := e.findClosedTraces(ctx, stage, services, []string{both, stuck}, start.Add(time.Hour)); err != nil || len(late) != 0 {
+		t.Errorf("bounded from after the trace: %v (err %v), want none", late, err)
 	}
 }

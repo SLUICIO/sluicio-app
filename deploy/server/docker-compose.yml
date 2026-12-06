@@ -47,9 +47,10 @@ services:
 
   clickhouse:
     image: clickhouse/clickhouse-server:24.8
-    # ClickHouse's own log tables are not telemetry and nothing deletes
-    # them by default; this writes deploy/clickhouse/sluicio-logs.xml (kept
-    # inline so the file stays self-contained) before the server starts.
+    # Sluicio's ClickHouse configuration (deploy/clickhouse/README.md): limits on
+    # ClickHouse's own log tables, and insert and merge memory that fits a
+    # small box. Kept inline so the file stays self-contained; this writes it
+    # before the server starts.
     entrypoint: ["/bin/sh", "-c", "printf '%s' \"$$SLUICIO_CLICKHOUSE_CONFIG\" > /etc/clickhouse-server/config.d/sluicio.xml && exec /entrypoint.sh"]
     restart: unless-stopped
     ulimits:
@@ -79,6 +80,10 @@ services:
             <query_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl></query_log>
             <part_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl></part_log>
             <error_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl></error_log>
+            <merge_tree>
+                <max_compress_block_size>262144</max_compress_block_size>
+                <vertical_merge_algorithm_min_rows_to_activate>1</vertical_merge_algorithm_min_rows_to_activate>
+            </merge_tree>
         </clickhouse>
     ports:
       - "127.0.0.1:8123:8123"   # HTTP — used by Sluicio's Go services

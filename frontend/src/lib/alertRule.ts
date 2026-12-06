@@ -5,7 +5,7 @@
 // rules, so a rule's condition + signal badge read identically wherever
 // it shows up.
 
-import type { AlertRule } from "../api/types";
+import type { AlertRule, AlertRuleInput } from "../api/types";
 
 const OP_GLYPH: Record<string, string> = { gt: ">", gte: "≥", lt: "<", lte: "≤", eq: "=", neq: "≠" };
 
@@ -83,4 +83,41 @@ export function alertSignalLabel(signal: string): string | null {
   if (signal === "log") return "log";
   if (signal === "trace") return "trace";
   return null;
+}
+
+// alertRuleInput is a rule as it is, in the shape PUT /alert-rules takes.
+// That route replaces the whole rule rather than merging, so a field left
+// out of the request is cleared: a switch that only turns a check off has
+// to send everything else back. Spread it and override what changes.
+export function alertRuleInput(rule: AlertRule): AlertRuleInput {
+  const signal = rule.signal === "log" ? "log" : rule.signal === "trace" ? "trace" : "metric";
+  return {
+    name: rule.name,
+    description: rule.description,
+    runbook: rule.runbook,
+    severity: rule.severity,
+    enabled: rule.enabled,
+    channel_ids: rule.channel_ids,
+    signal,
+    // Only the spec of its own signal: another would be validated too.
+    spec: signal === "metric" ? rule.spec : undefined,
+    log_spec: signal === "log" ? rule.log_spec : undefined,
+    trace_error_spec: signal === "trace" ? rule.trace_error_spec : undefined,
+    trace_latency_spec: signal === "trace" ? rule.trace_latency_spec : undefined,
+    trace_volume_spec: signal === "trace" ? rule.trace_volume_spec : undefined,
+    trace_attribute_spec: signal === "trace" ? rule.trace_attribute_spec : undefined,
+    service_name: rule.service_name,
+    integration_id: rule.integration_id,
+    system_id: rule.system_id,
+    group_id: rule.group_id,
+    title_template: rule.title_template,
+    body_template: rule.body_template,
+    notification_config: rule.notification_config,
+    source: rule.source,
+    display_on_service: rule.display_on_service,
+    unit: rule.unit,
+    resolve_mode: rule.resolve_mode,
+    environment_mode: rule.environment_mode,
+    environments: rule.environments,
+  };
 }

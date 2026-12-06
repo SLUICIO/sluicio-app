@@ -12,7 +12,7 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 )
 
-// switchedOffLogs are the system log tables deploy/clickhouse/sluicio-logs.xml
+// switchedOffLogs are the system log tables deploy/clickhouse/sluicio.xml
 // turns off: they only help debug ClickHouse itself, and at its defaults
 // they grow by gigabytes a week.
 var switchedOffLogs = []string{

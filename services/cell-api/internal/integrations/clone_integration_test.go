@@ -126,6 +126,7 @@ func TestCloneAccountsForEveryColumnAndTable(t *testing.T) {
 		"group_access_policies":       "copied for an admin only",
 		"integration_services":        "never: the reconciler derives it from the matchers",
 		"integration_detected_facets": "never: detected from the clone's own telemetry",
+		"integration_rollup_state":    "never: the rollup job builds the clone's own hours from its own definition",
 		"dashboard_items":             "never: they belong to other people's dashboards",
 	}
 

@@ -402,7 +402,9 @@ func (h *Handlers) sliceOpenErrors(r *http.Request, tr TimeRange, visible []Serv
 		}
 		slices = append(slices, integrationSlice(id, names, ms, modes[id]))
 	}
-	stats := h.sliceStats(ctx, slices, tr.From, tr.To, h.errorAcks(ctx, orgID), true)
+	// Shared between viewers of the page for a 240th of the window: it
+	// only shows these numbers.
+	stats := h.sliceStatsShared(ctx, slices, tr.From, tr.To, h.errorAcks(ctx, orgID), true)
 	if stats == nil {
 		return map[string]*UnhealthyErrorService{}
 	}

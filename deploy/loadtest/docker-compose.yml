@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# A throwaway cell for load tests (deploy/loadtest/README.md): the
+# branch's cell-api and cell-ingest with their data stores, on ports of
+# their own and under a project name of their own, so it never touches a
+# development cell. ClickHouse and cell-api are held to a share of a small
+# host, roughly what one of two cells on a 4 vCPU / 7.5 GB box gets.
+# Change the limits with LOAD_CH_CPUS, LOAD_CH_MEMORY, LOAD_API_CPUS,
+# LOAD_API_MEMORY, LOAD_INGEST_CPUS and LOAD_INGEST_MEMORY, and the host
+# ports with LOAD_PG_PORT, LOAD_CH_HTTP_PORT, LOAD_CH_PORT, LOAD_API_PORT
+# and LOAD_INGEST_PORT, so a second stack (the nightly gate's, under a
+# project name of its own) can run beside a long measurement.
+#
+#   podman compose -p sluicio-load -f deploy/loadtest/docker-compose.yml up -d --build
+#
+# No restart policy: a load-test cell runs while someone watches it.
+
+name: sluicio-load
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: controlplane
+      POSTGRES_USER: controlplane
+      POSTGRES_PASSWORD: controlplane
+    ports:
+      - "${LOAD_PG_PORT:-15433}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    entrypoint: ["/bin/sh", "-c", "printf '%s' \"$$SLUICIO_CLICKHOUSE_CONFIG\" > /etc/clickhouse-server/config.d/sluicio.xml && exec /entrypoint.sh"]
+    cpus: ${LOAD_CH_CPUS:-2}
+    mem_limit: ${LOAD_CH_MEMORY:-3g}
+    environment:
+      CLICKHOUSE_DB: telemetry
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      # The development compose file's settings, with the query log kept:
+      # it is what a load test measures.
+      SLUICIO_CLICKHOUSE_CONFIG: |
+        <clickhouse>
+            <logger><level>warning</level></logger>
+            <text_log remove="1"/>
+            <trace_log remove="1"/>
+            <metric_log remove="1"/>
+            <asynchronous_metric_log remove="1"/>
+            <processors_profile_log remove="1"/>
+            <query_thread_log remove="1"/>
+            <query_views_log remove="1"/>
+            <opentelemetry_span_log remove="1"/>
+            <session_log remove="1"/>
+            <query_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl><flush_interval_milliseconds>2000</flush_interval_milliseconds></query_log>
+            <part_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl></part_log>
+            <error_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl></error_log>
+        </clickhouse>
+    ports:
+      - "${LOAD_CH_HTTP_PORT:-18123}:8123"
+      - "${LOAD_CH_PORT:-19000}:9000"
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+
+  cell-api:
+    build:
+      context: ../..
+      dockerfile: services/cell-api/Dockerfile
+    depends_on: [postgres, clickhouse]
+    restart: on-failure
+    cpus: ${LOAD_API_CPUS:-1}
+    mem_limit: ${LOAD_API_MEMORY:-1g}
+    environment:
+      POSTGRES_DSN: postgres://controlplane:controlplane@postgres:5432/controlplane?sslmode=disable
+      CLICKHOUSE_ENDPOINT: clickhouse:9000
+      CLICKHOUSE_DATABASE: telemetry
+      CELL_API_ADDR: ":8081"
+      SLUICIO_APP_URL: http://localhost:15173
+      # A licence lifts retention past the free cap to the month a
+      # customer cell keeps. loadtest.sh passes it in from the file named
+      # by LOAD_LICENSE_ENV_FILE; unset, the cell runs as Community.
+      SLUICIO_LICENSE_KEY: ${SLUICIO_LICENSE_KEY:-}
+      # The nightly gate shortens the rollup tick (loadtest.sh gate), so a
+      # fresh cell's rollups have rebuilt the week before it measures.
+      ROLLUP_INTERVAL: ${LOAD_ROLLUP_INTERVAL:-}
+    ports:
+      - "${LOAD_API_PORT:-18081}:8081"
+
+  # The history is written straight into ClickHouse; live traffic in a
+  # ramp (ramp.sh) comes through here, as a customer's collectors send it.
+  cell-ingest:
+    build:
+      context: ../..
+      dockerfile: services/cell-ingest/Dockerfile
+    depends_on: [postgres, clickhouse]
+    restart: on-failure
+    cpus: ${LOAD_INGEST_CPUS:-1}
+    mem_limit: ${LOAD_INGEST_MEMORY:-512m}
+    environment:
+      POSTGRES_DSN: postgres://controlplane:controlplane@postgres:5432/controlplane?sslmode=disable
+      CLICKHOUSE_ENDPOINT: clickhouse:9000
+      CLICKHOUSE_DATABASE: telemetry
+      CELL_INGEST_ADDR: ":4318"
+      INGEST_ALLOW_ANONYMOUS: "true"
+    ports:
+      - "${LOAD_INGEST_PORT:-14318}:4318"
+
+volumes:
+  postgres_data:
+  clickhouse_data:

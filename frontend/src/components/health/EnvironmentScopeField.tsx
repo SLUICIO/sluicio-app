@@ -3,7 +3,9 @@
 // Which environments a check bound to an integration watches (issue
 // #40). By default each environment separately, each with its own alert,
 // so a backlog in test neither pages as production nor hides behind an
-// empty production queue; or only the environments listed.
+// empty production queue; or only the environments listed. A
+// trace-completion rule (perMessage) has the same choice, but judges one
+// message at a time, so there is nothing to evaluate separately.
 
 import { useState } from "react";
 import type { AlertRule } from "../../api/types";
@@ -16,10 +18,16 @@ export interface EnvScope {
   environments: string[];
 }
 
-export function initialEnvScope(rule: AlertRule | null | undefined): EnvScope {
+export function initialEnvScope(rule: Pick<AlertRule, "environment_mode" | "environments"> | null | undefined): EnvScope {
   return rule?.environment_mode === "only"
     ? { mode: "only", environments: rule.environments ?? [] }
     : { mode: "each", environments: [] };
+}
+
+/** The scope in a list of rules: "" for every environment, else "Only test, production". */
+export function envScopeLabel(rule: Pick<AlertRule, "environment_mode" | "environments">): string {
+  if (rule.environment_mode !== "only") return "";
+  return `Only ${(rule.environments ?? []).map(environmentLabel).join(", ")}`;
 }
 
 /** The rule fields, for a check bound to an integration only. */
@@ -35,11 +43,13 @@ export default function EnvironmentScopeField({
   integrationId,
   value,
   onChange,
+  perMessage = false,
 }: {
   scope: CheckScope;
   integrationId: string;
   value: EnvScope;
   onChange: (v: EnvScope) => void;
+  perMessage?: boolean;
 }) {
   const envs = useIntegrationEnvironments(scope === "integration" ? integrationId : undefined);
   const [draft, setDraft] = useState("");
@@ -60,7 +70,7 @@ export default function EnvironmentScopeField({
       <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 13.5 }}>
         <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <input type="radio" name="check-env-mode" checked={value.mode === "each"} onChange={() => onChange({ ...value, mode: "each" })} />
-          Each environment separately
+          {perMessage ? "All environments" : "Each environment separately"}
         </label>
         <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <input type="radio" name="check-env-mode" checked={value.mode === "only"} onChange={() => onChange({ ...value, mode: "only" })} />
@@ -95,10 +105,14 @@ export default function EnvironmentScopeField({
       )}
       <div className="muted" style={{ fontSize: 11.5, marginTop: 4 }}>
         {value.mode === "each"
-          ? "Evaluated once per environment of the integration, each with its own alert naming its environment. Telemetry with no environment is its own group."
+          ? perMessage
+            ? "Messages of every environment are followed. A delayed one alerts on its own, naming its environment."
+            : "Evaluated once per environment of the integration, each with its own alert naming its environment. Telemetry with no environment is its own group."
           : value.environments.length === 0
             ? "Pick at least one environment."
-            : "Evaluated for the listed environments only, each with its own alert."}
+            : perMessage
+              ? "Only messages of these environments are followed. The start span still decides what counts as a message in every environment."
+              : "Evaluated for the listed environments only, each with its own alert."}
       </div>
     </div>
   );

@@ -36,6 +36,11 @@ export function productionToOpen(envs: IntegrationEnvironment[]): string[] {
     .sort();
 }
 
+// How many EnvironmentScopes are mounted (one, or for a moment none or
+// two while React remounts), so leaving the scoped pages clears the
+// environment and a remount does not.
+let mountedScopes = 0;
+
 export default function EnvironmentScope() {
   const [params, setParams] = useSearchParams();
   const integration = useMatch("/integrations/:id/*");
@@ -100,7 +105,19 @@ export default function EnvironmentScope() {
   // During render, not in an effect: the pages below fetch in their own
   // effects, which run before this component's.
   setActiveEnvironments(envs);
-  useEffect(() => () => setActiveEnvironments(null), []);
+  useEffect(() => {
+    mountedScopes++;
+    return () => {
+      mountedScopes--;
+      // Cleared only once no scope is left, after React has finished: in
+      // StrictMode a full page load unmounts and remounts the scope at
+      // once, and clearing in that cleanup left the pages' second run of
+      // their effects reading every environment.
+      queueMicrotask(() => {
+        if (mountedScopes === 0) setActiveEnvironments(null);
+      });
+    };
+  }, []);
   if (needsDefault && settled !== subjectKey) return null;
   return (
     <Fragment key={envs === null ? "\u0000all" : `env:${envs.join("\u0000")}`}>

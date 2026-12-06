@@ -140,6 +140,15 @@ func Open(ctx context.Context, cfg Config) (driver.Conn, error) {
 			"max_bytes_before_external_group_by": maxMem / 2,
 			"max_bytes_before_external_sort":     maxMem / 2,
 			"group_by_overflow_mode":             "throw",
+			// ClickHouse 24.8 crashes (SIGILL, the whole server) on a read
+			// that groups by a constant over a UNION ALL and mixes -Merge
+			// of stored aggregate states with a plain aggregate: exactly the
+			// rollup reads, which name each slice with toString(?) AS k and
+			// sum the span counts beside uniqMerge. Reproduced on every
+			// round of six such reads, and never in 360 runs with this
+			// optimisation off. Grouping by a constant gains nothing worth
+			// a cell.
+			"optimize_group_by_constant_keys": 0,
 		},
 	})
 	if err != nil {

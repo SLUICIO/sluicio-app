@@ -15,12 +15,22 @@ import (
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+
+	imclickhouse "github.com/sluicio/sluicio-app/pkg/clickhouse"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/facetmappings"
 )
 
 // Store exposes the read queries cell-api needs.
 type Store struct {
 	conn driver.Conn
+
+	errorStats   errorStatsCache
+	errorHistory errorHistoryCache
+	series       seriesCache
+	sliceStats   sliceStatCache
+	services     servicesCache
+	rolledAll    rolledAllCache
+	errorDays    ErrorDayStore
 }
 
 // New returns a Store backed by the given ClickHouse connection.
@@ -82,7 +92,25 @@ func (s *Store) ListServices(ctx context.Context, from, to time.Time) ([]Service
 // ListServicesIn is ListServices narrowed to some environments (#40): a
 // service's traffic, errors and last-seen in them alone. None is every
 // environment.
+//
+// The answer is shared with every reader of the same window length,
+// environments and table filter for sharedReadTTL of the window (see
+// servicesCache).
 func (s *Store) ListServicesIn(ctx context.Context, from, to time.Time, envs []string) ([]ServiceRow, error) {
+	key := servicesKey(imclickhouse.TableFilterKey(ctx), from, to, envs)
+	now := time.Now()
+	if rows, ok := s.services.lookup(key, now); ok {
+		return rows, nil
+	}
+	rows, err := s.listServicesIn(ctx, from, to, envs)
+	if err != nil {
+		return nil, err
+	}
+	s.services.store(key, rows, sharedReadTTL(to.Sub(from)), now)
+	return rows, nil
+}
+
+func (s *Store) listServicesIn(ctx context.Context, from, to time.Time, envs []string) ([]ServiceRow, error) {
 	where := "Timestamp >= ? AND Timestamp <= ?"
 	args := []any{from, to}
 	if len(envs) > 0 {
@@ -172,6 +200,36 @@ func (s *Store) DiscoverServices(ctx context.Context, from, to time.Time) ([]Ser
 			return nil, err
 		}
 		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// LateDays returns the UTC days before before whose partitions of traces,
+// logs or metrics received a part since since: telemetry that arrived late
+// for its timestamp (a long job's root span exported when it ends, a
+// collector replaying its buffer after an outage). A finished day only
+// gets new parts when such data lands in it, or a merge or TTL its
+// arrival set off, so this reads part metadata alone, no telemetry.
+func (s *Store) LateDays(ctx context.Context, since, before time.Time) ([]time.Time, error) {
+	rows, err := s.conn.Query(ctx, `
+		SELECT DISTINCT partition
+		FROM system.parts
+		WHERE database = currentDatabase() AND table IN ('traces', 'logs', 'metrics') AND active
+		  AND modification_time >= ? AND partition < ?
+		ORDER BY partition`, since.UTC(), before.UTC().Format("2006-01-02"))
+	if err != nil {
+		return nil, fmt.Errorf("late days: %w", err)
+	}
+	defer rows.Close()
+	var out []time.Time
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		if d, err := time.Parse("2006-01-02", p); err == nil {
+			out = append(out, d)
+		}
 	}
 	return out, rows.Err()
 }
@@ -464,6 +522,37 @@ func (s *Store) ServiceTraceCountsFiltered(ctx context.Context, services []strin
 	return out, rows.Err()
 }
 
+// MemberTraceCounts is ServiceTraceCountsFiltered for an integration's
+// slice, read from its rollups when they cover the window
+// (RolledMemberCounts) and from spans when they do not or the read fails.
+// The member list and the flow graph ask it on every view of an
+// integration with conditions; from spans that walked every member span of
+// the window.
+func (s *Store) MemberTraceCounts(ctx context.Context, sl IntegrationSlice, from, to time.Time) (map[string][2]uint64, error) {
+	if len(sl.Services) == 0 || len(sl.Groups) == 0 {
+		return map[string][2]uint64{}, nil
+	}
+	if counts, ok, err := s.RolledMemberCounts(ctx, sl, from, to); err == nil && ok {
+		return counts, nil
+	}
+	return s.ServiceTraceCountsFiltered(ctx, sl.Services, from, to, sl.Groups)
+}
+
+// IntegrationEdges is ServiceEdges for an integration's slice, read from
+// its rollups when they cover the window (RolledEdges) and from spans when
+// they do not or the read fails. The flow graph asks it on every view and
+// refresh of an integration page; from spans it joined every member span
+// of the window to its parent.
+func (s *Store) IntegrationEdges(ctx context.Context, sl IntegrationSlice, from, to time.Time) ([]ServiceEdgeRow, error) {
+	if len(sl.Services) < 2 {
+		return nil, nil
+	}
+	if edges, ok, err := s.RolledEdges(ctx, sl, from, to); err == nil && ok {
+		return edges, nil
+	}
+	return s.ServiceEdges(ctx, sl.Services, from, to, sl.Groups)
+}
+
 func (s *Store) CountDistinctTracesIn(ctx context.Context, serviceNames, traceIDs []string, from, to time.Time, attrGroups [][]LogAttrFilter) (uint64, error) {
 	if len(serviceNames) == 0 || len(traceIDs) == 0 {
 		return 0, nil
@@ -579,10 +668,16 @@ func (s *Store) CountErrorTracesForServices(ctx context.Context, serviceNames []
 	}
 	sliceSQL, sliceArgs := checkSliceClause(groups, from, to)
 	args = append(args, sliceArgs...)
+	// StatusCode also sits in WHERE, where ClickHouse filters on it before
+	// reading the other columns: the condition alone in uniqExactIf made
+	// every rule read every span of its scope and window, every 30 seconds,
+	// when only the failed ones (a percent or two) can count. The slice
+	// clause does not depend on which rows the outer query keeps, so the
+	// count is the same.
 	q := `
 		SELECT toUInt64(uniqExactIf(TraceId, ` + cond + `))
 		FROM traces
-		WHERE Timestamp >= ? AND Timestamp <= ?
+		WHERE Timestamp >= ? AND Timestamp <= ? AND StatusCode = 'Error'
 		  AND ServiceName IN (` + strings.Join(svc, ",") + `)` + sliceSQL
 	var n uint64
 	if err := s.conn.QueryRow(ctx, q, args...).Scan(&n); err != nil {
@@ -891,7 +986,7 @@ func (s *Store) ErrorTraceCountSince(ctx context.Context, service string, since,
 	q := `
 		SELECT toUInt64(uniqExactIf(TraceId, ` + cond + `))
 		FROM traces
-		WHERE ServiceName = ? AND Timestamp > ? AND Timestamp <= ?` + sliceSQL
+		WHERE ServiceName = ? AND Timestamp > ? AND Timestamp <= ? AND StatusCode = 'Error'` + sliceSQL
 	args := append(condArgs, service, since, to)
 	args = append(args, sliceArgs...)
 	var n uint64
@@ -1003,7 +1098,19 @@ func (s *Store) ErrorTraceStatsScoped(ctx context.Context, services []string, fr
 	for i := range services {
 		ph[i] = "?"
 	}
-	attrSQL, attrArgs := SpanAttrGroupsClause(groups, from, to)
+	// Only traces with an error span in the members are counted, so the
+	// predicate's trace-level lookups gather those alone: over thirty days
+	// of a busy integration with descendant rules, gathering every trace
+	// read 25 GiB for a handful of errors.
+	scopeArgs := []any{from, to}
+	for _, n := range services {
+		scopeArgs = append(scopeArgs, n)
+	}
+	scope := traceScope{
+		sql:  "SELECT TraceId FROM traces WHERE Timestamp >= ? AND Timestamp <= ? AND StatusCode = 'Error' AND ServiceName IN (" + strings.Join(ph, ",") + ")",
+		args: scopeArgs,
+	}
+	attrSQL, attrArgs := attrGroupsClauseWithin("SpanAttributes", groups, from, to, scope)
 	predicate := ""
 	if attrSQL != "" {
 		predicate = " AND " + attrSQL
@@ -1064,6 +1171,37 @@ func (s *Store) ErrorTraceStatsByService(ctx context.Context, from, to time.Time
 			return nil, err
 		}
 		out = append(out, st)
+	}
+	return out, rows.Err()
+}
+
+// ErrorTraceStatsByServiceDays is ErrorTraceStatsByService over [from,
+// to) per UTC day, keyed by the day's midnight: the days the open-error
+// history keeps (ErrorDayStore). A day with no errors has no entry.
+func (s *Store) ErrorTraceStatsByServiceDays(ctx context.Context, from, to time.Time) (map[time.Time][]ServiceErrorStat, error) {
+	const q = `
+		SELECT toDate(Timestamp) AS d, ServiceName,
+		       toUInt64(uniqExact(TraceId)) AS errs,
+		       min(Timestamp) AS first_at,
+		       max(Timestamp) AS last_at,
+		       argMax(TraceId, Timestamp) AS sample
+		FROM traces
+		WHERE Timestamp >= ? AND Timestamp < ? AND StatusCode = 'Error'
+		GROUP BY d, ServiceName`
+	rows, err := s.conn.Query(ctx, q, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("error trace stats by service and day: %w", err)
+	}
+	defer rows.Close()
+	out := map[time.Time][]ServiceErrorStat{}
+	for rows.Next() {
+		var d time.Time
+		var st ServiceErrorStat
+		if err := rows.Scan(&d, &st.ServiceName, &st.ErrorTraces, &st.FirstErrorAt, &st.LastErrorAt, &st.SampleTraceID); err != nil {
+			return nil, err
+		}
+		day := time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.UTC)
+		out[day] = append(out[day], st)
 	}
 	return out, rows.Err()
 }
@@ -1378,7 +1516,17 @@ func buildMessagesSearchSQL(p MessagesSearchParams) (string, []any) {
 	args = append(args, whereArgs...)     // matching, the same row predicates
 	args = append(args, promotedArgs...)  // summary SELECT
 
-	summaryWhere := "TraceId IN (SELECT TraceId FROM candidates)"
+	// The summary reads the page's messages from an hour before the
+	// earliest to a day after the latest. Unbounded it looked the hundred
+	// trace ids up in every stored day of the services: on a 2-CPU cell at
+	// 120M spans 22M rows and up to 10 s for an hour's page of an
+	// integration's messages, where the bound reads 0.4M. A trace that runs
+	// longer than a day shows the part inside it. OrNull: with no
+	// candidates min() is the epoch, and an hour before it overflowed
+	// (Convert overflow), failing every search that found nothing.
+	summaryWhere := "TraceId IN (SELECT TraceId FROM candidates)" +
+		" AND Timestamp >= (SELECT minOrNull(first_match) FROM candidates) - INTERVAL 1 HOUR" +
+		" AND Timestamp <= (SELECT maxOrNull(first_match) FROM candidates) + INTERVAL 1 DAY"
 	if p.SliceSummary {
 		if len(p.ServiceFilter) > 0 {
 			summaryWhere += " AND ServiceName IN (" + strings.TrimSuffix(strings.Repeat("?,", len(p.ServiceFilter)), ",") + ")"
@@ -1522,7 +1670,7 @@ type SignalUsageRow struct {
 // RowsByService counts rows per service in the window for one signal
 // table ("logs" or "traces"). Backs the usage report.
 func (s *Store) RowsByService(ctx context.Context, table string, from, to time.Time) ([]SignalUsageRow, error) {
-	if table != "logs" && table != "traces" {
+	if table != "logs" && table != "traces" && table != "metrics" {
 		return nil, fmt.Errorf("rows by service: unsupported table %q", table)
 	}
 	q := fmt.Sprintf(`
@@ -2683,6 +2831,12 @@ func (s *Store) ServiceProfile(ctx context.Context, resolver facetmappings.Resol
 //
 // All services in one call must share a resolver. The caller groups by
 // resolver first; see classifyServiceFacetsBulk.
+//
+// LIMIT BY cannot stop a read early, so this reads every span of the
+// services in the window: the facet pass asks for two weeks of them every
+// fifteen minutes. It therefore reads only the maps' keys, and runs on one
+// thread so that a background pass does not take every core from the
+// pages people are waiting on.
 func (s *Store) ServiceProfiles(ctx context.Context, resolver facetmappings.Resolver, services []string, from, to time.Time) (map[string]ServiceProfileRow, error) {
 	if len(services) == 0 {
 		return map[string]ServiceProfileRow{}, nil
@@ -2695,15 +2849,15 @@ func (s *Store) ServiceProfiles(ctx context.Context, resolver facetmappings.Reso
 		SELECT
 		    ServiceName,
 		    groupUniqArray(SpanKind) AS kinds,
-		    arrayDistinct(arrayFlatten(groupArray(mapKeys(ResourceAttributes)))) AS resource_keys,
-		    arrayDistinct(arrayFlatten(groupArray(mapKeys(SpanAttributes)))) AS span_keys,
+		    arrayDistinct(arrayFlatten(groupArray(rk))) AS resource_keys,
+		    arrayDistinct(arrayFlatten(groupArray(sk))) AS span_keys,
 		    arrayFilter(x -> x != '', groupUniqArray(io_facet)) AS io_facets
 		FROM (
 		    SELECT
 		        ServiceName,
 		        SpanKind,
-		        ResourceAttributes,
-		        SpanAttributes,
+		        ResourceAttributes.keys AS rk,
+		        SpanAttributes.keys AS sk,
 		        if((%[1]s) != '' AND (%[2]s) != '',
 		           concat((%[1]s), ':', (%[2]s)),
 		           '') AS io_facet
@@ -2712,6 +2866,7 @@ func (s *Store) ServiceProfiles(ctx context.Context, resolver facetmappings.Reso
 		    LIMIT 500 BY ServiceName
 		)
 		GROUP BY ServiceName
+		SETTINGS max_threads = 1
 	`, resolver.KindExpr, resolver.RoleExpr, strings.Join(ph, ","))
 
 	args := make([]any, 0, 4*len(resolver.KindArgs)+len(services)+2)
@@ -2766,6 +2921,9 @@ func (s *Store) ServiceProfiles(ctx context.Context, resolver facetmappings.Reso
 // profile: a chatty member would otherwise consume the whole sample and
 // the integration would be classified as if its quiet members did not
 // exist.
+//
+// Read on one thread and from the maps' keys, for the reason given on
+// ServiceProfiles.
 func (s *Store) IntegrationProfile(ctx context.Context, resolver facetmappings.Resolver, services []string, groups [][]LogAttrFilter, from, to time.Time) (ServiceProfileRow, error) {
 	var out ServiceProfileRow
 	if len(services) == 0 {
@@ -2785,15 +2943,15 @@ func (s *Store) IntegrationProfile(ctx context.Context, resolver facetmappings.R
 	q := fmt.Sprintf(`
 		SELECT
 		    groupUniqArray(SpanKind) AS kinds,
-		    arrayDistinct(arrayFlatten(groupArray(mapKeys(ResourceAttributes)))) AS resource_keys,
-		    arrayDistinct(arrayFlatten(groupArray(mapKeys(SpanAttributes)))) AS span_keys,
+		    arrayDistinct(arrayFlatten(groupArray(rk))) AS resource_keys,
+		    arrayDistinct(arrayFlatten(groupArray(sk))) AS span_keys,
 		    arrayFilter(x -> x != '', groupUniqArray(io_facet)) AS io_facets
 		FROM (
 		    SELECT
 		        ServiceName,
 		        SpanKind,
-		        ResourceAttributes,
-		        SpanAttributes,
+		        ResourceAttributes.keys AS rk,
+		        SpanAttributes.keys AS sk,
 		        if((%[1]s) != '' AND (%[2]s) != '',
 		           concat((%[1]s), ':', (%[2]s)),
 		           '') AS io_facet
@@ -2801,6 +2959,7 @@ func (s *Store) IntegrationProfile(ctx context.Context, resolver facetmappings.R
 		    WHERE ServiceName IN (%[3]s) AND Timestamp >= ? AND Timestamp <= ?%[4]s
 		    LIMIT 500 BY ServiceName
 		)
+		SETTINGS max_threads = 1
 	`, resolver.KindExpr, resolver.RoleExpr, strings.Join(ph, ","), predicate)
 
 	args := make([]any, 0, 4*len(resolver.KindArgs)+len(services)+2+len(attrArgs))
@@ -3022,6 +3181,16 @@ type LogAttrFilter struct {
 	// not satisfy. A property of the group: any filter carrying it
 	// marks the whole group.
 	Source bool `json:"source,omitempty"`
+	// SplitOnly narrows a member group, on metrics and on logs with no
+	// trace, to records that carry at least one of the keys its conditions
+	// name. By default a condition on a key the record does not carry is
+	// skipped (see relaxableFilter), so a record carrying none of them
+	// belongs to every integration on its service. A read for someone
+	// granted one integration sets it on the groups of a service another
+	// integration shares: they see that service's points split to their
+	// integration, never its unsplit share. A property of the group, like
+	// Source.
+	SplitOnly bool `json:"split_only,omitempty"`
 }
 
 // Attribute filter operators. Text ops compare the attribute value as a
@@ -3221,9 +3390,36 @@ func SpanAttrClause(f LogAttrFilter) (string, []any) { return attrClauseIn("Span
 // anchor only if it holds the anchor - and narrower than the subtree for a
 // question asked span by span.
 //
-// Metrics carry no span tree, so there the condition applies as written.
-// Logs keep their own match and add the logs of the subtree's spans.
+// Metrics carry no span tree, so there the condition applies as written,
+// except that a member's condition on a key the data point does not carry
+// is skipped (relaxableFilter): span-only conditions must not take the
+// member's own metrics away. Logs keep their own match and add the logs of
+// the subtree's spans; a log with no trace has no span to be decided by,
+// so it is matched like a metric point.
 func attrGroupsClause(primaryMap string, groups [][]LogAttrFilter, from, to time.Time) (string, []any) {
+	return attrGroupsClauseWithin(primaryMap, groups, from, to, traceScope{})
+}
+
+// traceScope is a subquery of TraceIds a read can only ever count rows
+// from, passed down to the trace-level lookups of a predicate (the
+// descendant walk and the all-members gate) so they gather those traces
+// alone instead of every trace in the window. Empty is no narrowing.
+type traceScope struct {
+	sql  string
+	args []any
+}
+
+func (t traceScope) and() (string, []any) {
+	if t.sql == "" {
+		return "", nil
+	}
+	return " AND TraceId IN (" + t.sql + ")", t.args
+}
+
+// attrGroupsClauseWithin is attrGroupsClause whose trace-level lookups are
+// narrowed to scope. Only for a caller whose own WHERE already keeps no row
+// outside scope, so the narrowing cannot change its answer.
+func attrGroupsClauseWithin(primaryMap string, groups [][]LogAttrFilter, from, to time.Time, scope traceScope) (string, []any) {
 	// Sources (#43) are a plain union beside the members' predicate, so
 	// they are compiled apart from it and never reach the gate.
 	var members, sources [][]LogAttrFilter
@@ -3235,7 +3431,7 @@ func attrGroupsClause(primaryMap string, groups [][]LogAttrFilter, from, to time
 		}
 	}
 	if len(sources) > 0 {
-		clause, args := attrGroupsClause(primaryMap, members, from, to)
+		clause, args := attrGroupsClauseWithin(primaryMap, members, from, to, scope)
 		var srcParts []string
 		var srcArgs []any
 		for _, g := range sources {
@@ -3256,6 +3452,10 @@ func attrGroupsClause(primaryMap string, groups [][]LogAttrFilter, from, to time
 			return "(" + strings.Join(srcParts, " OR ") + ")", srcArgs
 		}
 		return "(" + clause + " OR " + strings.Join(srcParts, " OR ") + ")", append(args, srcArgs...)
+	}
+	if primaryMap == "MetricAttributes" {
+		// No span tree to walk and no trace to gate on.
+		return relaxedGroupsClause(primaryMap, groups)
 	}
 	orParts := make([]string, 0, len(groups))
 	var args []any
@@ -3294,7 +3494,7 @@ func attrGroupsClause(primaryMap string, groups [][]LogAttrFilter, from, to time
 		groupSQL = append(groupSQL, gateSQL)
 		groupArgs = append(groupArgs, gateArgs)
 		groupMember = append(groupMember, groupMemberOf(g, gi))
-		if !descendants || primaryMap == "MetricAttributes" || from.IsZero() || to.IsZero() {
+		if !descendants || from.IsZero() || to.IsZero() {
 			orParts = append(orParts, plain)
 			args = append(args, andArgs...)
 			continue
@@ -3305,7 +3505,7 @@ func attrGroupsClause(primaryMap string, groups [][]LogAttrFilter, from, to time
 		if primaryMap != "SpanAttributes" {
 			anchor, anchorArgs = attrGroupsClause("SpanAttributes", [][]LogAttrFilter{stripDescendants(g)}, time.Time{}, time.Time{})
 		}
-		sub, subArgs := subtreeClause(anchor, anchorArgs, from, to)
+		sub, subArgs := subtreeClauseWithin(anchor, anchorArgs, from, to, scope)
 		if primaryMap == "SpanAttributes" {
 			orParts = append(orParts, sub)
 			args = append(args, subArgs...)
@@ -3319,11 +3519,104 @@ func attrGroupsClause(primaryMap string, groups [][]LogAttrFilter, from, to time
 		return "", nil
 	}
 	clause := "(" + strings.Join(orParts, " OR ") + ")"
-	if gate, gateArgs := allGroupsClause(primaryMap, groupSQL, groupArgs, groupMember, requireAll, from, to); gate != "" {
+	if gate, gateArgs := allGroupsClause(primaryMap, groupSQL, groupArgs, groupMember, requireAll, from, to, scope); gate != "" {
 		clause = "(" + clause + " AND " + gate + ")"
 		args = append(args, gateArgs...)
 	}
+	if primaryMap == "LogAttributes" {
+		// Beside the strict match and outside the gate: a log with no
+		// trace cannot answer a question asked of a trace, as a metric
+		// point cannot.
+		if relaxed, rargs := relaxedGroupsClause(primaryMap, groups); relaxed != "" && relaxes(groups) {
+			clause = "(" + clause + " OR (TraceId = '' AND " + relaxed + "))"
+			args = append(args, rargs...)
+		}
+	}
 	return clause, args
+}
+
+// relaxedGroupsClause renders member groups for a record that carries no
+// span: each condition holds when it matches or when its key is absent
+// from the record (relaxableFilter), and the groups are OR-ed. A SplitOnly
+// group also requires the record to carry one of those keys.
+func relaxedGroupsClause(primaryMap string, groups [][]LogAttrFilter) (string, []any) {
+	var orParts []string
+	var args []any
+	for _, g := range groups {
+		andParts := make([]string, 0, len(g)+1)
+		var carries []string
+		for _, f := range g {
+			c, a := attrClauseIn(primaryMap, f)
+			if relaxableFilter(primaryMap, f) {
+				has := fmt.Sprintf("(mapContains(%[1]s, '%[2]s') OR mapContains(ResourceAttributes, '%[2]s'))", primaryMap, f.Key)
+				c = "(NOT " + has + " OR " + c + ")"
+				carries = append(carries, has)
+			}
+			andParts = append(andParts, c)
+			args = append(args, a...)
+		}
+		// A group naming no key but services and environments claims the
+		// whole service, split or not.
+		if isSplitOnlyGroup(g) && len(carries) > 0 {
+			andParts = append(andParts, "("+strings.Join(carries, " OR ")+")")
+		}
+		if len(andParts) > 0 {
+			orParts = append(orParts, "("+strings.Join(andParts, " AND ")+")")
+		}
+	}
+	if len(orParts) == 0 {
+		return "", nil
+	}
+	return "(" + strings.Join(orParts, " OR ") + ")", args
+}
+
+// relaxableFilter reports whether a member's condition applies to a
+// record without a span only when the record carries its key. Members
+// are chosen by service and their conditions written against spans:
+// `pipeline.name exists` keeps run-level traces out of an integration's
+// messages, and no metric point carries pipeline.name, so applied as
+// written it took the member's metrics away with no sign of it. A
+// condition whose key the record does carry still applies, which is
+// what splits a shared service whose metrics carry the splitting key.
+//
+// Not relaxed: service.name (membership), the environment (a read of one
+// environment must not see another's points) and a metric's name, all of
+// which every record has; and not_exists, which already holds for a
+// record without the key.
+func relaxableFilter(primaryMap string, f LogAttrFilter) bool {
+	switch {
+	case f.Key == serviceNameAttrKey, f.Key == EnvironmentAttrKey:
+		return false
+	case f.Key == MetricNameAttrKey && primaryMap == "MetricAttributes":
+		return false
+	case f.Op == AttrOpNotExists:
+		return false
+	}
+	return true
+}
+
+// relaxes reports whether any member group has a condition the relaxed
+// form would skip, so a predicate of services and environments alone
+// renders as it always has.
+func relaxes(groups [][]LogAttrFilter) bool {
+	for _, g := range groups {
+		for _, f := range g {
+			if relaxableFilter("LogAttributes", f) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isSplitOnlyGroup reports whether a group reads split records only.
+func isSplitOnlyGroup(g []LogAttrFilter) bool {
+	for _, f := range g {
+		if f.SplitOnly {
+			return true
+		}
+	}
+	return false
 }
 
 // isSourceGroup reports whether a group is an integration's source.
@@ -3363,7 +3656,7 @@ func groupMemberOf(g []LogAttrFilter, index int) int {
 //
 // Metrics carry no trace, and a single member is already its own
 // conjunction, so both render nothing and the caller keeps the union.
-func allGroupsClause(primaryMap string, groups []string, args [][]any, members []int, requireAll bool, from, to time.Time) (string, []any) {
+func allGroupsClause(primaryMap string, groups []string, args [][]any, members []int, requireAll bool, from, to time.Time, scope traceScope) (string, []any) {
 	order := make([]int, 0, len(groups))
 	byMember := map[int][]int{}
 	for i, m := range members {
@@ -3391,19 +3684,21 @@ func allGroupsClause(primaryMap string, groups []string, args [][]any, members [
 		}
 		having = append(having, "("+strings.Join(alts, " OR ")+")")
 	}
+	scopeSQL, scopeArgs := scope.and()
 	// The WHERE narrows to the spans that satisfy SOME group before the
 	// grouping, so the pass reads the integration's own traffic rather
 	// than every span in the window.
 	sql := fmt.Sprintf(`TraceId IN (
 		SELECT TraceId FROM traces
-		WHERE Timestamp >= ? AND Timestamp <= ? AND (%s)
+		WHERE Timestamp >= ? AND Timestamp <= ? AND (%s)%s
 		GROUP BY TraceId
 		HAVING %s
-	)`, strings.Join(groups, " OR "), strings.Join(having, " AND "))
+	)`, strings.Join(groups, " OR "), scopeSQL, strings.Join(having, " AND "))
 	out := []any{from, to}
 	for _, a := range args {
 		out = append(out, a...)
 	}
+	out = append(out, scopeArgs...)
 	out = append(out, havingArgs...)
 	return sql, out
 }
@@ -3440,6 +3735,16 @@ const subtreeDepthCap = 512
 // by the window: a child that started outside it is not followed, which is
 // the same edge every windowed query already has.
 func subtreeClause(anchor string, anchorArgs []any, from, to time.Time) (string, []any) {
+	return subtreeClauseWithin(anchor, anchorArgs, from, to, traceScope{})
+}
+
+// subtreeClauseWithin is subtreeClause gathering only the traces in scope.
+// The walk reads every span of every trace holding an anchor, with the
+// anchor's attribute lookups, so over a long window on a busy integration
+// it read nearly the whole table; a read that only counts some traces (the
+// open-error scan counts traces with an error) gathers those alone.
+func subtreeClauseWithin(anchor string, anchorArgs []any, from, to time.Time, scope traceScope) (string, []any) {
+	scopeSQL, scopeArgs := scope.and()
 	sql := fmt.Sprintf(`(TraceId, SpanId) IN (
 		SELECT TraceId, arrayJoin(arrayDistinct(arrayFold(
 		    (acc, _) -> (
@@ -3452,14 +3757,15 @@ func subtreeClause(anchor string, anchorArgs []any, from, to time.Time) (string,
 		           groupArrayIf(SpanId, %[2]s)        AS anchors
 		    FROM traces
 		    WHERE Timestamp >= ? AND Timestamp <= ?
-		      AND TraceId IN (SELECT TraceId FROM traces WHERE Timestamp >= ? AND Timestamp <= ? AND %[2]s)
+		      AND TraceId IN (SELECT TraceId FROM traces WHERE Timestamp >= ? AND Timestamp <= ? AND %[2]s%[3]s)
 		    GROUP BY TraceId
 		)
-	)`, subtreeDepthCap, anchor)
-	args := make([]any, 0, 2*len(anchorArgs)+4)
+	)`, subtreeDepthCap, anchor, scopeSQL)
+	args := make([]any, 0, 2*len(anchorArgs)+4+len(scopeArgs))
 	args = append(args, anchorArgs...)
 	args = append(args, from, to, from, to)
 	args = append(args, anchorArgs...)
+	args = append(args, scopeArgs...)
 	return sql, args
 }
 
@@ -5029,6 +5335,28 @@ func metricCheckPredicates(metricName string, attrs []LogAttrFilter, from, to ti
 		args = append(args, cargs...)
 	}
 	return where, args
+}
+
+// MetricPresence counts a metric's points in [from, to] on serviceIn, and
+// how many of those a slice's groups keep. It explains a check that reads
+// nothing: a metric the services never report is a different mistake from
+// one whose points the integration's conditions all exclude. The groups'
+// condition is evaluated per point inside countIf, so one pass answers
+// both.
+func (s *Store) MetricPresence(ctx context.Context, metricName string, serviceIn []string, groups [][]LogAttrFilter, from, to time.Time) (inSlice, onServices uint64, err error) {
+	if len(serviceIn) == 0 {
+		return 0, 0, nil
+	}
+	where, args := metricCheckPredicates(metricName, nil, from, to, serviceIn, nil)
+	keep, kargs := attrGroupsClause("MetricAttributes", groups, from, to)
+	if keep == "" {
+		keep = "1"
+	}
+	q := fmt.Sprintf("SELECT toUInt64(countIf(%s)), toUInt64(count()) FROM metrics WHERE %s", keep, strings.Join(where, " AND "))
+	if err := s.conn.QueryRow(ctx, q, append(kargs, args...)...).Scan(&inSlice, &onServices); err != nil {
+		return 0, 0, fmt.Errorf("metric presence: %w", err)
+	}
+	return inSlice, onServices, nil
 }
 
 // MetricAggregate reduces a metric's points to a single number over the

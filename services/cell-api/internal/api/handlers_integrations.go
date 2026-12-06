@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -343,6 +344,13 @@ func (h *Handlers) buildIntegrationSummaries(
 	}
 
 	summaries := make([]IntegrationSummary, 0, len(rows))
+	// Each row's sparkline and p95, read for every row at once after the
+	// loop; idx is the row's place in summaries.
+	type seriesRow struct {
+		idx   int
+		slice store.IntegrationSlice
+	}
+	var seriesRows []seriesRow
 	// Status is settled after the loop, once every row's slice has been
 	// read in one batched query (see integrationRollupStatus). Each entry
 	// is a row waiting for it.
@@ -468,25 +476,12 @@ func (h *Handlers) buildIntegrationSummaries(
 		}
 		// Per-integration traffic sparkline (opt-in): distinct traces
 		// bucketed across the window over the integration's services.
-		var trafficSeries []int
-		var p95 *float64
 		if wantSeries {
-			// The integration's own slice (and environment, when the
-			// read is narrowed to one), not its members' whole traffic.
-			s, sErr := h.Store.IntegrationTrafficSeries(r.Context(), matchedNames, tr.From, tr.To, 24, integAttrs)
-			if sErr != nil {
-				h.Logger.Warn("integration traffic series failed", "integration", integ.ID, "err", sErr)
-			}
-			trafficSeries = s
-			// The dashboard's p95 card. Absent when no span was timed,
-			// rather than a zero that reads as "instant".
-			if len(matchedNames) > 0 {
-				if ms, samples, lErr := h.Store.LatencyMsForServices(r.Context(), matchedNames, 0.95, tr.From, tr.To, integAttrs); lErr != nil {
-					h.Logger.Warn("integration p95 failed", "integration", integ.ID, "err", lErr)
-				} else if samples > 0 {
-					p95 = &ms
-				}
-			}
+			// The integration's own slice (and environment, when the read
+			// is narrowed to one), not its members' whole traffic.
+			seriesRows = append(seriesRows, seriesRow{idx: len(summaries), slice: store.IntegrationSlice{
+				Key: integ.ID.String(), Services: matchedNames, Groups: integAttrs,
+			}})
 		}
 		integTags := integTagsFor(tagsByIntegration, integ.ID)
 		valuesByKey := metadataValuesFor(bulkValues, keyByFieldID, integ.ID)
@@ -534,11 +529,30 @@ func (h *Handlers) buildIntegrationSummaries(
 			TraceCount:        traces,
 			ErrorTraceCount:   errors,
 			DelayedTraceCount: delayed,
-			TrafficSeries:     trafficSeries,
-			P95DurationMs:     p95,
 			Tags:              integTags,
 			MetadataValues:    valuesByKey,
 		})
+	}
+
+	// Every row's sparkline and p95 in one read, shared between readers,
+	// beside the batched reads below: one query and one pass per row where
+	// this used to be two queries a row.
+	var seriesByKey map[string]store.SeriesStat
+	var seriesDone chan struct{}
+	if len(seriesRows) > 0 {
+		seriesDone = make(chan struct{})
+		go func() {
+			defer close(seriesDone)
+			sl := make([]store.IntegrationSlice, len(seriesRows))
+			for i, sr := range seriesRows {
+				sl[i] = sr.slice
+			}
+			m, err := h.Store.IntegrationSeries(r.Context(), sl, tr.From, tr.To, 24)
+			if err != nil {
+				h.Logger.Warn("integration sparklines failed", "integrations", len(sl), "err", err)
+			}
+			seriesByKey = m
+		}()
 	}
 
 	// Per-environment status, one chip per environment on the list (#40):
@@ -549,7 +563,9 @@ func (h *Handlers) buildIntegrationSummaries(
 	}
 
 	// Every row's slice in one read, then the statuses it was waiting for.
-	if stats := h.sliceStats(r.Context(), slices, tr.From, tr.To, errAcks, false); stats != nil {
+	// Shared between readers of the list and the dashboard, for longer the
+	// longer the window (store.SliceTraceStatsShared).
+	if stats := h.sliceStatsShared(r.Context(), slices, tr.From, tr.To, errAcks, false); stats != nil {
 		for _, p := range pending {
 			sum := &summaries[p.index]
 			st := stats[sum.Integration.ID.String()]
@@ -566,6 +582,25 @@ func (h *Handlers) buildIntegrationSummaries(
 					p.health.OpenSliceErrors = st.OpenErrorTraces
 				}
 				sum.Status = integrationRollupStatus(p.health)
+			}
+		}
+	}
+
+	if seriesDone != nil {
+		<-seriesDone
+		for _, sr := range seriesRows {
+			st, ok := seriesByKey[sr.slice.Key]
+			if !ok {
+				// A failed read draws a flat line rather than no card.
+				st = store.SeriesStat{Series: make([]int, 24)}
+			}
+			sum := &summaries[sr.idx]
+			sum.TrafficSeries = st.Series
+			// The dashboard's p95 card. Absent when no span was timed,
+			// rather than a zero that reads as "instant".
+			if st.Samples > 0 {
+				p95 := st.P95Ms
+				sum.P95DurationMs = &p95
 			}
 		}
 	}
@@ -747,7 +782,7 @@ func (h *Handlers) integrationFlow(w http.ResponseWriter, r *http.Request) {
 	// service-only integrations, where the catalog's per-service counts
 	// stand).
 	flowAttrs := h.integrationGroups(r.Context(), id)
-	filteredCounts, fcErr := h.Store.ServiceTraceCountsFiltered(r.Context(), memberNames, tr.From, tr.To, flowAttrs)
+	filteredCounts, fcErr := h.Store.MemberTraceCounts(r.Context(), store.IntegrationSlice{Key: id.String(), Services: memberNames, Groups: flowAttrs}, tr.From, tr.To)
 	if fcErr != nil {
 		h.Logger.Warn("filtered flow node counts failed", "err", fcErr)
 		filteredCounts = nil
@@ -776,7 +811,8 @@ func (h *Handlers) integrationFlow(w http.ResponseWriter, r *http.Request) {
 	edgesFrom, edgesTo := tr.From, tr.To
 	historical := false
 
-	edgeRows, err := h.Store.ServiceEdges(r.Context(), serviceNames, edgesFrom, edgesTo, flowAttrs)
+	flowSlice := store.IntegrationSlice{Key: id.String(), Services: serviceNames, Groups: flowAttrs}
+	edgeRows, err := h.Store.IntegrationEdges(r.Context(), flowSlice, edgesFrom, edgesTo)
 	if err != nil {
 		h.Logger.Error("service edges failed", "err", err)
 		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
@@ -809,7 +845,7 @@ func (h *Handlers) integrationFlow(w http.ResponseWriter, r *http.Request) {
 	if historicalAvailable && r.URL.Query().Get("historical") == "1" {
 		histFrom := time.Now().UTC().Add(-90 * 24 * time.Hour)
 		histTo := time.Now().UTC()
-		if histEdges, errH := h.Store.ServiceEdges(r.Context(), serviceNames, histFrom, histTo, flowAttrs); errH == nil && len(histEdges) > 0 {
+		if histEdges, errH := h.Store.IntegrationEdges(r.Context(), flowSlice, histFrom, histTo); errH == nil && len(histEdges) > 0 {
 			edgeRows = histEdges
 			edgesFrom, edgesTo = histFrom, histTo
 			historical = true
@@ -1097,13 +1133,6 @@ func (h *Handlers) getIntegration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Find which services currently match the integration's matchers.
-	allServices, err := h.Store.ListServices(r.Context(), tr.From, tr.To)
-	if err != nil {
-		h.Logger.Error("list services for integration failed", "err", err)
-		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
-		return
-	}
 	firingScopes, err := h.Alerts.FiringHealthServiceScopes(r.Context(), middleware.OrgID(r))
 	if err != nil {
 		h.Logger.Warn("firing health services failed", "err", err)
@@ -1138,13 +1167,10 @@ func (h *Handlers) getIntegration(w http.ResponseWriter, r *http.Request) {
 	// integration, in which case the catalog's service-wide counts are
 	// already the right answer.
 	detailAttrs := h.integrationGroups(r.Context(), id)
-	// Open errors counted over THIS integration's slice (issue #32).
-	// The service-wide map marked every integration on a shared runtime
-	// with any one flow's error, which both overstated the count and
-	// told a reader about a failure in a flow they cannot open.
-	openErrors := h.openErrorsInScope(r.Context(), middleware.OrgID(r), memberNames, detailAttrs)
+	// Attribute-defined integrations narrow these aggregate counts to the
+	// matching slice of their member services' traffic.
+	integAttrs := detailAttrs
 	errAcks := h.errorAcks(r.Context(), middleware.OrgID(r))
-	matched := h.servicesFromMembers(r.Context(), memberNames, allServices, firingServices, errAcks, tr, detailAttrs)
 
 	// Trace-completion rules gate the message scope and drive the
 	// delayed-trace failure count. With a start-span gate, a "message"
@@ -1155,47 +1181,111 @@ func (h *Handlers) getIntegration(w http.ResponseWriter, r *http.Request) {
 	if trErr != nil {
 		h.Logger.Warn("list completion rules for integration failed", "err", trErr)
 	}
-	// Attribute-defined integrations narrow these aggregate counts to the
-	// matching slice of their member services' traffic.
-	integAttrs := h.integrationGroups(r.Context(), id)
-	var messageCount, errorMessageCount uint64
-	var cErr error
-	if startSpans := startSpansOf(traceRules); len(startSpans) > 0 {
-		messageCount, errorMessageCount, cErr = h.Store.DistinctTraceCountsGated(r.Context(), memberNames, startSpans, tr.From, tr.To, integAttrs)
-	} else {
-		messageCount, errorMessageCount, cErr = h.Store.DistinctTraceCounts(r.Context(), memberNames, tr.From, tr.To, integAttrs)
+	delayedIDs, derr := h.TraceCompletion.OpenDelayedTraceIDs(r.Context(), middleware.OrgID(r), id)
+	if derr != nil {
+		h.Logger.Warn("open delayed trace ids failed", "err", derr)
 	}
-	if cErr != nil {
-		h.Logger.Warn("distinct trace counts failed", "err", cErr)
+
+	_, hasEnv := envctx.Set(r.Context())
+	health := integrationHealth{
+		Slice:             integrations.SelectsSlice(full.Matchers, full.Integration.RuleMatch),
+		MemberFiring:      memberFiring(memberNames, firingScopes),
+		IntegrationFiring: firingIntegrations[id],
+	}
+	slice := integrationSlice(id, memberNames, full.Matchers, full.Integration.RuleMatch)
+	slice.Groups = withRequestEnvironment(r.Context(), slice.Groups)
+
+	// The ClickHouse reads below do not depend on each other, and each
+	// costs a few hundred milliseconds on a busy cell: read one after the
+	// other they made this page wait seconds for their sum.
+	var (
+		wg                              sync.WaitGroup
+		allServices                     []store.ServiceRow
+		servicesErr                     error
+		openErrors                      map[string]bool
+		messageCount, errorMessageCount uint64
+		delayedMessageCount             uint64
+		sliceSt                         map[string]store.SliceStat
+	)
+	read := func(f func()) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f()
+		}()
+	}
+	// Find which services currently match the integration's matchers.
+	read(func() { allServices, servicesErr = h.Store.ListServices(r.Context(), tr.From, tr.To) })
+	// Open errors counted over THIS integration's slice (issue #32).
+	// The service-wide map marked every integration on a shared runtime
+	// with any one flow's error, which both overstated the count and
+	// told a reader about a failure in a flow they cannot open.
+	read(func() { openErrors = h.openErrorsInScope(r.Context(), middleware.OrgID(r), slice) })
+	// A gated integration counts the traces that begin with a start span;
+	// any other counts its slice's traces, which the slice read below
+	// already has (as on the list), so the page does not read the slice's
+	// spans twice.
+	startSpans := startSpansOf(traceRules)
+	gated := len(startSpans) > 0
+	if gated {
+		read(func() {
+			var cErr error
+			messageCount, errorMessageCount, cErr = h.Store.DistinctTraceCountsGated(r.Context(), memberNames, startSpans, tr.From, tr.To, integAttrs)
+			if cErr != nil {
+				h.Logger.Warn("distinct trace counts failed", "err", cErr)
+			}
+		})
 	}
 	// Delayed traces, window-consistent: of the messages in THIS window,
 	// how many are currently delayed (an open, unhandled firing). We
 	// intersect the sticky open-delayed trace ids with the window's
 	// traffic so "delayed" can never exceed "messages" (which would make
 	// the success rate underflow to 0%). Handled firings are excluded.
-	var delayedMessageCount uint64
-	if delayedIDs, derr := h.TraceCompletion.OpenDelayedTraceIDs(r.Context(), middleware.OrgID(r), id); derr != nil {
-		h.Logger.Warn("open delayed trace ids failed", "err", derr)
-	} else if len(delayedIDs) > 0 {
-		n, cerr := h.Store.CountDistinctTracesIn(r.Context(), memberNames, delayedIDs, tr.From, tr.To, integAttrs)
-		if cerr != nil {
-			h.Logger.Warn("delayed-in-window count failed", "err", cerr)
+	if len(delayedIDs) > 0 {
+		read(func() {
+			n, cerr := h.Store.CountDistinctTracesIn(r.Context(), memberNames, delayedIDs, tr.From, tr.To, integAttrs)
+			if cerr != nil {
+				h.Logger.Warn("delayed-in-window count failed", "err", cerr)
+			} else {
+				delayedMessageCount = n
+			}
+		})
+	}
+	// Read for one environment (#40), activity comes from that
+	// environment's slice for any integration; open error traces still
+	// colour only a slice, as they do across all environments.
+	read(func() {
+		// Shared with the list and the dashboard, and read from the
+		// rollups where they cover the window: the page only shows these
+		// numbers, and its live read of the slice was the integration
+		// page's largest cost at volume.
+		sliceSt = h.sliceStatsShared(r.Context(), []store.IntegrationSlice{slice}, tr.From, tr.To, errAcks, false)
+	})
+	wg.Wait()
+	if !gated {
+		if sliceSt != nil {
+			st := sliceSt[id.String()]
+			messageCount, errorMessageCount = st.Traces, st.ErrorTraces
 		} else {
-			delayedMessageCount = n
+			var cErr error
+			messageCount, errorMessageCount, cErr = h.Store.DistinctTraceCounts(r.Context(), memberNames, tr.From, tr.To, integAttrs)
+			if cErr != nil {
+				h.Logger.Warn("distinct trace counts failed", "err", cErr)
+			}
 		}
 	}
+	if servicesErr != nil {
+		h.Logger.Error("list services for integration failed", "err", servicesErr)
+		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
+		return
+	}
+	matched := h.servicesFromMembers(r.Context(), id.String(), memberNames, allServices, firingServices, errAcks, tr, detailAttrs)
 
 	// The integration's state, by the fold the list and the export use.
 	// The member rows above keep their own statuses: a row is a statement
 	// about the service, and a check firing on it is true of it even when
 	// it does not speak for this integration.
-	_, hasEnv := envctx.Set(r.Context())
-	health := integrationHealth{
-		Slice:             integrations.SelectsSlice(full.Matchers, full.Integration.RuleMatch),
-		MemberFiring:      memberFiring(memberNames, firingScopes),
-		IntegrationFiring: firingIntegrations[id],
-		Delayed:           delayedMessageCount,
-	}
+	health.Delayed = delayedMessageCount
 	if hasEnv {
 		if fe, feErr := h.Alerts.FiringHealthIntegrationEnvironments(r.Context(), middleware.OrgID(r)); feErr != nil {
 			h.Logger.Warn("firing health integration environments failed", "err", feErr)
@@ -1206,18 +1296,11 @@ func (h *Handlers) getIntegration(w http.ResponseWriter, r *http.Request) {
 	for _, s := range matched {
 		health.Active = health.Active || s.TraceCount > 0
 	}
-	slice := integrationSlice(id, memberNames, full.Matchers, full.Integration.RuleMatch)
-	slice.Groups = withRequestEnvironment(r.Context(), slice.Groups)
-	// Read for one environment (#40), activity comes from that
-	// environment's slice for any integration; open error traces still
-	// colour only a slice, as they do across all environments.
-	if health.Slice || hasEnv {
-		if stats := h.sliceStats(r.Context(), []store.IntegrationSlice{slice}, tr.From, tr.To, errAcks, false); stats != nil {
-			st := stats[id.String()]
-			health.Active = st.Traces > 0
-			if health.Slice {
-				health.OpenSliceErrors = st.OpenErrorTraces
-			}
+	if sliceSt != nil && (health.Slice || hasEnv) {
+		st := sliceSt[id.String()]
+		health.Active = st.Traces > 0
+		if health.Slice {
+			health.OpenSliceErrors = st.OpenErrorTraces
 		}
 	}
 	if !health.Active {
@@ -1828,6 +1911,7 @@ func (h *Handlers) reconcileCatalog(ctx context.Context) {
 // predicate; only this projection did not.
 func (h *Handlers) servicesFromMembers(
 	ctx context.Context,
+	integrationKey string,
 	members []string,
 	all []store.ServiceRow,
 	firingServices map[string]bool,
@@ -1844,7 +1928,7 @@ func (h *Handlers) servicesFromMembers(
 	var scoped map[string][2]uint64
 	if len(attrGroups) > 0 {
 		var err error
-		scoped, err = h.Store.ServiceTraceCountsFiltered(ctx, members, tr.From, tr.To, attrGroups)
+		scoped, err = h.Store.MemberTraceCounts(ctx, store.IntegrationSlice{Key: integrationKey, Services: members, Groups: attrGroups}, tr.From, tr.To)
 		if err != nil {
 			h.Logger.Warn("scoped member counts failed; falling back to service-wide", "err", err)
 			scoped = nil

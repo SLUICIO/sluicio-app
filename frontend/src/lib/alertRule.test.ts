@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 import { describe, it, expect } from "vitest";
 import type { AlertRule } from "../api/types";
-import { fmtWindow, logSevLabel, alertCondition, alertSignalLabel } from "./alertRule";
+import { fmtWindow, logSevLabel, alertCondition, alertRuleInput, alertSignalLabel } from "./alertRule";
 
 // Test rules only need the fields the renderer reads; cast through
 // unknown so we don't have to spell out the whole AlertRule shape.
@@ -76,5 +76,46 @@ describe("alertSignalLabel", () => {
     expect(alertSignalLabel("log")).toBe("log");
     expect(alertSignalLabel("trace")).toBe("trace");
     expect(alertSignalLabel("metric")).toBeNull();
+  });
+});
+
+describe("alertRuleInput", () => {
+  // PUT /alert-rules clears what it is not sent, so pausing a check with a
+  // partial body widened "only production" to every environment and
+  // unbound a system's check from its system.
+  it("carries the scope and everything else a switch does not change", () => {
+    const r = rule({
+      name: "Queue depth",
+      signal: "metric",
+      severity: "critical",
+      enabled: true,
+      channel_ids: ["c1"],
+      spec: { metric_name: "queue.depth" },
+      system_id: "s1",
+      source: "pushed",
+      unit: "msgs",
+      resolve_mode: "manual",
+      environment_mode: "only",
+      environments: ["@production"],
+      notification_config: { include_service: true },
+    });
+    expect({ ...alertRuleInput(r), enabled: false }).toMatchObject({
+      enabled: false,
+      system_id: "s1",
+      source: "pushed",
+      unit: "msgs",
+      resolve_mode: "manual",
+      environment_mode: "only",
+      environments: ["@production"],
+      notification_config: { include_service: true },
+      spec: { metric_name: "queue.depth" },
+    });
+  });
+
+  it("sends only the spec of the rule's own signal", () => {
+    const r = rule({ signal: "trace", spec: { metric_name: "" }, trace_attribute_spec: { threshold: 1 } });
+    const body = alertRuleInput(r);
+    expect(body.spec).toBeUndefined();
+    expect(body.trace_attribute_spec).toEqual({ threshold: 1 });
   });
 });

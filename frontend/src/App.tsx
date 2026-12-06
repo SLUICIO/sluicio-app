@@ -10,6 +10,7 @@ import Collectors from "./pages/Collectors";
 import CollectorDetail from "./pages/CollectorDetail";
 import Health from "./pages/Health";
 import IntegrationDetail from "./pages/IntegrationDetail";
+import IntegrationLayout from "./pages/IntegrationLayout";
 import IntegrationErrors from "./pages/IntegrationErrors";
 import IntegrationMessages from "./pages/IntegrationMessages";
 import IntegrationNew from "./pages/IntegrationNew";
@@ -95,16 +96,17 @@ function SignedInApp() {
         <Route element={<EnvironmentScope />}>
           <Route path="/services/:name" element={<ServiceDetail />} />
           <Route path="/integrations" element={<Integrations />} />
-          <Route path="/integrations/:id" element={<IntegrationDetail />} />
-          <Route
-            path="/integrations/:id/messages"
-            element={<IntegrationMessages />}
-          />
-          <Route path="/integrations/:id/logs" element={<IntegrationLogs />} />
-          <Route path="/integrations/:id/metrics" element={<IntegrationMetrics />} />
-          <Route path="/integrations/:id/services" element={<IntegrationServices />} />
-          <Route path="/integrations/:id/metadata" element={<IntegrationMetadata />} />
-          <Route path="/integrations/:id/errors" element={<IntegrationErrors />} />
+          {/* One layout for every tab: the header and the tab strip stay
+              mounted while the tab under them changes. */}
+          <Route path="/integrations/:id" element={<IntegrationLayout />}>
+            <Route index element={<IntegrationDetail />} />
+            <Route path="messages" element={<IntegrationMessages />} />
+            <Route path="logs" element={<IntegrationLogs />} />
+            <Route path="metrics" element={<IntegrationMetrics />} />
+            <Route path="services" element={<IntegrationServices />} />
+            <Route path="metadata" element={<IntegrationMetadata />} />
+            <Route path="errors" element={<IntegrationErrors />} />
+          </Route>
           <Route path="/integrations/:id/settings" element={<IntegrationSettings />} />
         </Route>
         <Route path="/monitoring-templates" element={<MonitoringTemplates />} />

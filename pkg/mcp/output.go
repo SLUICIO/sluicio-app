@@ -348,7 +348,7 @@ var (
 			"completion": arrOf("With an integration: where the message stands against each of its enabled trace-completion rules. complete means every stage was reached; waiting and delayed name the stage it has not reached yet, inside or past that stage's timeout.", map[string]any{
 				"rule_id":    strOut("The trace-completion rule."),
 				"rule_name":  strOut("Its name, e.g. Send step must complete."),
-				"state":      strOut("complete | waiting | delayed | not_started. not_started: the trace never emitted the rule's start span, so the rule does not follow it."),
+				"state":      strOut("complete | waiting | delayed | not_started. not_started: the rule does not follow the trace, which never emitted its start span or ran in an environment the rule does not cover."),
 				"stage":      intOut("The 1-based stage it is waiting or delayed at; absent when complete or not started."),
 				"stage_name": strOut("That stage's span(s), e.g. create iqpl-sftp."),
 				"stages":     intOut("How many stages the rule has."),
@@ -463,7 +463,7 @@ var (
 	}
 
 	usageReportOut = outSchema(map[string]any{
-		"metrics": usageSignalOut(false),
+		"metrics": usageSignalOut(true),
 		"logs":    usageSignalOut(true),
 		"traces":  usageSignalOut(true),
 		"window":  windowOut,
@@ -564,7 +564,7 @@ var completionDryRunOut = outSchema(map[string]any{
 	"from":               strOut("Start of the window (RFC3339)."),
 	"to":                 strOut("End of the window, now (RFC3339)."),
 	"traces":             intOut("Traces the rule would follow: those carrying its start span, or every trace of the services without one."),
-	"traces_on_services": intOut("Every trace of the integration's services in the window. traces 0 of many means no trace carries the start span."),
+	"traces_on_services": intOut("Every trace of the integration's services in the window, in the environments the rule covers. traces 0 of many means no trace carries the start span."),
 	"completed":          intOut("Traces that reached every stage."),
 	"pending":            intOut("Traces still within the timeout of the stage they wait at."),
 	"delayed":            intOut("Traces past the timeout of a stage they did not reach: what the rule would alert on."),
@@ -685,6 +685,8 @@ var (
 			"stages":                  arrOf("The ordered stages a message must reach.", completionStageItem),
 			"default_timeout_seconds": intOut("Timeout of a stage that sets none."),
 			"channel_ids":             strArr("The rule's own channels. Empty means the integration's notification profile decides."),
+			"environment_mode":        strOut("each (messages of every environment) or only (the listed environments)."),
+			"environments":            strArr("The environments of environment_mode only; \"@production\" stands for every production environment."),
 			"delivery":                deliveryItem,
 		}),
 	}, "rules")
@@ -755,6 +757,7 @@ var (
 		"from":             strOut("Start of the period (RFC3339)."),
 		"to":               strOut("End of the period (RFC3339)."),
 		"note":             strOut("What a dry run does not model."),
+		"warning":          strOut("Why the check read no data at all, when the cause is its scope: the integration's members and metric sources never report the metric, or its conditions exclude every point. Fix the scope before tuning a threshold."),
 	}, "firings")
 
 	proposalOptionsOut = outSchema(map[string]any{

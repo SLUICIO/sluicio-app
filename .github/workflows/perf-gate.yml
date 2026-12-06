@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Nightly performance gate: catches a page read that has started scanning
+# every span of its window again, before it reaches a release. Every
+# recent performance gain came from finding such a read; this holds the
+# line on them.
+#
+# It builds the images from the commit, starts the load-test stack
+# (deploy/loadtest), writes a small estate (a week of flat traffic, 3M
+# spans, 32 integrations shaped like a customer cell) and puts a few simulated
+# people on it for a few minutes. cell-api tags each ClickHouse read with
+# its route, so the bytes and CPU one request of each endpoint costs are
+# read from system.query_log and held to deploy/loadtest/gate-budget.json.
+# Bytes read, not latency: they do not move with a noisy neighbour on a
+# shared runner, and they are exactly what a reintroduced scan inflates.
+#
+# Not on every push: a run takes about fifteen minutes of a runner.
+name: perf-gate
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-gate-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: Page reads within budget
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # No licence: the estate is a week and the cell keeps a week, which
+      # needs none, so no secret reaches this job.
+      LOAD_RUNTIME: docker
+      LOAD_PROJECT: sluicio-gate
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.work
+          cache: true
+
+      - name: Build the images and start the stack
+        run: |
+          echo "LOAD_OUT=$RUNNER_TEMP/gate" >>"$GITHUB_ENV"
+          LOAD_OUT="$RUNNER_TEMP/gate" deploy/loadtest/loadtest.sh up
+
+      - name: Seed the estate and run the gate
+        run: deploy/loadtest/loadtest.sh gate
+
+      - name: Summary
+        if: always()
+        run: |
+          f="$LOAD_OUT/gate.json"
+          if [[ ! -f "$f" ]]; then
+            echo "### Performance gate: no result" >>"$GITHUB_STEP_SUMMARY"
+            echo "The run stopped before the measured step; see the log of the step that failed." >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          {
+            if [[ "$(jq -r .verdict.pass "$f")" == true ]]; then
+              echo "### Performance gate: holds"
+            else
+              echo "### Performance gate: breaks ($(jq -r '.verdict.failed | join(", ")' "$f"))"
+            fi
+            echo
+            jq -r '"\(.label): \(.volume.spans) spans, \(.users) users for \(.seconds | floor) s."' "$f"
+            echo
+            echo "| Endpoint | Requests | MiB per request | CPU ms per request |"
+            echo "|---|---:|---:|---:|"
+            jq -r '.page_reads[] | "| \(.endpoint) | \(.requests) | \(.read_mib_per_request) | \(.cpu_ms_per_request) |"' "$f"
+            jq -r '"| background (untagged), a minute | | \(.background_reads.steady_read_mib_per_minute) | |"' "$f"
+            echo
+            echo "| Check | Value | Limit |"
+            echo "|---|---|---|"
+            jq -r '.verdict.checks[] | "| \(if .skipped then "skip" elif .pass then "ok" else "**FAIL**" end) \(.name) | \(.value) | \(.limit) |"' "$f"
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Container logs (on failure)
+        if: failure()
+        run: |
+          for s in cell-api cell-ingest clickhouse; do
+            echo "::group::$s"
+            docker logs --tail 300 "sluicio-gate-$s-1" 2>&1 || true
+            echo "::endgroup::"
+          done
+
+      - name: Upload the result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: perf-gate
+          path: |
+            ${{ runner.temp }}/gate/gate.json
+            ${{ runner.temp }}/gate/gate.txt
+            ${{ runner.temp }}/gate/follow.log
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Remove the stack
+        if: always()
+        run: deploy/loadtest/loadtest.sh destroy || true

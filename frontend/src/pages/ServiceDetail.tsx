@@ -49,7 +49,7 @@ import type {
   SystemType,
   Tag,
 } from "../api/types";
-import { alertCondition, alertSignalLabel } from "../lib/alertRule";
+import { alertCondition, alertRuleInput, alertSignalLabel } from "../lib/alertRule";
 import { SERVICE_TEMPLATE_KINDS, hasSystemTemplate, templateKindLabel } from "../lib/systemKinds";
 import { formatDurationMs, formatNumber, formatRelative } from "../lib/format";
 import { deliveredChannelIds } from "../lib/delivery";
@@ -1525,29 +1525,8 @@ function ServiceEdit({
     try {
       await api.updateServiceMetadata(name, { description, team, owner, on_call: onCall, repository, runbook_url: runbookURL });
       // Route the chosen channels onto every health check of this service.
-      // Preserve each rule's signal + its matching spec — sending only the
-      // metric spec would 400 a log/trace check ("spec.metric_name is
-      // required") since those have an empty metric spec.
       const next = [...selectedChannels];
-      await Promise.all(
-        rules.map((r) =>
-          api.updateAlertRule(r.id, {
-            name: r.name,
-            description: r.description,
-            runbook: r.runbook,
-            signal: r.signal as "metric" | "log" | "trace",
-            severity: r.severity,
-            enabled: r.enabled,
-            channel_ids: next,
-            spec: r.spec,
-            log_spec: r.log_spec,
-            trace_error_spec: r.trace_error_spec,
-            trace_latency_spec: r.trace_latency_spec,
-            trace_volume_spec: r.trace_volume_spec,
-            service_name: r.service_name,
-          }),
-        ),
-      );
+      await Promise.all(rules.map((r) => api.updateAlertRule(r.id, { ...alertRuleInput(r), channel_ids: next })));
       setSaved(true);
       onChanged();
     } catch (e) {
