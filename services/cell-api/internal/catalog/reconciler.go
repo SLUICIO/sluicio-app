@@ -174,6 +174,10 @@ type Reconciler struct {
 	lastDiscovery     time.Time
 	lastFullDiscovery time.Time
 
+	// Watermarks keeps the marks above across restarts (nil: memory only).
+	Watermarks WatermarkStore
+	marks      marks
+
 	// RunOnce is called from the Run goroutine and from request handlers
 	// (right after a matcher edit), so the pass state needs guarding. mu
 	// serialises discovery and the membership rewrite, which are quick;
@@ -287,6 +291,7 @@ func (r *Reconciler) Run(ctx context.Context) {
 // memberships. Safe to call out-of-band (e.g. right after a matcher
 // edit so the UI sees the new membership immediately).
 func (r *Reconciler) RunOnce(ctx context.Context) error {
+	r.loadMarks(ctx)
 	now := time.Now().UTC()
 	serviceNames, nIntegrations, err := r.reconcileMembership(ctx, now)
 	if err != nil {
@@ -330,8 +335,10 @@ func (r *Reconciler) reconcileMembership(ctx context.Context, now time.Time) ([]
 		return nil, 0, err
 	}
 	r.lastDiscovery = now
+	r.saveMark(ctx, markDiscovery, now)
 	if full {
 		r.lastFullDiscovery = now
+		r.saveMark(ctx, markFullDiscovery, now)
 	}
 	if r.OnServiceDiscovered != nil {
 		for _, name := range created {
@@ -408,6 +415,7 @@ func (r *Reconciler) slowPasses(ctx context.Context, serviceNames []string, now 
 				m[sa.Key] = sa.Value
 			}
 			r.lastAttrPass = now
+			r.saveMark(ctx, markAttrs, now)
 			for svc, kv := range perService {
 				if err := r.attrs.UpsertServiceResourceAttributes(ctx, r.orgID, svc, kv); err != nil {
 					r.logger.Warn("upsert service resource attributes failed", "err", err, "service", svc)
@@ -536,8 +544,10 @@ func (r *Reconciler) detectFacets(ctx context.Context, serviceNames []string, no
 	from, partial := r.facetFrom(now, evidence)
 	detected := r.DetectFacets(ctx, r.orgID, serviceNames, from, now, partial)
 	r.lastFacetPass = now
+	r.saveMark(ctx, markFacets, now)
 	if !partial {
 		r.lastFullFacetPass = now
+		r.saveMark(ctx, markFullFacets, now)
 	}
 
 	for svc, slugs := range detected {

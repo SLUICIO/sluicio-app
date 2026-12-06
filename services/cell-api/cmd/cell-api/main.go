@@ -429,6 +429,7 @@ func main() {
 		logger, 30*time.Second, 90*24*time.Hour,
 	)
 	handlers.CatalogReconciler = catalogReconciler
+	catalogReconciler.Watermarks = catalogStore
 	// Announce first-time service discoveries to event subscriptions.
 	// handlers.Events is assigned a few lines below, well before the
 	// reconciler's first 30s tick; the closure reads it per call.
