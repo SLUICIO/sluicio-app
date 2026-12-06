@@ -11,11 +11,12 @@ import (
 	"testing"
 )
 
-// Every deployment gives its bundled ClickHouse deploy/clickhouse/sluicio-logs.xml,
+// Every deployment gives its bundled ClickHouse deploy/clickhouse/sluicio.xml,
 // word for word: the compose files inline (so each stays one file), the
 // Helm chart and the AKS manifest as a file. A deployment without it lets
-// ClickHouse's own logs fill the disk (deploy/clickhouse/README.md).
-func TestEveryDeploymentConfiguresClickHouseLogs(t *testing.T) {
+// ClickHouse's own logs fill the disk, and a small box refuse inserts
+// for memory (deploy/clickhouse/README.md).
+func TestEveryDeploymentConfiguresClickHouse(t *testing.T) {
 	root := filepath.Join("..", "..")
 	read := func(p string) string {
 		t.Helper()
@@ -25,7 +26,7 @@ func TestEveryDeploymentConfiguresClickHouseLogs(t *testing.T) {
 		}
 		return string(b)
 	}
-	canonical := read("deploy/clickhouse/sluicio-logs.xml")
+	canonical := read("deploy/clickhouse/sluicio.xml")
 	var lines []string
 	for _, l := range strings.Split(strings.TrimSpace(canonical), "\n") {
 		lines = append(lines, strings.TrimSpace(l))
@@ -53,17 +54,17 @@ func TestEveryDeploymentConfiguresClickHouseLogs(t *testing.T) {
 	} {
 		s := read(p)
 		if !containsInOrder(s) {
-			t.Errorf("%s: SLUICIO_CLICKHOUSE_CONFIG differs from deploy/clickhouse/sluicio-logs.xml", p)
+			t.Errorf("%s: SLUICIO_CLICKHOUSE_CONFIG differs from deploy/clickhouse/sluicio.xml", p)
 		}
 		if !strings.Contains(s, `> /etc/clickhouse-server/config.d/sluicio.xml && exec /entrypoint.sh`) {
 			t.Errorf("%s: the ClickHouse service does not write its configuration before starting", p)
 		}
 	}
-	if read("deploy/helm/cell/files/clickhouse-sluicio-logs.xml") != canonical {
-		t.Error("the Helm chart's copy differs from deploy/clickhouse/sluicio-logs.xml")
+	if read("deploy/helm/cell/files/clickhouse-sluicio.xml") != canonical {
+		t.Error("the Helm chart's copy differs from deploy/clickhouse/sluicio.xml")
 	}
 	if !containsInOrder(read("deploy/azure/aks/clickhouse.yaml")) {
-		t.Error("deploy/azure/aks/clickhouse.yaml differs from deploy/clickhouse/sluicio-logs.xml")
+		t.Error("deploy/azure/aks/clickhouse.yaml differs from deploy/clickhouse/sluicio.xml")
 	}
 
 	// And the cleanup drops exactly the logs the configuration turns off.

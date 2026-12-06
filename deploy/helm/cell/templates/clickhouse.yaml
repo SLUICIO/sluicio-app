@@ -21,7 +21,7 @@ spec:
       labels: {{- include "cell.selectorLabels" $ctx | nindent 8 }}
       annotations:
         # Restart ClickHouse when its configuration changes.
-        checksum/config: {{ .Files.Get "files/clickhouse-sluicio-logs.xml" | sha256sum }}
+        checksum/config: {{ .Files.Get "files/clickhouse-sluicio.xml" | sha256sum }}
     spec:
       {{- include "cell.imagePullSecrets" . | nindent 6 }}
       {{- with .Values.clickhouse.podSecurityContext }}
@@ -54,8 +54,8 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/clickhouse
-            # ClickHouse's own log tables are not telemetry and nothing
-            # deletes them by default (deploy/clickhouse/README.md).
+            # Limits on ClickHouse's own log tables, and insert and merge
+            # memory that fits a small box (deploy/clickhouse/README.md).
             - name: config
               mountPath: /etc/clickhouse-server/config.d/sluicio.xml
               subPath: sluicio.xml
@@ -90,7 +90,7 @@ metadata:
   labels: {{- include "cell.labels" $ctx | nindent 4 }}
 data:
   sluicio.xml: |
-{{ .Files.Get "files/clickhouse-sluicio-logs.xml" | indent 4 }}
+{{ .Files.Get "files/clickhouse-sluicio.xml" | indent 4 }}
 ---
 apiVersion: v1
 kind: Service
