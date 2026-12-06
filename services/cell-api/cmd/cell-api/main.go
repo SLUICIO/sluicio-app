@@ -985,7 +985,7 @@ func main() {
 	// inside the auth wrap. It also sits in FRONT of the password-reset
 	// and MFA gates — a caller in a loop should be shed before doing any
 	// per-request work, not after.
-	inner := handlers.RateLimit(handlers.EnforcePasswordReset(handlers.EnforceMFAEnrollment(api.WithEnvironmentParam(mux))))
+	inner := handlers.RateLimit(handlers.EnforcePasswordReset(handlers.EnforceMFAEnrollment(api.WithEnvironmentParam(api.TagClickHouseQueries(mux)))))
 	authed := handlers.AuthMW.Wrap([]string{
 		// Liveness/readiness for orchestrators (Kubernetes probes can't
 		// authenticate). Returns only {"status":"ok"}.

@@ -47,3 +47,24 @@ func TestRequestContextsAreNotBackground(t *testing.T) {
 		t.Fatal("a background context sends a query priority")
 	}
 }
+
+// The query tag rides in the same settings map as the tenant filter, so
+// neither may replace the other, whichever is set first.
+func TestQueryTagAndTableFilterKeepEachOther(t *testing.T) {
+	org := "00000000-0000-0000-0000-000000000001"
+	for name, ctx := range map[string]context.Context{
+		"tag first":    WithOrgFilter(WithQueryTag(context.Background(), "GET /api/v1/integrations/{id}"), org),
+		"filter first": WithQueryTag(WithOrgFilter(context.Background(), org), "GET /api/v1/integrations/{id}"),
+	} {
+		s := carried(ctx)
+		if s["log_comment"] != "GET /api/v1/integrations/{id}" {
+			t.Errorf("%s: tag lost: %v", name, s)
+		}
+		if s["additional_table_filters"] == nil {
+			t.Errorf("%s: tenant filter lost: %v", name, s)
+		}
+	}
+	if carried(WithQueryTag(context.Background(), "")) != nil {
+		t.Error("an empty tag adds a setting")
+	}
+}
