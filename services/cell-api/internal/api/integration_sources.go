@@ -197,20 +197,22 @@ func (h *Handlers) integrationSignalScope(ctx context.Context, id uuid.UUID, mem
 	return svcs, withRequestEnvironment(ctx, groups), nil
 }
 
-// StrictOnShared narrows a grant-scoped read of an integration's metrics
-// or logs where a member service is shared with another integration.
+// SplitOnlyOnShared narrows a grant-scoped read of an integration's
+// metrics or logs where a member service is shared with another
+// integration.
 //
 // On metrics and on logs with no trace, a member's condition on a key the
 // record lacks is skipped, so `pipeline.name exists` does not take a
 // member's metrics away. For a service only this integration has, that is
 // all of the service's own metrics and nothing else. For a service another
-// integration shares, the records that do not carry the splitting key
-// belong to both, and a reader granted only this integration has not been
-// granted the other's share: their read of those services keeps the
-// conditions as written (Strict). Each member group is split in two, one
-// pinned to the unshared members and one, strict, to the shared ones.
-// Source groups are left alone.
-func StrictOnShared(groups [][]store.LogAttrFilter, members, shared []string) [][]store.LogAttrFilter {
+// integration shares, a record carrying none of the keys the conditions
+// name belongs to both, and a reader granted only this integration has not
+// been granted the other's share: their read of those services keeps the
+// records that carry one of the keys (SplitOnly), matched as everyone
+// else's are. Each member group is split in two, one pinned to the
+// unshared members and one, split only, to the shared ones. Source groups
+// are left alone.
+func SplitOnlyOnShared(groups [][]store.LogAttrFilter, members, shared []string) [][]store.LogAttrFilter {
 	isShared := map[string]bool{}
 	for _, s := range shared {
 		isShared[s] = true
@@ -232,12 +234,12 @@ func StrictOnShared(groups [][]store.LogAttrFilter, members, shared []string) []
 			out = append(out, g)
 			continue
 		}
-		pinned := func(svcs []string, strict bool) []store.LogAttrFilter {
+		pinned := func(svcs []string, splitOnly bool) []store.LogAttrFilter {
 			ng := append(append([]store.LogAttrFilter(nil), g...), anyOf(svcs))
 			ng[len(ng)-1].RequireAllGroups, ng[len(ng)-1].Member = g[0].RequireAllGroups, g[0].Member
-			if strict {
+			if splitOnly {
 				for i := range ng {
-					ng[i].Strict = true
+					ng[i].SplitOnly = true
 				}
 			}
 			return ng

@@ -95,9 +95,9 @@ func TestSourceNumericConditionCompiles(t *testing.T) {
 }
 
 // A reader granted one integration reads the unsplit records of a member
-// only that integration has, and the conditions as written on a member
-// another integration shares.
-func TestStrictOnShared(t *testing.T) {
+// only that integration has, and only split records of a member another
+// integration shares.
+func TestSplitOnlyOnShared(t *testing.T) {
 	m := 0
 	g := []store.LogAttrFilter{
 		{Key: "service.name", Op: store.AttrOpMatches, Value: "^(?:own|shared)$", Member: &m},
@@ -106,35 +106,35 @@ func TestStrictOnShared(t *testing.T) {
 	source := []store.LogAttrFilter{{Key: "service.name", Op: store.AttrOpEq, Value: "broker", Source: true}}
 	members := []string{"own", "shared"}
 
-	if out := StrictOnShared([][]store.LogAttrFilter{g, source}, members, nil); len(out) != 2 || len(out[0]) != 2 {
+	if out := SplitOnlyOnShared([][]store.LogAttrFilter{g, source}, members, nil); len(out) != 2 || len(out[0]) != 2 {
 		t.Fatalf("nothing shared, nothing changes: %+v", out)
 	}
 
-	out := StrictOnShared([][]store.LogAttrFilter{g, source}, members, []string{"shared"})
+	out := SplitOnlyOnShared([][]store.LogAttrFilter{g, source}, members, []string{"shared"})
 	if len(out) != 3 {
 		t.Fatalf("want the member group split in two beside the source: %+v", out)
 	}
 	ownG, sharedG := out[0], out[1]
-	if pin := ownG[len(ownG)-1]; pin.Value != "^(?:own)$" || pin.Strict || pin.Member != &m {
-		t.Errorf("own members, relaxed, keeping the member tag: %+v", pin)
+	if pin := ownG[len(ownG)-1]; pin.Value != "^(?:own)$" || pin.SplitOnly || pin.Member != &m {
+		t.Errorf("own members, every record, keeping the member tag: %+v", pin)
 	}
-	if pin := sharedG[len(sharedG)-1]; pin.Value != "^(?:shared)$" || !pin.Strict {
-		t.Errorf("shared members pinned and strict: %+v", pin)
+	if pin := sharedG[len(sharedG)-1]; pin.Value != "^(?:shared)$" || !pin.SplitOnly {
+		t.Errorf("shared members pinned and split only: %+v", pin)
 	}
 	for _, f := range sharedG {
-		if !f.Strict {
-			t.Errorf("every filter of the shared group is strict: %+v", sharedG)
+		if !f.SplitOnly {
+			t.Errorf("every filter of the shared group is split only: %+v", sharedG)
 		}
 	}
-	if g[0].Strict || len(g) != 2 {
+	if g[0].SplitOnly || len(g) != 2 {
 		t.Errorf("the input was modified: %+v", g)
 	}
-	if out[2][0].Strict || !out[2][0].Source {
+	if out[2][0].SplitOnly || !out[2][0].Source {
 		t.Errorf("a source group is left alone: %+v", out[2])
 	}
 
-	// Every member shared: one strict group.
-	if out := StrictOnShared([][]store.LogAttrFilter{g}, members, members); len(out) != 1 || !out[0][0].Strict {
+	// Every member shared: one split-only group.
+	if out := SplitOnlyOnShared([][]store.LogAttrFilter{g}, members, members); len(out) != 1 || !out[0][0].SplitOnly {
 		t.Errorf("all shared: %+v", out)
 	}
 }

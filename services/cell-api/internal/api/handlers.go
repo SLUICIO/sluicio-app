@@ -939,11 +939,11 @@ func (h *Handlers) grantedIntegrationsForSignal(r *http.Request, sig identity.Si
 // scoped to that slice and nothing else: the member services, narrowed
 // by the integration's conditions. On metrics and traceless logs a
 // condition on a key the record lacks is skipped, so a service only this
-// integration has reaches its own metrics; but for a service another
-// integration shares, the conditions apply as written (StrictOnShared),
-// so a flow told apart only by span attributes still reaches none of the
-// shared service's metrics or logs, which is the case the old rule was
-// right about.
+// integration has reaches its own metrics; but on a service another
+// integration shares, only records carrying one of the keys the conditions
+// name reach the reader (SplitOnlyOnShared), so a flow told apart only by
+// span attributes still reaches none of the shared service's metrics or
+// logs, which is the case the old rule was right about.
 //
 // Fails CLOSED. If the members or the conditions cannot be loaded the
 // read is empty: without the conditions the scope would be the member
@@ -986,7 +986,7 @@ func (h *Handlers) integrationSliceScope(r *http.Request, service string, sig id
 		h.Logger.Warn("integration slice: shared members failed", "err", err, "integration", id)
 		return empty, nil, true
 	}
-	return applyAllowlist(service, svcs, svcs, true), StrictOnShared(groups, members, shared), true
+	return applyAllowlist(service, svcs, svcs, true), SplitOnlyOnShared(groups, members, shared), true
 }
 
 // resolveSignalRead is the access decision for a metrics or logs read:

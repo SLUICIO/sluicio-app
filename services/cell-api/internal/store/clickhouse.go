@@ -3151,13 +3151,16 @@ type LogAttrFilter struct {
 	// not satisfy. A property of the group: any filter carrying it
 	// marks the whole group.
 	Source bool `json:"source,omitempty"`
-	// Strict keeps a member group's conditions as written on metrics and
-	// on logs with no trace, where by default a condition on a key the
-	// record does not carry is skipped (see relaxableFilter). A read for
-	// someone granted one integration sets it on the groups of a service
-	// another integration shares, so the unsplit share of that service is
-	// not handed to them. A property of the group, like Source.
-	Strict bool `json:"strict,omitempty"`
+	// SplitOnly narrows a member group, on metrics and on logs with no
+	// trace, to records that carry at least one of the keys its conditions
+	// name. By default a condition on a key the record does not carry is
+	// skipped (see relaxableFilter), so a record carrying none of them
+	// belongs to every integration on its service. A read for someone
+	// granted one integration sets it on the groups of a service another
+	// integration shares: they see that service's points split to their
+	// integration, never its unsplit share. A property of the group, like
+	// Source.
+	SplitOnly bool `json:"split_only,omitempty"`
 }
 
 // Attribute filter operators. Text ops compare the attribute value as a
@@ -3500,21 +3503,28 @@ func attrGroupsClauseWithin(primaryMap string, groups [][]LogAttrFilter, from, t
 
 // relaxedGroupsClause renders member groups for a record that carries no
 // span: each condition holds when it matches or when its key is absent
-// from the record (relaxableFilter), and the groups are OR-ed. A Strict
-// group keeps its conditions as written.
+// from the record (relaxableFilter), and the groups are OR-ed. A SplitOnly
+// group also requires the record to carry one of those keys.
 func relaxedGroupsClause(primaryMap string, groups [][]LogAttrFilter) (string, []any) {
 	var orParts []string
 	var args []any
 	for _, g := range groups {
-		strict := isStrictGroup(g)
-		andParts := make([]string, 0, len(g))
+		andParts := make([]string, 0, len(g)+1)
+		var carries []string
 		for _, f := range g {
 			c, a := attrClauseIn(primaryMap, f)
-			if !strict && relaxableFilter(primaryMap, f) {
-				c = fmt.Sprintf("(NOT (mapContains(%[1]s, '%[2]s') OR mapContains(ResourceAttributes, '%[2]s')) OR %[3]s)", primaryMap, f.Key, c)
+			if relaxableFilter(primaryMap, f) {
+				has := fmt.Sprintf("(mapContains(%[1]s, '%[2]s') OR mapContains(ResourceAttributes, '%[2]s'))", primaryMap, f.Key)
+				c = "(NOT " + has + " OR " + c + ")"
+				carries = append(carries, has)
 			}
 			andParts = append(andParts, c)
 			args = append(args, a...)
+		}
+		// A group naming no key but services and environments claims the
+		// whole service, split or not.
+		if isSplitOnlyGroup(g) && len(carries) > 0 {
+			andParts = append(andParts, "("+strings.Join(carries, " OR ")+")")
 		}
 		if len(andParts) > 0 {
 			orParts = append(orParts, "("+strings.Join(andParts, " AND ")+")")
@@ -3556,9 +3566,6 @@ func relaxableFilter(primaryMap string, f LogAttrFilter) bool {
 // renders as it always has.
 func relaxes(groups [][]LogAttrFilter) bool {
 	for _, g := range groups {
-		if isStrictGroup(g) {
-			continue
-		}
 		for _, f := range g {
 			if relaxableFilter("LogAttributes", f) {
 				return true
@@ -3568,10 +3575,10 @@ func relaxes(groups [][]LogAttrFilter) bool {
 	return false
 }
 
-// isStrictGroup reports whether a group keeps its conditions as written.
-func isStrictGroup(g []LogAttrFilter) bool {
+// isSplitOnlyGroup reports whether a group reads split records only.
+func isSplitOnlyGroup(g []LogAttrFilter) bool {
 	for _, f := range g {
-		if f.Strict {
+		if f.SplitOnly {
 			return true
 		}
 	}

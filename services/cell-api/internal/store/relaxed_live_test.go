@@ -7,7 +7,8 @@
 // read through `service.name = svc AND pipeline.name exists`, the member's
 // metrics used to be empty in every environment. They are read now, per
 // environment, while a shared service whose points carry the splitting
-// key is still split, a strict group still reads nothing, and a log with
+// key is still split, a reader shown only split points of a shared service
+// sees none of the unsplit ones, and a log with
 // a trace is still decided by its span.
 //
 //	RELAXED_PROBE_CH=localhost:9000 go test -tags liveprobe \
@@ -56,6 +57,7 @@ func TestRelaxedMemberConditionsLive(t *testing.T) {
 		{svc, "test", "", 700},
 		{shared, "production", "f1", 10},
 		{shared, "production", "f2", 20},
+		{shared, "production", "", 1000}, // unsplit
 	} {
 		attrs := map[string]string{}
 		if p.flow != "" {
@@ -108,10 +110,10 @@ func TestRelaxedMemberConditionsLive(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	member := func(strict bool) [][]LogAttrFilter {
+	member := func(splitOnly bool) [][]LogAttrFilter {
 		return [][]LogAttrFilter{{
-			{Key: "service.name", Op: AttrOpEq, Value: svc, Strict: strict},
-			{Key: "pipeline.name", Op: AttrOpExists, Descendants: true, Strict: strict},
+			{Key: "service.name", Op: AttrOpEq, Value: svc, SplitOnly: splitOnly},
+			{Key: "pipeline.name", Op: AttrOpExists, Descendants: true, SplitOnly: splitOnly},
 		}}
 	}
 	read := func(svcs []string, groups [][]LogAttrFilter) (float64, uint64) {
@@ -129,7 +131,7 @@ func TestRelaxedMemberConditionsLive(t *testing.T) {
 		t.Errorf("test: want 700, got %v over %d", v, n)
 	}
 	if _, n := read([]string{svc}, member(true)); n != 0 {
-		t.Errorf("a strict group reads the conditions as written, want nothing, got %d points", n)
+		t.Errorf("split only: no point carries pipeline.name, want nothing, got %d points", n)
 	}
 	cat, err := s.MetricCatalog(ctx, MetricCatalogParams{ServiceIn: []string{svc}, From: from, To: to, AttrGroups: member(false)})
 	if err != nil {
@@ -138,18 +140,32 @@ func TestRelaxedMemberConditionsLive(t *testing.T) {
 	if len(cat) != 1 || cat[0].MetricName != metric {
 		t.Errorf("the member's metric belongs in the integration's catalog: %+v", cat)
 	}
+	// For everyone, a shared service split by a key its points carry: the
+	// f1 point, and the unsplit point, which belongs to every integration
+	// on the service; never the f2 point.
 	split := [][]LogAttrFilter{{{Key: "service.name", Op: AttrOpEq, Value: shared}, {Key: "flow.id", Op: AttrOpEq, Value: "f1"}}}
-	if v, n := read([]string{shared}, split); n != 1 || v != 10 {
-		t.Errorf("a shared service split by a key its points carry: want f1 alone (10), got %v over %d", v, n)
+	if v, n := read([]string{shared}, split); n != 2 || v != 10+1000 {
+		t.Errorf("a shared service split by a key its points carry: want f1 and the unsplit point (1010), got %v over %d", v, n)
+	}
+	// Split only, with a span-only condition beside the split key: the f1
+	// point carries flow.id and is read although it lacks pipeline.name;
+	// the unsplit point of the shared service is not.
+	splitOnly := [][]LogAttrFilter{{
+		{Key: "service.name", Op: AttrOpEq, Value: shared, SplitOnly: true},
+		{Key: "pipeline.name", Op: AttrOpExists, SplitOnly: true},
+		{Key: "flow.id", Op: AttrOpEq, Value: "f1", SplitOnly: true},
+	}}
+	if v, n := read([]string{shared}, splitOnly); n != 1 || v != 10 {
+		t.Errorf("split only on a shared service: want f1 alone (10), got %v over %d", v, n)
 	}
 
 	// What a check that reads nothing is told: the points exist on the
-	// service, and the strict group (or a value no point has) keeps none.
+	// service, and a value no point has keeps none.
 	if in, on, err := s.MetricPresence(ctx, metric, []string{svc}, member(false), from, to); err != nil || in != 2 || on != 2 {
 		t.Errorf("presence through the relaxed group: %d of %d (%v), want 2 of 2", in, on, err)
 	}
-	if in, on, err := s.MetricPresence(ctx, metric, []string{shared}, [][]LogAttrFilter{{{Key: "flow.id", Op: AttrOpEq, Value: "f9"}}}, from, to); err != nil || in != 0 || on != 2 {
-		t.Errorf("presence with conditions that exclude every point: %d of %d (%v), want 0 of 2", in, on, err)
+	if in, on, err := s.MetricPresence(ctx, metric, []string{shared}, [][]LogAttrFilter{{{Key: "flow.id", Op: AttrOpEq, Value: "f9", SplitOnly: true}}}, from, to); err != nil || in != 0 || on != 3 {
+		t.Errorf("presence with conditions that exclude every point: %d of %d (%v), want 0 of 3", in, on, err)
 	}
 	if in, on, err := s.MetricPresence(ctx, "never.reported", []string{svc}, member(false), from, to); err != nil || in != 0 || on != 0 {
 		t.Errorf("presence of a metric nobody reports: %d of %d (%v)", in, on, err)

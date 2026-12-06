@@ -22,10 +22,10 @@ func withoutTraceless(sql string) string {
 // point carries pipeline.name, so applied as written the member's metrics
 // left the integration. On metrics a condition whose key the point lacks
 // is skipped; service.name and the environment are not.
-func pipelineMember(strict bool) [][]LogAttrFilter {
+func pipelineMember(splitOnly bool) [][]LogAttrFilter {
 	return WithEnvironment([][]LogAttrFilter{{
-		{Key: "service.name", Op: AttrOpEq, Value: "svc-a", Strict: strict},
-		{Key: "pipeline.name", Op: AttrOpExists, Descendants: true, Strict: strict},
+		{Key: "service.name", Op: AttrOpEq, Value: "svc-a", SplitOnly: splitOnly},
+		{Key: "pipeline.name", Op: AttrOpExists, Descendants: true, SplitOnly: splitOnly},
 	}}, "prod")
 }
 
@@ -44,14 +44,35 @@ func TestMetricsSkipAConditionWhoseKeyThePointLacks(t *testing.T) {
 	}
 }
 
-func TestStrictGroupsApplyAsWritten(t *testing.T) {
+// A split-only group (a shared service, read by someone granted one of
+// its integrations) still skips absent keys, and also requires the record
+// to carry one of the keys its conditions name.
+func TestSplitOnlyGroupsRequireAConditionKey(t *testing.T) {
 	from, to := time.Now().Add(-time.Hour), time.Now()
-	for _, primary := range []string{"MetricAttributes", "LogAttributes"} {
-		sql, args := attrGroupsClause(primary, pipelineMember(true), from, to)
-		assertBinds(t, sql, args)
-		if strings.Contains(sql, "NOT (mapContains") || strings.Contains(sql, "TraceId = ''") {
-			t.Errorf("%s: a strict group was relaxed:\n%s", primary, sql)
-		}
+	g := [][]LogAttrFilter{{
+		{Key: "service.name", Op: AttrOpEq, Value: "shared", SplitOnly: true},
+		{Key: "pipeline.name", Op: AttrOpExists, SplitOnly: true},
+		{Key: "flow.id", Op: AttrOpEq, Value: "f1", SplitOnly: true},
+	}}
+	carries := "((mapContains(MetricAttributes, 'pipeline.name') OR mapContains(ResourceAttributes, 'pipeline.name')) OR (mapContains(MetricAttributes, 'flow.id') OR mapContains(ResourceAttributes, 'flow.id')))"
+	sql, args := attrGroupsClause("MetricAttributes", g, from, to)
+	assertBinds(t, sql, args)
+	if !strings.Contains(sql, carries) {
+		t.Errorf("want the record to carry pipeline.name or flow.id:\n%s", sql)
+	}
+	if !strings.Contains(sql, "(NOT (mapContains(MetricAttributes, 'flow.id')") {
+		t.Errorf("absent keys are still skipped:\n%s", sql)
+	}
+	logs, largs := attrGroupsClause("LogAttributes", g, from, to)
+	assertBinds(t, logs, largs)
+	if i := strings.Index(logs, " OR (TraceId = '' AND "); i < 0 || !strings.Contains(logs[i:], "mapContains(LogAttributes, 'flow.id') OR mapContains(ResourceAttributes, 'flow.id')))") {
+		t.Errorf("traceless logs of a shared service need a condition key too:\n%s", logs)
+	}
+
+	// A group of services alone claims the whole service: nothing to carry.
+	whole, _ := attrGroupsClause("MetricAttributes", [][]LogAttrFilter{{{Key: "service.name", Op: AttrOpEq, Value: "shared", SplitOnly: true}}}, from, to)
+	if strings.Contains(whole, "mapContains") {
+		t.Errorf("a group of services alone should read as written:\n%s", whole)
 	}
 }
 
