@@ -2392,12 +2392,12 @@ func (h *Handlers) errorAcks(ctx context.Context, orgID uuid.UUID) map[string]er
 // service, including ones the reader has no access to. Counting over the
 // integration's own predicate is the same fix as #27 and #28, applied to
 // the error path.
-func (h *Handlers) openErrorsInScope(ctx context.Context, orgID uuid.UUID, members []string, groups [][]store.LogAttrFilter) map[string]bool {
+func (h *Handlers) openErrorsInScope(ctx context.Context, orgID uuid.UUID, slice store.IntegrationSlice) map[string]bool {
 	out := map[string]bool{}
-	if len(members) == 0 {
+	if len(slice.Services) == 0 {
 		return out
 	}
-	stats, err := h.Store.RecentErrorTraceStatsScoped(ctx, members, openErrorLookback, groups)
+	stats, err := h.Store.RecentErrorTraceStatsScoped(ctx, slice, openErrorLookback)
 	if err != nil {
 		h.Logger.Warn("scoped open-error scan failed; omitting persisted errors", "err", err)
 		return out

@@ -242,15 +242,71 @@ func groupsKey(groups [][]LogAttrFilter) string {
 }
 
 // RecentErrorTraceStatsScoped is ErrorTraceStatsScoped over the last
-// lookback, shared the same way by readers of the same slice.
-func (s *Store) RecentErrorTraceStatsScoped(ctx context.Context, services []string, lookback time.Duration, groups [][]LogAttrFilter) ([]ServiceErrorStat, error) {
-	if len(services) == 0 {
+// lookback for one integration's slice, shared the same way by readers of
+// the same slice.
+//
+// Where the slice's rollups cover the lookback, the newest error per
+// member comes from them and only the gaps are read from spans; each
+// service read that way has ErrorTraces 1 (whether, not how many), which
+// is all the integration page's open errors use. The scan from spans over
+// the month read up to 46 GiB on a 2-CPU ClickHouse at 120M stored spans,
+// passed the 30 s limit, and so never filled the history cache and ran
+// again on every view. Without rollups (a reader who may see only some
+// members, or before the job's first run) it is the scan as before.
+func (s *Store) RecentErrorTraceStatsScoped(ctx context.Context, sl IntegrationSlice, lookback time.Duration) ([]ServiceErrorStat, error) {
+	if len(sl.Services) == 0 {
 		return nil, nil
 	}
-	key := fmt.Sprintf("scoped|%s|%s|%q|%s", lookback, imclickhouse.TableFilterKey(ctx), strings.Join(services, "\x00"), groupsKey(groups))
+	key := fmt.Sprintf("scoped|%s|%s|%s|%q|%s", lookback, imclickhouse.TableFilterKey(ctx), sl.Key, strings.Join(sl.Services, "\x00"), groupsKey(sl.Groups))
 	return s.errorStats.get(key, time.Now, func() ([]ServiceErrorStat, error) {
+		now := time.Now().UTC()
+		start, _ := errorWindow(now, lookback)
+		if stats, ok, err := s.rolledErrorStats(ctx, sl, start, now); ok || err != nil {
+			return stats, err
+		}
 		return s.recentErrorStats(key, lookback, func(from, to time.Time) ([]ServiceErrorStat, error) {
-			return s.ErrorTraceStatsScoped(ctx, services, from, to, groups)
+			return s.ErrorTraceStatsScoped(ctx, sl.Services, from, to, sl.Groups)
 		})
 	})
 }
+
+// rolledErrorStats is the newest error per member of a slice over
+// [from, to) from its rollups, with the parts they do not cover read from
+// spans. ok is false when no rollup of the slice's definition covers any
+// of it.
+func (s *Store) rolledErrorStats(ctx context.Context, sl IntegrationSlice, from, to time.Time) ([]ServiceErrorStat, bool, error) {
+	def, hours, minutes, gaps, ok := rolledRanges(sl, from, to)
+	if !ok {
+		return nil, false, nil
+	}
+	rolled, err := s.rolledServiceErrors(ctx, sl, def, hours, minutes)
+	if err != nil {
+		return nil, true, err
+	}
+	stats := make([]ServiceErrorStat, 0, len(rolled))
+	for svc, at := range rolled {
+		stats = append(stats, ServiceErrorStat{ServiceName: svc, ErrorTraces: 1, FirstErrorAt: at, LastErrorAt: at})
+	}
+	for _, g := range gaps {
+		// Inclusive at both ends; stop short of the covered part. A gap
+		// the budget cannot read is left out, as a failed read leaves out
+		// every persisted error: after an upgrade the hours not yet rebuilt
+		// are most of the month, and the page must not wait on them.
+		gctx, cancel := context.WithTimeout(ctx, openErrorGapBudget)
+		live, err := s.ErrorTraceStatsScoped(gctx, sl.Services, g.From, g.To.Add(-time.Nanosecond), sl.Groups)
+		timedOut := gctx.Err() != nil && ctx.Err() == nil
+		cancel()
+		if err != nil {
+			if timedOut {
+				continue
+			}
+			return nil, true, err
+		}
+		stats = mergeErrorStats(stats, live)
+	}
+	return stats, true, nil
+}
+
+// openErrorGapBudget bounds the read from spans of a part of the lookback
+// the rollups do not cover yet.
+const openErrorGapBudget = 10 * time.Second

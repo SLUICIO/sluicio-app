@@ -109,7 +109,7 @@ func TestRollupLive(t *testing.T) {
 		if err := s.RollUpHours(octx, org, sl.Key, def, sl.Services, sl.Groups, start, current); err != nil {
 			t.Fatal(err)
 		}
-		cov[sl.Key] = RollupCoverage{Definition: def, From: start, Until: current}
+		cov[sl.Key] = RollupCoverage{Definition: def, From: start, Until: current, ErrorsFrom: start}
 	}
 
 	currentMinute := now.Truncate(time.Minute)
@@ -120,7 +120,7 @@ func TestRollupLive(t *testing.T) {
 		if err := s.RollUpMinutes(octx, org, sl.Key, def, sl.Services, sl.Groups, mFrom, currentMinute); err != nil {
 			t.Fatal(err)
 		}
-		minuteCov[sl.Key] = RollupCoverage{Definition: def, From: mFrom, Until: currentMinute}
+		minuteCov[sl.Key] = RollupCoverage{Definition: def, From: mFrom, Until: currentMinute, ErrorsFrom: mFrom}
 	}
 
 	// Two days from the hourly rollups; six hours and one from the minute
@@ -138,6 +138,8 @@ func TestRollupLive(t *testing.T) {
 		// the same window.
 		compareRolled(t, s, ctx, octx, org, slices, w.label, w.from, currentMinute, w.g, cov, minuteCov)
 	}
+
+	compareRolledErrors(t, s, ctx, octx, org, slices, start, currentMinute, cov, minuteCov)
 
 	from := current.Add(-48 * time.Hour)
 	// A reader whose member list differs (one who may see only some
@@ -250,4 +252,73 @@ func sum(xs []int) int {
 
 func within(a, b int, tol float64) bool {
 	return math.Abs(float64(a-b)) <= tol*math.Max(float64(b), 1)+1
+}
+
+// compareRolledErrors requires the newest error per member over three days
+// to be the same from the rollups as from spans, with and without an
+// environment selected: fully covered, with the older hours not yet
+// carrying errors per service (read from spans), and with the minutes not
+// reaching the current hour.
+func compareRolledErrors(t *testing.T, s *Store, ctx, octx context.Context, org string, slices []IntegrationSlice, from, to time.Time, hourCov, minuteCov map[string]RollupCoverage) {
+	t.Helper()
+	recent := map[string]RollupCoverage{}
+	behind := map[string]RollupCoverage{}
+	for k, c := range hourCov {
+		c.ErrorsFrom = c.Until.Add(-24 * time.Hour)
+		recent[k] = c
+	}
+	for k, c := range minuteCov {
+		c.Until = to.Truncate(time.Hour).Add(-2 * time.Hour)
+		behind[k] = c
+	}
+	for _, envs := range [][]string{nil, {"production"}} {
+		rctx := octx
+		label := "all environments"
+		if envs != nil {
+			label = "production"
+			rctx = imclickhouse.WithTableFilters(ctx, org, func(table string) string {
+				if IsRollupTable(table) {
+					return RollupEnvironmentPredicate(envs)
+				}
+				return "(" + EnvironmentExprIn(PrimaryMapOf(table)) + ") IN ('production')"
+			})
+		}
+		for _, sl := range slices {
+			live, err := s.ErrorTraceStatsScoped(rctx, sl.Services, from, to.Add(-time.Nanosecond), sl.Groups)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]time.Time{}
+			for _, st := range live {
+				want[st.ServiceName] = st.LastErrorAt.UTC()
+			}
+			if len(want) == 0 {
+				t.Fatalf("%s %s: no errors from spans to compare", label, sl.Key)
+			}
+			for _, c := range []struct {
+				name          string
+				hours, minute map[string]RollupCoverage
+			}{
+				{"covered", hourCov, minuteCov},
+				{"older hours without errors", recent, minuteCov},
+				{"minutes behind", hourCov, behind},
+			} {
+				SetRollupCoverage(c.hours)
+				SetMinuteRollupCoverage(c.minute)
+				got, ok, err := s.rolledErrorStats(rctx, sl, from, to)
+				if err != nil || !ok {
+					t.Fatalf("%s %s %s: ok=%v err=%v", label, sl.Key, c.name, ok, err)
+				}
+				have := map[string]time.Time{}
+				for _, st := range got {
+					have[st.ServiceName] = st.LastErrorAt.UTC()
+				}
+				if fmt.Sprint(have) != fmt.Sprint(want) {
+					t.Errorf("%s %s %s: newest errors %v from rollups, %v from spans", label, sl.Key, c.name, have, want)
+				}
+			}
+		}
+	}
+	rollupCoverageMap.Store(nil)
+	minuteCoverageMap.Store(nil)
 }

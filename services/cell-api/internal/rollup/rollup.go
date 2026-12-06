@@ -65,10 +65,15 @@ type Scope struct {
 
 // State is one integration's row of integration_rollup_state: the hours
 // covered, and the minutes (zero until the first minute is rolled).
+// ErrorsFrom is the first hour whose row carries the newest error per
+// service: hours rolled up before that column existed do not, and are
+// rebuilt backwards from it before the hours reach further back. Between
+// From and Until, never before From.
 type State struct {
 	Definition                string
 	From, Until               time.Time
 	MinutesFrom, MinutesUntil time.Time
+	ErrorsFrom                time.Time
 }
 
 // Roller writes an integration's hourly and minute rows
@@ -165,7 +170,12 @@ func (w *Worker) Tick(ctx context.Context) error {
 		if !ok || st.Definition != def {
 			// New, or changed: the old rows are another definition's and
 			// are never read again; start over at the current hour.
-			st = State{Definition: def, From: current, Until: current}
+			st = State{Definition: def, From: current, Until: current, ErrorsFrom: current}
+		}
+		// Rolled up before the hours kept errors per service: the hours
+		// rolled from now on do.
+		if st.ErrorsFrom.IsZero() {
+			st.ErrorsFrom = st.Until
 		}
 		// No minutes yet, or none still inside the history (the cell was
 		// down for longer): start at the current minute and backfill.
@@ -187,8 +197,22 @@ func (w *Worker) Tick(ctx context.Context) error {
 			}
 			st.Until = current
 		}
-		// Backward: a day of history while the budget lasts.
-		if st.From.After(oldest) && budget > 0 {
+		// Backward: first the hours rolled up before they kept errors per
+		// service, newest first, then a day of history, while the budget
+		// lasts.
+		if st.ErrorsFrom.After(st.From) && budget > 0 {
+			from := st.ErrorsFrom.Add(-24 * time.Hour).Truncate(24 * time.Hour)
+			if from.Before(st.From) {
+				from = st.From
+			}
+			if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), def, sc.Services, sc.Groups, from, st.ErrorsFrom); err != nil {
+				w.Log.Warn("rollup rebuild failed", "integration", sc.ID, "err", err)
+			} else {
+				st.ErrorsFrom = from
+				budget--
+			}
+		}
+		if !st.ErrorsFrom.After(st.From) && st.From.After(oldest) && budget > 0 {
 			from := st.From.Add(-24 * time.Hour).Truncate(24 * time.Hour)
 			if from.Before(oldest) {
 				from = oldest
@@ -196,13 +220,16 @@ func (w *Worker) Tick(ctx context.Context) error {
 			if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), def, sc.Services, sc.Groups, from, st.From); err != nil {
 				w.Log.Warn("rollup backfill failed", "integration", sc.ID, "err", err)
 			} else {
-				st.From = from
+				st.From, st.ErrorsFrom = from, from
 				budget--
 			}
 		}
 		// The retention moved: hours past it are no longer offered.
 		if st.From.Before(oldest) {
 			st.From = oldest
+		}
+		if st.ErrorsFrom.Before(st.From) {
+			st.ErrorsFrom = st.From
 		}
 		w.rollMinutes(ctx, org, def, sc, &st, currentMinute, oldestMinute, &minuteBudget)
 		if err := w.State.Save(ctx, sc.ID, st); err != nil {
@@ -254,10 +281,10 @@ func (w *Worker) publish(states map[uuid.UUID]State) {
 	minutes := make(map[string]store.RollupCoverage, len(states))
 	for id, st := range states {
 		if st.Until.After(st.From) {
-			hours[id.String()] = store.RollupCoverage{Definition: st.Definition, From: st.From, Until: st.Until}
+			hours[id.String()] = store.RollupCoverage{Definition: st.Definition, From: st.From, Until: st.Until, ErrorsFrom: st.ErrorsFrom}
 		}
 		if st.MinutesUntil.After(st.MinutesFrom) {
-			minutes[id.String()] = store.RollupCoverage{Definition: st.Definition, From: st.MinutesFrom, Until: st.MinutesUntil}
+			minutes[id.String()] = store.RollupCoverage{Definition: st.Definition, From: st.MinutesFrom, Until: st.MinutesUntil, ErrorsFrom: st.MinutesFrom}
 		}
 	}
 	store.SetRollupCoverage(hours)
@@ -269,7 +296,7 @@ type PGState struct{ Pool *pgxpool.Pool }
 
 func (p PGState) Load(ctx context.Context, org uuid.UUID) (map[uuid.UUID]State, error) {
 	rows, err := p.Pool.Query(ctx, `
-		SELECT s.integration_id, s.definition, s.covered_from, s.covered_until, s.minutes_from, s.minutes_until
+		SELECT s.integration_id, s.definition, s.covered_from, s.covered_until, s.minutes_from, s.minutes_until, s.errors_from
 		FROM integration_rollup_state s
 		JOIN integrations i ON i.id = s.integration_id
 		WHERE i.organization_id = $1`, org)
@@ -281,9 +308,12 @@ func (p PGState) Load(ctx context.Context, org uuid.UUID) (map[uuid.UUID]State, 
 	for rows.Next() {
 		var id uuid.UUID
 		var st State
-		var mFrom, mUntil *time.Time
-		if err := rows.Scan(&id, &st.Definition, &st.From, &st.Until, &mFrom, &mUntil); err != nil {
+		var mFrom, mUntil, eFrom *time.Time
+		if err := rows.Scan(&id, &st.Definition, &st.From, &st.Until, &mFrom, &mUntil, &eFrom); err != nil {
 			return nil, err
+		}
+		if eFrom != nil {
+			st.ErrorsFrom = eFrom.UTC()
 		}
 		st.From, st.Until = st.From.UTC(), st.Until.UTC()
 		if mFrom != nil && mUntil != nil {
@@ -296,13 +326,13 @@ func (p PGState) Load(ctx context.Context, org uuid.UUID) (map[uuid.UUID]State, 
 
 func (p PGState) Save(ctx context.Context, id uuid.UUID, st State) error {
 	_, err := p.Pool.Exec(ctx, `
-		INSERT INTO integration_rollup_state (integration_id, definition, covered_from, covered_until, minutes_from, minutes_until, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, now())
+		INSERT INTO integration_rollup_state (integration_id, definition, covered_from, covered_until, minutes_from, minutes_until, errors_from, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, now())
 		ON CONFLICT (integration_id) DO UPDATE
 		SET definition = EXCLUDED.definition, covered_from = EXCLUDED.covered_from,
 		    covered_until = EXCLUDED.covered_until, minutes_from = EXCLUDED.minutes_from,
-		    minutes_until = EXCLUDED.minutes_until, updated_at = now()`,
-		id, st.Definition, st.From, st.Until, nullTime(st.MinutesFrom), nullTime(st.MinutesUntil))
+		    minutes_until = EXCLUDED.minutes_until, errors_from = EXCLUDED.errors_from, updated_at = now()`,
+		id, st.Definition, st.From, st.Until, nullTime(st.MinutesFrom), nullTime(st.MinutesUntil), nullTime(st.ErrorsFrom))
 	if err != nil {
 		return fmt.Errorf("save rollup state: %w", err)
 	}

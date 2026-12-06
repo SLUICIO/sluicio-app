@@ -82,8 +82,33 @@ func TestReadsAcrossUpgrade(t *testing.T) {
 		VALUES (now64(9), 'old-env', 's', 'op', 'svc', 'Ok', 'o', map('deployment.environment', 'staging'))`); err != nil {
 		t.Fatal(err)
 	}
+	for ; i < len(files) && files[i] < "0017"; i++ {
+		apply(files[i])
+	}
+	// Rollup rows written before 0017 added the newest error per service.
+	for _, q := range []string{
+		`INSERT INTO integration_hourly (OrganizationId, IntegrationId, Definition, Environment, Hour, Spans, BuiltAt) VALUES ('o', 'i', 'd', '', toStartOfHour(now()), 1, now64(3))`,
+		`INSERT INTO integration_minutely (OrganizationId, IntegrationId, Definition, Environment, Minute, Spans, BuiltAt) VALUES ('o', 'i', 'd', '', toStartOfMinute(now()), 1, now64(3))`,
+	} {
+		if err := conn.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for ; i < len(files); i++ {
 		apply(files[i])
+	}
+
+	// Read the way cell-api's open errors read them: no errors, no failure.
+	var rolledErrs uint64
+	if err := conn.QueryRow(ctx, `
+		SELECT count() FROM (
+		    SELECT ServiceErrors AS m FROM integration_hourly FINAL WHERE IntegrationId = 'i'
+		    UNION ALL SELECT ServiceErrors AS m FROM integration_minutely FINAL WHERE IntegrationId = 'i'
+		) ARRAY JOIN mapKeys(m) AS svc, mapValues(m) AS at`).Scan(&rolledErrs); err != nil {
+		t.Fatalf("old rollup rows are unreadable through ServiceErrors: %v", err)
+	}
+	if rolledErrs != 0 {
+		t.Errorf("old rollup rows read as %d errors", rolledErrs)
 	}
 
 	var typ, msg, env string

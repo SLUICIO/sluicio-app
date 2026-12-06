@@ -44,6 +44,9 @@ const minuteRollupMaxLag = 5 * time.Minute
 type RollupCoverage struct {
 	Definition  string
 	From, Until time.Time
+	// ErrorsFrom is the first unit whose rows carry ServiceErrors (hours
+	// rolled up before that column existed do not).
+	ErrorsFrom time.Time
 }
 
 // rollupCoverage is the job's latest coverage per integration id, nil until
@@ -172,11 +175,14 @@ func (s *Store) rollUp(ctx context.Context, g rollupGrain, org, integrationID, d
 		       maxIf(Timestamp, StatusCode = 'Error'),
 		       argMaxStateIf(tuple(toString(ServiceName), TraceId), Timestamp, StatusCode = 'Error')`
 	}
+	// ServiceErrors: the newest error per member service, which the
+	// integration page's open errors read (OpenErrorsFromRollups).
 	q := fmt.Sprintf(`
-		INSERT INTO %s (OrganizationId, IntegrationId, Definition, Environment, %s, Traces, ErrorTraces, Durations, Spans%s, BuiltAt)
+		INSERT INTO %s (OrganizationId, IntegrationId, Definition, Environment, %s, Traces, ErrorTraces, Durations, Spans, ServiceErrors%s, BuiltAt)
 		SELECT ?, ?, ?, %s AS env, %s(Timestamp) AS t,
 		       uniqState(TraceId), uniqStateIf(TraceId, StatusCode = 'Error'),
-		       quantileTDigestState(0.95)(DurationNs), toUInt64(count())%s, now64(3)
+		       quantileTDigestState(0.95)(DurationNs), toUInt64(count()),
+		       mapFromArrays((maxMapIf([toString(ServiceName)], [Timestamp], StatusCode = 'Error') AS se).1, se.2)%s, now64(3)
 		FROM traces
 		WHERE Timestamp >= ? AND Timestamp < ? AND ServiceName IN (%s)%s
 		GROUP BY env, t
@@ -426,4 +432,105 @@ func (s *Store) RolledEnvironments(ctx context.Context, sl IntegrationSlice, fro
 		out = append(out, e)
 	}
 	return out, true, rows.Err()
+}
+
+// timeRange is [From, To).
+type timeRange struct{ From, To time.Time }
+
+// rolledRanges returns the parts of [from, to) a slice's rollups cover with
+// the newest error per service (hours from their ErrorsFrom, minutes from
+// theirs), and the parts they leave to spans. A gap at the end no longer
+// than minuteRollupMaxLag is the minutes the job has not rolled yet and is
+// dropped, as on the cards: an error that recent shows on the next read.
+// ok is false when no rollup of the slice's definition covers any of it.
+func rolledRanges(sl IntegrationSlice, from, to time.Time) (def string, hours, minutes timeRange, gaps []timeRange, ok bool) {
+	if len(sl.Services) == 0 || !to.After(from) {
+		return "", timeRange{}, timeRange{}, nil, false
+	}
+	def = RollupDefinition(sl.Services, withoutEnvironment(sl.Groups))
+	clip := func(r timeRange) timeRange {
+		if r.From.Before(from) {
+			r.From = from
+		}
+		if r.To.After(to) {
+			r.To = to
+		}
+		return r
+	}
+	var covered []timeRange
+	if c, found := coverageFor(hourGrain.coverage, sl.Key); found && c.Definition == def && !c.ErrorsFrom.IsZero() {
+		start := c.ErrorsFrom
+		if start.Before(c.From) {
+			start = c.From
+		}
+		if hours = clip(timeRange{start, c.Until}); hours.To.After(hours.From) {
+			covered = append(covered, hours)
+		}
+	}
+	if c, found := coverageFor(minuteGrain.coverage, sl.Key); found && c.Definition == def {
+		if minutes = clip(timeRange{c.From, c.Until}); minutes.To.After(minutes.From) {
+			covered = append(covered, minutes)
+		}
+	}
+	if len(covered) == 0 {
+		return "", timeRange{}, timeRange{}, nil, false
+	}
+	sort.Slice(covered, func(i, j int) bool { return covered[i].From.Before(covered[j].From) })
+	at := from
+	for _, c := range covered {
+		if c.From.After(at) {
+			gaps = append(gaps, timeRange{at, c.From})
+		}
+		if c.To.After(at) {
+			at = c.To
+		}
+	}
+	if to.Sub(at) > minuteRollupMaxLag {
+		gaps = append(gaps, timeRange{at, to})
+	}
+	return def, hours, minutes, gaps, true
+}
+
+// rolledServiceErrors reads the newest error per member service of a slice
+// from its rollups over hours and minutes (rolledRanges): at most a month
+// of hourly rows and a day of minute ones, where the same answer from
+// spans walked every error span of the members over the month.
+func (s *Store) rolledServiceErrors(ctx context.Context, sl IntegrationSlice, def string, hours, minutes timeRange) (map[string]time.Time, error) {
+	var inner []string
+	var args []any
+	for _, part := range []struct {
+		table, column string
+		r             timeRange
+	}{{hourGrain.table, hourGrain.column, hours}, {minuteGrain.table, minuteGrain.column, minutes}} {
+		if !part.r.To.After(part.r.From) {
+			continue
+		}
+		inner = append(inner, fmt.Sprintf(`
+		    SELECT ServiceErrors AS m FROM %[1]s FINAL
+		    WHERE IntegrationId = ? AND Definition = ? AND %[2]s >= ? AND %[2]s < ?`, part.table, part.column))
+		args = append(args, sl.Key, def, part.r.From, part.r.To)
+	}
+	out := map[string]time.Time{}
+	if len(inner) == 0 {
+		return out, nil
+	}
+	rows, err := s.conn.Query(ctx, `
+		SELECT svc, max(at)
+		FROM (`+strings.Join(inner, "\n\t\t    UNION ALL")+`
+		)
+		ARRAY JOIN mapKeys(m) AS svc, mapValues(m) AS at
+		GROUP BY svc`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("rolled service errors: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var svc string
+		var at time.Time
+		if err := rows.Scan(&svc, &at); err != nil {
+			return nil, err
+		}
+		out[svc] = at.UTC()
+	}
+	return out, rows.Err()
 }

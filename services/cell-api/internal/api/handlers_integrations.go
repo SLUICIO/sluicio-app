@@ -1223,7 +1223,7 @@ func (h *Handlers) getIntegration(w http.ResponseWriter, r *http.Request) {
 	// The service-wide map marked every integration on a shared runtime
 	// with any one flow's error, which both overstated the count and
 	// told a reader about a failure in a flow they cannot open.
-	read(func() { openErrors = h.openErrorsInScope(r.Context(), middleware.OrgID(r), memberNames, detailAttrs) })
+	read(func() { openErrors = h.openErrorsInScope(r.Context(), middleware.OrgID(r), slice) })
 	// A gated integration counts the traces that begin with a start span;
 	// any other counts its slice's traces, which the slice read below
 	// already has (as on the list), so the page does not read the slice's

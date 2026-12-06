@@ -80,14 +80,14 @@ func TestErrorHistoryLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("all services", all)
-	scoped, err := s.RecentErrorTraceStatsScoped(ctx, []string{svc}, 30*24*time.Hour, nil)
+	scoped, err := s.RecentErrorTraceStatsScoped(ctx, IntegrationSlice{Key: "errhist-" + svc, Services: []string{svc}}, 30*24*time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
 	check("scoped", scoped)
 	// A second read within the day reuses the stored days and agrees.
 	s.errorStats = errorStatsCache{}
-	again, err := s.RecentErrorTraceStatsScoped(ctx, []string{svc}, 30*24*time.Hour, nil)
+	again, err := s.RecentErrorTraceStatsScoped(ctx, IntegrationSlice{Key: "errhist-" + svc, Services: []string{svc}}, 30*24*time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}

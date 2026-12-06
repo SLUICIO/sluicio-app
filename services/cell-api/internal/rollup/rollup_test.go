@@ -102,6 +102,10 @@ func TestTick(t *testing.T) {
 	if got := st[id].From; !got.Equal(oldest) {
 		t.Fatalf("history reaches %s, want %s", got, oldest)
 	}
+	// Every hour it rolled keeps the errors per service.
+	if got := st[id].ErrorsFrom; !got.Equal(oldest) {
+		t.Fatalf("errors per service from %s, want %s", got, oldest)
+	}
 
 	// A changed definition starts over at the current hour.
 	r.rolls = nil
@@ -205,5 +209,50 @@ func TestStaleMinuteCoverageStartsOver(t *testing.T) {
 	}
 	if got := st[id].MinutesUntil; !got.Equal(now) {
 		t.Fatalf("minute coverage until %s, want the current minute", got)
+	}
+}
+
+// Hours rolled up before they kept the newest error per service (state
+// saved without errors_from) are rebuilt backwards from the current
+// coverage, a day at a time, before the history reaches further back.
+func TestHoursWithoutErrorsAreRebuilt(t *testing.T) {
+	id := uuid.New()
+	now := time.Date(2026, 12, 4, 21, 20, 0, 0, time.UTC)
+	current := now.Truncate(time.Hour)
+	def := store.RollupDefinition([]string{"orders"}, nil)
+	from := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	st := memState{id: {Definition: def, From: from, Until: current, MinutesFrom: now.Add(-time.Hour).Truncate(time.Minute), MinutesUntil: now.Truncate(time.Minute)}}
+	r := &fakeRoller{}
+	w := worker(r, st, []Scope{{ID: id, Services: []string{"orders"}}}, &now)
+	ctx := context.Background()
+
+	if err := w.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// One rebuild step back from the current hour; the history waits.
+	day := time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+	if len(r.rolls) != 1 || !r.rolls[0].from.Equal(day) || !r.rolls[0].to.Equal(current) {
+		t.Fatalf("first tick rolled %v, want one rebuild step [%s, %s)", r.rolls, day, current)
+	}
+	if got := st[id]; !got.ErrorsFrom.Equal(day) || !got.From.Equal(from) {
+		t.Fatalf("after the first tick: %+v", got)
+	}
+	for i := 0; i < 3; i++ {
+		if err := w.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Rebuilt down to where the hours start, never past it; then the
+	// history goes on with both together.
+	if got := st[id]; !got.ErrorsFrom.Equal(got.From) {
+		t.Fatalf("after the rebuild: %+v", got)
+	}
+	for _, rl := range r.rolls[:3] {
+		if rl.from.Before(from) {
+			t.Fatalf("rebuild rolled %v, before the hours start", rl)
+		}
+	}
+	if got := st[id]; !got.From.Before(from) {
+		t.Fatalf("history did not go on after the rebuild: %+v", got)
 	}
 }
