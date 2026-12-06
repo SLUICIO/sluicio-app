@@ -261,6 +261,7 @@ func runCmd(ctx context.Context, args []string) {
 	fs.DurationVar(&lim.pageP95, "max-page-p95", 2*time.Second, "an integration page's detail at p95 must be faster than this")
 	fs.DurationVar(&lim.maxLag, "max-ingest-lag", 30*time.Second, "ingest lag must stay under this")
 	metricsTab := fs.Bool("metrics-tab", false, "each user also opens the integration's Metrics tab and one metric's chart when moving to another integration")
+	tabs := fs.Bool("tabs", false, "each user also opens the integration's Messages, Logs and Errors tabs when moving to another integration")
 	skip := fs.String("skip", "", "criteria to record but not judge, comma separated: those a ramp's baseline already breaks")
 	skipPages := fs.Bool("skip-pages", false, "record the page criteria but judge only ingest, memory, merges and background jobs: where ingest itself stops")
 	budgetPath := fs.String("budget", "", "also hold each page read to the ClickHouse bytes and CPU per request in this file (deploy/loadtest/gate-budget.json)")
@@ -347,7 +348,7 @@ func runCmd(ctx context.Context, args []string) {
 		if dw == "" {
 			dw = *window
 		}
-		u := &user{n: n, c: cl, window: *window, dashWindow: dw, dashEnvs: dashEnvs, pageEnvs: pageEnvs, ids: ids, names: names, metricsTab: *metricsTab}
+		u := &user{n: n, c: cl, window: *window, dashWindow: dw, dashEnvs: dashEnvs, pageEnvs: pageEnvs, ids: ids, names: names, metricsTab: *metricsTab, tabs: *tabs}
 		// Users arrive over the first refresh interval, not all at once.
 		delay := time.Duration(n) * refreshEvery / time.Duration(max(*users, 1))
 		// Two tabs, each with its own app shell.

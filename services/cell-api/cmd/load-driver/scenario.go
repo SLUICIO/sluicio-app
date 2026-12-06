@@ -170,6 +170,17 @@ func (c *apiClient) timed(ctx context.Context, label, path string, out any) erro
 	return err
 }
 
+// timedPost is timed for a POST with a JSON body.
+func (c *apiClient) timedPost(ctx context.Context, label, path string, body, out any) error {
+	start := time.Now()
+	status, err := c.do(ctx, http.MethodPost, path, body, out)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	c.rec.add(label, time.Since(start), status, err)
+	return err
+}
+
 // user is one simulated person.
 type user struct {
 	n      int
@@ -188,6 +199,9 @@ type user struct {
 	// metricsTab: on moving to an integration, also open its Metrics tab
 	// (the catalog and the fields, then the first metric's chart).
 	metricsTab bool
+	// tabs: on moving to an integration, also open its Messages, Logs
+	// and Errors tabs, one after another as a person clicking through.
+	tabs bool
 }
 
 func sleep(ctx context.Context, d time.Duration) bool {
@@ -298,6 +312,9 @@ func (u *user) page(ctx context.Context) {
 				if u.metricsTab {
 					u.metrics(ctx, u.names[id])
 				}
+				if u.tabs {
+					u.openTabs(ctx, u.names[id])
+				}
 			}
 			first = false
 			if !sleep(ctx, refreshEvery) {
@@ -331,6 +348,46 @@ func (u *user) metrics(ctx context.Context, integration string) {
 	}
 	if ctx.Err() == nil {
 		u.c.rec.add("metrics tab", time.Since(start), 200, nil)
+	}
+}
+
+// openTabs opens an integration's Messages, Logs and Errors tabs as the
+// browser does: the message search (pages/IntegrationMessages.tsx, a page
+// of 100), the log list beside its volume chart (components/logs/
+// LogsView.tsx), and the Errors tab's message search for the failed ones
+// (pages/IntegrationErrors.tsx).
+func (u *user) openTabs(ctx context.Context, integration string) {
+	search := map[string]any{
+		"range":   u.window,
+		"filters": []map[string]string{{"field": "integration", "op": "is", "value": integration}},
+		"limit":   100,
+	}
+	start := time.Now()
+	_ = u.c.timedPost(ctx, "messages search", "/api/v1/messages/search", search, nil)
+	if ctx.Err() != nil {
+		return
+	}
+	u.c.rec.add("messages tab", time.Since(start), 200, nil)
+
+	start = time.Now()
+	q := url.QueryEscape(integration)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = u.c.timed(ctx, "logs volume", fill("/api/v1/logs/volume?range={range}&integration="+q+"&buckets=60", "", u.window, nil), nil)
+	}()
+	_ = u.c.timed(ctx, "logs list", fill("/api/v1/logs?range={range}&integration="+q+"&limit=100", "", u.window, nil), nil)
+	wg.Wait()
+	if ctx.Err() != nil {
+		return
+	}
+	u.c.rec.add("logs tab", time.Since(start), 200, nil)
+
+	start = time.Now()
+	_ = u.c.timedPost(ctx, "errors search", "/api/v1/messages/search", search, nil)
+	if ctx.Err() == nil {
+		u.c.rec.add("errors tab", time.Since(start), 200, nil)
 	}
 }
 
