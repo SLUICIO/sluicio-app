@@ -371,3 +371,50 @@ func TestTurnsGoOnAcrossTicks(t *testing.T) {
 		}
 	}
 }
+
+// While pages are being read a backfill step waits for a gap, at most
+// maxGapWait, and the job reports a backlog so it ticks again soon; once
+// the history is complete the backlog clears.
+func TestBackfillWaitsForPagesAndReportsBacklog(t *testing.T) {
+	id := uuid.New()
+	now := time.Date(2026, 12, 4, 21, 20, 0, 0, time.UTC)
+	r, st := &fakeRoller{}, memState{}
+	w := worker(r, st, []Scope{{ID: id, Services: []string{"orders"}}}, &now)
+	busy, slept := true, time.Duration(0)
+	w.Busy = func() bool { return busy }
+	w.sleep = func(d time.Duration) {
+		slept += d
+		if slept >= 200*time.Millisecond {
+			busy = false
+		}
+	}
+	if err := w.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if slept < 200*time.Millisecond || len(r.rolls) == 0 {
+		t.Fatalf("waited %s for the pages, rolled %v", slept, r.rolls)
+	}
+	if !w.backlog {
+		t.Error("a month left to fill, and no backlog reported")
+	}
+
+	// Pages busy the whole time: the step goes ahead after maxGapWait.
+	busy, slept = true, 0
+	w.sleep = func(d time.Duration) { slept += d }
+	r.rolls = nil
+	if err := w.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.rolls) == 0 || slept < maxGapWait {
+		t.Fatalf("pages never quiet: waited %s, rolled %v", slept, r.rolls)
+	}
+
+	// With the whole history filled the backlog clears.
+	w.Busy, w.rounds = nil, 0
+	if err := w.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if w.backlog {
+		t.Errorf("history complete (%+v), backlog still reported", st[id])
+	}
+}

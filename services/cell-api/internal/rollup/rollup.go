@@ -62,6 +62,13 @@ const minuteBackfillStep = 2 * time.Hour
 // three hours for 32 integrations' month whatever the traffic.
 const BackfillBudget = 15 * time.Second
 
+// backlogPause is how long the job waits before its next tick while history
+// is still missing, instead of its interval: the backfill goes on nearly
+// back to back on its one thread until the history is complete, yielding to
+// page reads before each step (Worker.Busy). At a minute a tick the 120M
+// load test's month took two and a half hours.
+const backlogPause = 2 * time.Second
+
 // maxBackfillRounds bounds a tick's turns whatever the clock says.
 const maxBackfillRounds = 1000
 
@@ -117,13 +124,20 @@ type Worker struct {
 	Interval  time.Duration
 	// Budget overrides BackfillBudget (tests).
 	Budget time.Duration
-	now    func() time.Time
+	// Busy reports that pages are being read (clickhouse.PagesBusy); a
+	// backfill step waits for a gap before it starts. Nil never waits.
+	Busy func() bool
+	now  func() time.Time
 	// rounds overrides maxBackfillRounds (tests).
 	rounds int
 	// turn is where the next tick's backfill turns start, so a budget that
 	// runs out part way through a round does not leave the same
 	// integrations without a turn tick after tick.
 	turn int
+	// backlog: the last tick's backfill stopped with history still missing.
+	backlog bool
+	// sleep waits between backfill steps while pages are busy (tests).
+	sleep func(time.Duration)
 }
 
 // Run ticks until ctx ends. ctx must carry the organization's ClickHouse
@@ -149,7 +163,11 @@ func (w *Worker) Run(ctx context.Context) {
 		if err := w.Tick(ctx); err != nil {
 			w.Log.Warn("rollup tick failed; long ranges read spans until the next one", "err", err)
 		}
-		t.Reset(interval)
+		if w.backlog {
+			t.Reset(backlogPause)
+		} else {
+			t.Reset(interval)
+		}
 	}
 }
 
@@ -302,8 +320,14 @@ func (w *Worker) backfill(ctx context.Context, org string, work []*pending, star
 	}
 	stopped := make(map[*pending]bool)
 	idle := 0 // turns in a row that found nothing to do
+	w.backlog = true
+	defer func() {
+		if idle >= len(work) {
+			w.backlog = false
+		}
+	}()
 	for turns := 0; turns < rounds*len(work) && idle < len(work); turns++ {
-		if ctx.Err() != nil || w.clock().Sub(started) >= budget {
+		if ctx.Err() != nil || !w.waitForGap(ctx, started, budget) {
 			return
 		}
 		p := work[w.turn%len(work)]
@@ -356,6 +380,30 @@ func (w *Worker) backfill(ctx context.Context, org string, work []*pending, star
 		} else {
 			idle++
 		}
+	}
+}
+
+// maxGapWait is the longest a backfill step waits for a gap between page
+// reads before it goes ahead: a cell that is never quiet still fills.
+const maxGapWait = 2 * time.Second
+
+// waitForGap waits, while pages are being read, for a moment when none
+// is (at most maxGapWait), and reports whether the tick's budget still has
+// time for a step.
+func (w *Worker) waitForGap(ctx context.Context, started time.Time, budget time.Duration) bool {
+	sleep := w.sleep
+	if sleep == nil {
+		sleep = time.Sleep
+	}
+	const step = 50 * time.Millisecond
+	for waited := time.Duration(0); ; waited += step {
+		if ctx.Err() != nil || w.clock().Sub(started) >= budget {
+			return false
+		}
+		if w.Busy == nil || !w.Busy() || waited >= maxGapWait {
+			return true
+		}
+		sleep(step)
 	}
 }
 

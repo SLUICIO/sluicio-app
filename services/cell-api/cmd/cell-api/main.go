@@ -523,6 +523,7 @@ func main() {
 			}
 			return out, nil
 		},
+		Busy: imclickhouse.PagesBusy,
 	}
 	// ROLLUP_INTERVAL shortens the tick for the nightly performance gate
 	// (deploy/loadtest): a fresh cell rebuilds its history a few
