@@ -294,23 +294,39 @@ func (s *Store) SliceTraceStatsShared(ctx context.Context, slices []IntegrationS
 		return nil, err
 	}
 	if len(rolled) > 0 {
-		var rolledSlices []IntegrationSlice
+		// The error side: from the minute rollups' newest error when no
+		// acknowledgement falls inside the window (open errors are then
+		// all errors), else from the error spans.
+		var errorSlices []IntegrationSlice
 		for _, sl := range todo {
-			if _, ok := rolled[sl.Key]; ok {
-				rolledSlices = append(rolledSlices, sl)
+			r, ok := rolled[sl.Key]
+			if !ok {
+				continue
 			}
+			if r.Errors && !ackedWithin(sl.Services, q) {
+				st := SliceStat{Traces: r.Traces, ErrorTraces: r.ErrorTraces, OpenErrorTraces: r.ErrorTraces}
+				if r.ErrorTraces > 0 {
+					st.LastErrorAt, st.LastErrorService, st.SampleTraceID = r.LastErrorAt, r.LastErrorService, r.LastErrorTrace
+				}
+				s.sliceStats.store(keyOf(sl), st, ttl, now)
+				out[sl.Key] = st
+				continue
+			}
+			errorSlices = append(errorSlices, sl)
 		}
-		eq := q
-		eq.ErrorsOnly = true
-		errs, err := s.SliceTraceStats(ctx, rolledSlices, eq)
-		if err != nil {
-			return nil, err
-		}
-		for _, sl := range rolledSlices {
-			st := errs[sl.Key]
-			st.Traces, st.ErrorTraces = rolled[sl.Key].Traces, rolled[sl.Key].ErrorTraces
-			s.sliceStats.store(keyOf(sl), st, ttl, now)
-			out[sl.Key] = st
+		if len(errorSlices) > 0 {
+			eq := q
+			eq.ErrorsOnly = true
+			errs, err := s.SliceTraceStats(ctx, errorSlices, eq)
+			if err != nil {
+				return nil, err
+			}
+			for _, sl := range errorSlices {
+				st := errs[sl.Key]
+				st.Traces, st.ErrorTraces = rolled[sl.Key].Traces, rolled[sl.Key].ErrorTraces
+				s.sliceStats.store(keyOf(sl), st, ttl, now)
+				out[sl.Key] = st
+			}
 		}
 		todo = live
 	}
@@ -327,4 +343,16 @@ func (s *Store) SliceTraceStatsShared(ctx context.Context, slices []IntegrationS
 		out[sl.Key] = st
 	}
 	return out, nil
+}
+
+// ackedWithin reports whether a member's "clear errors" watermark falls
+// inside the query's window, the case where open errors are fewer than
+// errors (see openErrorCondition).
+func ackedWithin(services []string, q SliceQuery) bool {
+	for _, n := range services {
+		if w, ok := q.AckedUntil[n]; ok && w.After(q.From) {
+			return true
+		}
+	}
+	return false
 }

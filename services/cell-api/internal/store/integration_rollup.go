@@ -80,11 +80,13 @@ type rollupGrain struct {
 	unit                   time.Duration
 	maxLag                 time.Duration
 	coverage               *atomic.Pointer[map[string]RollupCoverage]
+	// errors: the rows keep their newest error (LastErrorAt, LastError).
+	errors bool
 }
 
 var (
 	hourGrain   = rollupGrain{table: "integration_hourly", column: "Hour", startOf: "toStartOfHour", unit: time.Hour, coverage: &rollupCoverageMap}
-	minuteGrain = rollupGrain{table: "integration_minutely", column: "Minute", startOf: "toStartOfMinute", unit: time.Minute, maxLag: minuteRollupMaxLag, coverage: &minuteCoverageMap}
+	minuteGrain = rollupGrain{table: "integration_minutely", column: "Minute", startOf: "toStartOfMinute", unit: time.Minute, maxLag: minuteRollupMaxLag, coverage: &minuteCoverageMap, errors: true}
 )
 
 // grainFor picks the rollup a window reads: hours for a day or more,
@@ -163,15 +165,22 @@ func (s *Store) rollUp(ctx context.Context, g rollupGrain, org, integrationID, d
 	}
 	in := strings.TrimSuffix(strings.Repeat("?,", len(services)), ",")
 	sliceSQL, sliceArgs := checkSliceClause(groups, from, to)
+	cols, sel := "", ""
+	if g.errors {
+		cols = ", LastErrorAt, LastError"
+		sel = `,
+		       maxIf(Timestamp, StatusCode = 'Error'),
+		       argMaxStateIf(tuple(toString(ServiceName), TraceId), Timestamp, StatusCode = 'Error')`
+	}
 	q := fmt.Sprintf(`
-		INSERT INTO %s (OrganizationId, IntegrationId, Definition, Environment, %s, Traces, ErrorTraces, Durations, Spans, BuiltAt)
+		INSERT INTO %s (OrganizationId, IntegrationId, Definition, Environment, %s, Traces, ErrorTraces, Durations, Spans%s, BuiltAt)
 		SELECT ?, ?, ?, %s AS env, %s(Timestamp) AS t,
 		       uniqState(TraceId), uniqStateIf(TraceId, StatusCode = 'Error'),
-		       quantileTDigestState(0.95)(DurationNs), toUInt64(count()), now64(3)
+		       quantileTDigestState(0.95)(DurationNs), toUInt64(count())%s, now64(3)
 		FROM traces
 		WHERE Timestamp >= ? AND Timestamp < ? AND ServiceName IN (%s)%s
 		GROUP BY env, t
-		SETTINGS max_threads = 1`, g.table, g.column, environmentRawExprIn(SpansPrimaryMap), g.startOf, in, sliceSQL)
+		SETTINGS max_threads = 1`, g.table, g.column, cols, environmentRawExprIn(SpansPrimaryMap), g.startOf, sel, in, sliceSQL)
 	args := []any{org, integrationID, def, from, to}
 	for _, n := range services {
 		args = append(args, n)
@@ -183,11 +192,17 @@ func (s *Store) rollUp(ctx context.Context, g rollupGrain, org, integrationID, d
 	return nil
 }
 
-// rollupStat is a slice's numbers over a window read from its rollups and
-// a live read of the current hour.
+// rollupStat is a slice's numbers over a window read from its rollups.
 type rollupStat struct {
 	SeriesStat
 	Traces, ErrorTraces uint64
+	// From the minute rollups only (Errors set): the newest error in the
+	// window, which with no acknowledgement inside it is also the newest
+	// open one.
+	Errors           bool
+	LastErrorAt      time.Time
+	LastErrorService string
+	LastErrorTrace   string
 }
 
 // rollupWindow reports whether a slice may be read from rollups of grain
@@ -223,7 +238,14 @@ func rollupWindow(g rollupGrain, sl IntegrationSlice, from, to time.Time) (def s
 // of a whole number of units each, from the unit of from; a bucket sums
 // its units' distinct traces.
 //
-// Two plain reads, per hour and per slice. Not uniqMergeResample: on
+// No span is read when the rollups cover the window. A minute window ends
+// at the last minute rolled (at most minuteRollupMaxLag behind), and a
+// day's current hour comes from the minute rollups. The live tail this
+// used to read was a minute or two of spans, but for a slice with
+// descendants the walk behind it scanned every span of the day's parts in
+// that window: 40-60 MiB per card read on a 2-CPU cell at 40M spans.
+//
+// Two plain reads, per unit and per slice. Not uniqMergeResample: on
 // ClickHouse 24.8 merging stored uniq states with -Resample crashed the
 // server (Illegal instruction).
 func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from, to time.Time, buckets int) (map[string]rollupStat, []IntegrationSlice, error) {
@@ -242,40 +264,64 @@ func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from
 	if stepUnits < 1 {
 		stepUnits = 1
 	}
+	// stored reads one rollup table's rows of a slice. bucket is the time
+	// the rows count under (h): their own column, or for minute rows of a
+	// day's current hour that hour, so their traces merge as one hour's.
+	stored := func(table, column, bucket, key, def string, from, until time.Time) {
+		errCols := ""
+		if g.errors {
+			errCols = ", LastErrorAt AS le, LastError AS lx"
+		}
+		inner = append(inner, fmt.Sprintf(`
+		    SELECT toString(?) AS k, %[4]s AS h, Traces AS t, ErrorTraces AS e, Durations AS d, Spans AS n%[3]s
+		    FROM %[2]s FINAL
+		    WHERE IntegrationId = ? AND Definition = ? AND %[1]s >= ? AND %[1]s < ?`, column, table, errCols, bucket))
+		args = append(args, key, key, def, from, until)
+	}
 	for _, sl := range slices {
 		def, _, liveFrom, ok := rollupWindow(g, sl, from, to)
 		if !ok {
 			rest = append(rest, sl)
 			continue
 		}
-		in := strings.TrimSuffix(strings.Repeat("?,", len(sl.Services)), ",")
-		sliceSQL, sliceArgs := checkSliceClause(sl.Groups, liveFrom, to)
-		inner = append(inner, fmt.Sprintf(`
-		    SELECT toString(?) AS k, %[1]s AS h, Traces AS t, ErrorTraces AS e, Durations AS d, Spans AS n
-		    FROM %[2]s FINAL
-		    WHERE IntegrationId = ? AND Definition = ? AND %[1]s >= ? AND %[1]s < ?
-		    UNION ALL
-		    SELECT toString(?) AS k, %[3]s(Timestamp) AS h, uniqState(TraceId) AS t,
+		stored(g.table, g.column, g.column, sl.Key, def, start, liveFrom)
+		if g == hourGrain {
+			// The current hour: from the minute rollups when they reach it,
+			// else from spans.
+			if mcov, ok := coverageFor(minuteGrain.coverage, sl.Key); ok && mcov.Definition == def &&
+				!mcov.From.After(liveFrom) && to.Sub(mcov.Until) <= minuteRollupMaxLag {
+				stored(minuteGrain.table, "Minute", "toStartOfHour(Minute)", sl.Key, def, liveFrom, mcov.Until)
+			} else {
+				in := strings.TrimSuffix(strings.Repeat("?,", len(sl.Services)), ",")
+				sliceSQL, sliceArgs := checkSliceClause(sl.Groups, liveFrom, to)
+				inner = append(inner, fmt.Sprintf(`
+		    SELECT toString(?) AS k, toStartOfHour(Timestamp) AS h, uniqState(TraceId) AS t,
 		           uniqStateIf(TraceId, StatusCode = 'Error') AS e,
 		           quantileTDigestState(0.95)(DurationNs) AS d, toUInt64(count()) AS n
 		    FROM traces
-		    WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (%[4]s)%[5]s
-		    GROUP BY h`, g.column, g.table, g.startOf, in, sliceSQL))
-		args = append(args, sl.Key, sl.Key, def, start, liveFrom, sl.Key, liveFrom, to)
-		for _, n := range sl.Services {
-			args = append(args, n)
+		    WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (%s)%s
+		    GROUP BY h`, in, sliceSQL))
+				args = append(args, sl.Key, liveFrom, to)
+				for _, n := range sl.Services {
+					args = append(args, n)
+				}
+				args = append(args, sliceArgs...)
+			}
 		}
-		args = append(args, sliceArgs...)
-		out[sl.Key] = rollupStat{SeriesStat: SeriesStat{Series: make([]int, buckets)}}
+		out[sl.Key] = rollupStat{SeriesStat: SeriesStat{Series: make([]int, buckets)}, Errors: g.errors}
 	}
 	if len(inner) == 0 {
 		return out, rest, nil
 	}
 	union := strings.Join(inner, "\n\t\t    UNION ALL")
 
+	errSel := ""
+	if g.errors {
+		errSel = ", max(le) AS last_at, argMaxMerge(lx) AS last"
+	}
 	rows, err := s.conn.Query(ctx, `
 		SELECT k, toUInt64(uniqMerge(t)) AS traces, toUInt64(uniqMerge(e)) AS errors,
-		       quantileTDigestMerge(0.95)(d) / 1e6 AS p95, toUInt64(sum(n)) AS spans
+		       quantileTDigestMerge(0.95)(d) / 1e6 AS p95, toUInt64(sum(n)) AS spans`+errSel+`
 		FROM (`+union+`
 		)
 		GROUP BY k`, args...)
@@ -286,12 +332,25 @@ func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from
 		var key string
 		var traces, errors, spans uint64
 		var p95 float64
-		if err := rows.Scan(&key, &traces, &errors, &p95, &spans); err != nil {
+		var lastAt time.Time
+		var last []any
+		dest := []any{&key, &traces, &errors, &p95, &spans}
+		if g.errors {
+			dest = append(dest, &lastAt, &last)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			rows.Close()
 			return nil, nil, err
 		}
 		st := out[key]
 		st.Traces, st.ErrorTraces, st.P95Ms, st.Samples = traces, errors, safeFloat(p95), spans
+		if g.errors && errors > 0 && lastAt.Unix() > 0 {
+			st.LastErrorAt = lastAt.UTC()
+			if len(last) == 2 {
+				st.LastErrorService, _ = last[0].(string)
+				st.LastErrorTrace, _ = last[1].(string)
+			}
+		}
 		out[key] = st
 	}
 	rows.Close()

@@ -65,7 +65,7 @@ func TestRollupLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	i := 0
-	for ts := start; ts.Before(now); ts = ts.Add(5 * time.Minute) {
+	for ts := start; ts.Add(17 * time.Second).Before(now); ts = ts.Add(5 * time.Minute) {
 		trace := fmt.Sprintf("rollup-%d", i)
 		env := map[string]string{"deployment.environment.name": "production"}
 		if i%2 == 1 {
@@ -80,10 +80,13 @@ func TestRollupLive(t *testing.T) {
 			status = "Error"
 		}
 		dur := uint64((i%40 + 1) * 5_000_000)
-		if err := batch.Append(ts, trace, "h", "", "receive", "hub", env, map[string]string{"http.route": route}, "Ok", dur, org); err != nil {
+		// 17 s past the tick, so no span sits on a minute boundary, where a
+		// live read (inclusive) and a rolled one (exclusive) would differ.
+		at := ts.Add(17 * time.Second)
+		if err := batch.Append(at, trace, "h", "", "receive", "hub", env, map[string]string{"http.route": route}, "Ok", dur, org); err != nil {
 			t.Fatal(err)
 		}
-		if err := batch.Append(ts.Add(time.Millisecond), trace, "w", "h", "work", "worker", env, map[string]string{}, status, dur/2, org); err != nil {
+		if err := batch.Append(at.Add(time.Millisecond), trace, "w", "h", "work", "worker", env, map[string]string{}, status, dur/2, org); err != nil {
 			t.Fatal(err)
 		}
 		i++
@@ -131,7 +134,9 @@ func TestRollupLive(t *testing.T) {
 		{"6h", now.Add(-6 * time.Hour), minuteGrain},
 		{"1h", now.Add(-time.Hour), minuteGrain},
 	} {
-		compareRolled(t, s, ctx, octx, org, slices, w.label, w.from, now, w.g, cov, minuteCov)
+		// Rolled reads end at the last minute rolled; the live read takes
+		// the same window.
+		compareRolled(t, s, ctx, octx, org, slices, w.label, w.from, currentMinute, w.g, cov, minuteCov)
 	}
 
 	from := current.Add(-48 * time.Hour)
