@@ -1,0 +1,14 @@
+{
+  "_about": "The most one request may cost ClickHouse in the nightly gate (loadtest.sh gate): MiB read and query CPU ms. Bytes are about twice the most measured in three clean runs on 2026-12-06; CPU has about four times, since it was measured on a faster machine than a GitHub runner. See deploy/loadtest/README.md.",
+  "endpoints": {
+    "dashboard stats batch": {"read_mib": 15, "cpu_ms": 150},
+    "dashboard services": {"read_mib": 2, "cpu_ms": 30},
+    "dashboard systems": {"read_mib": 3, "cpu_ms": 30},
+    "integration": {"read_mib": 60, "cpu_ms": 450},
+    "integration flow": {"read_mib": 60, "cpu_ms": 400},
+    "integration environments": {"read_mib": 75, "cpu_ms": 300},
+    "integration error-breakdown": {"read_mib": 55, "cpu_ms": 300},
+    "shell errors": {"read_mib": 7, "cpu_ms": 30}
+  },
+  "background_steady_read_mib_per_minute": 700
+}

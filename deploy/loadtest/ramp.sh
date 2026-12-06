@@ -45,7 +45,15 @@ BASE_INTEGRATIONS="${RAMP_INTEGRATIONS:-60}"
 # Maxbo's: "-attrs lean -logs-per-span 2.9 -metric-interval 45s".
 read -r -a SEED_FLAGS <<<"${RAMP_SEED_FLAGS:-}"
 BASE_USERS="${RAMP_USERS:-5}"
-CH=(curl -fsS http://127.0.0.1:18123/)
+# The stack's project, runtime and ports, as loadtest.sh reads them.
+PROJECT="${LOAD_PROJECT:-sluicio-load}"
+RUNTIME="${LOAD_RUNTIME:-podman}"
+CH_HTTP="http://127.0.0.1:${LOAD_CH_HTTP_PORT:-18123}"
+CH_NATIVE="127.0.0.1:${LOAD_CH_PORT:-19000}"
+INGEST="http://127.0.0.1:${LOAD_INGEST_PORT:-14318}"
+TO_STACK=(-api "http://127.0.0.1:${LOAD_API_PORT:-18081}" -clickhouse "$CH_HTTP")
+WATCH=(-runtime "$RUNTIME" -containers "$PROJECT-clickhouse-1,$PROJECT-cell-api-1,$PROJECT-cell-ingest-1,$PROJECT-postgres-1")
+CH=(curl -fsS "$CH_HTTP/")
 
 mkdir -p "$OUT/bin"
 go build -o "$OUT/bin/" ./services/cell-ingest/cmd/seed-load ./services/cell-api/cmd/load-driver
@@ -81,7 +89,7 @@ start_sender() {
     shift 2
     stop_sender
     rm -f "$STATS"
-    nohup "$SEED_LOAD" -no-backfill -follow -otlp http://127.0.0.1:14318 -spans "$spans" -integrations "$n" \
+    nohup "$SEED_LOAD" -no-backfill -follow -otlp "$INGEST" -spans "$spans" -integrations "$n" \
         -seed "$SEED" -env-key "$ENV_KEY" -stats "$STATS" ${SEED_FLAGS[@]+"${SEED_FLAGS[@]}"} "$@" >"$OUT/sender.log" 2>&1 &
     echo $! >"$SENDER_PID"
 }
@@ -114,16 +122,16 @@ estate() {
     read -r cur ncur dseed <<<"$(state)"
     stop_sender
     if [[ "$n" != "$ncur" ]]; then
-        "$SEED_LOAD" -no-backfill -integrations "$n" -seed "$SEED" -env-key "$ENV_KEY" -setup-out "$OUT/setup-$n.json" || die "setup file failed"
-        "$DRIVER" setup -reset -setup "$OUT/setup-$n.json" || die "setup failed"
+        "$SEED_LOAD" -clickhouse "$CH_NATIVE" -no-backfill -integrations "$n" -seed "$SEED" -env-key "$ENV_KEY" -setup-out "$OUT/setup-$n.json" || die "setup file failed"
+        "$DRIVER" setup "${TO_STACK[@]}" -reset -setup "$OUT/setup-$n.json" || die "setup failed"
         cur=0
     fi
     if (( want > cur )) && (( cur > 0 )); then
         log "appending $((want - cur)) spans to $cur"
-        "$SEED_LOAD" -spans "$((want - cur))" -integrations "$n" -seed "$SEED" -data-seed "$dseed" -env-key "$ENV_KEY" ${SEED_FLAGS[@]+"${SEED_FLAGS[@]}"} || die "appending to $want spans failed"
+        "$SEED_LOAD" -clickhouse "$CH_NATIVE" -spans "$((want - cur))" -integrations "$n" -seed "$SEED" -data-seed "$dseed" -env-key "$ENV_KEY" ${SEED_FLAGS[@]+"${SEED_FLAGS[@]}"} || die "appending to $want spans failed"
     elif (( want != cur )); then
         log "writing $want spans afresh"
-        "$SEED_LOAD" -truncate -spans "$want" -integrations "$n" -seed "$SEED" -data-seed "$dseed" -env-key "$ENV_KEY" ${SEED_FLAGS[@]+"${SEED_FLAGS[@]}"} || die "writing $want spans failed"
+        "$SEED_LOAD" -clickhouse "$CH_NATIVE" -truncate -spans "$want" -integrations "$n" -seed "$SEED" -data-seed "$dseed" -env-key "$ENV_KEY" ${SEED_FLAGS[@]+"${SEED_FLAGS[@]}"} || die "writing $want spans failed"
     fi
     echo "$want $n $((dseed + 1))" >"$STATE"
     settle
@@ -145,10 +153,10 @@ step() {
     # What the cell reads once a day per scope (the open-error history) is
     # read here, not in the step: a step measures the steady state, and a
     # ramp crosses restarts and midnight UTC.
-    "$DRIVER" warm >&2 || true
+    "$DRIVER" warm "${TO_STACK[@]}" >&2 || true
     sleep 60 # let the sender reach its rate and the users' first pass go by
     local rc=0
-    "$DRIVER" run -users "$users" -duration "$STEP" -ingest-stats "$STATS" -label "$dim=$value ($TAG)" \
+    "$DRIVER" run "${TO_STACK[@]}" "${WATCH[@]}" -users "$users" -duration "$STEP" -ingest-stats "$STATS" -label "$dim=$value ($TAG)" \
         -out "$dir/$value.json" "$@" >"$dir/$value.txt" 2>&1 || rc=$?
     local failed
     failed="$(jq -r '.verdict.failed // [] | join(", ")' "$dir/$value.json" 2>/dev/null || echo "no result")"
