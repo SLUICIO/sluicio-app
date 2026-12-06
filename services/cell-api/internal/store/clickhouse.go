@@ -204,6 +204,36 @@ func (s *Store) DiscoverServices(ctx context.Context, from, to time.Time) ([]Ser
 	return out, rows.Err()
 }
 
+// LateDays returns the UTC days before before whose partitions of traces,
+// logs or metrics received a part since since: telemetry that arrived late
+// for its timestamp (a long job's root span exported when it ends, a
+// collector replaying its buffer after an outage). A finished day only
+// gets new parts when such data lands in it, or a merge or TTL its
+// arrival set off, so this reads part metadata alone, no telemetry.
+func (s *Store) LateDays(ctx context.Context, since, before time.Time) ([]time.Time, error) {
+	rows, err := s.conn.Query(ctx, `
+		SELECT DISTINCT partition
+		FROM system.parts
+		WHERE database = currentDatabase() AND table IN ('traces', 'logs', 'metrics') AND active
+		  AND modification_time >= ? AND partition < ?
+		ORDER BY partition`, since.UTC(), before.UTC().Format("2006-01-02"))
+	if err != nil {
+		return nil, fmt.Errorf("late days: %w", err)
+	}
+	defer rows.Close()
+	var out []time.Time
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		if d, err := time.Parse("2006-01-02", p); err == nil {
+			out = append(out, d)
+		}
+	}
+	return out, rows.Err()
+}
+
 // ServiceAttribute is one (service, key, value) tuple observed in the
 // recent telemetry window. Used by the catalog reconciler to feed
 // service_resource_attributes — the local snapshot the policy

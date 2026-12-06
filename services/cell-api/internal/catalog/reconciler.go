@@ -18,6 +18,7 @@ import (
 	"context"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/cellhealth"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -174,6 +175,11 @@ type Reconciler struct {
 	lastDiscovery     time.Time
 	lastFullDiscovery time.Time
 
+	// lateDays are the days found to have received telemetry late for its
+	// timestamp and not yet read by a pass (see reconcileMembership).
+	// Guarded by mu.
+	lateDays map[time.Time]bool
+
 	// Watermarks keeps the marks above across restarts (nil: memory only).
 	Watermarks WatermarkStore
 	marks      marks
@@ -191,6 +197,16 @@ type Reconciler struct {
 // discoveryOverlap is how far an incremental pass reads back past the
 // previous one, for spans that land a little after their timestamp.
 const discoveryOverlap = 10 * time.Minute
+
+// lateDaysSource finds the days that received telemetry late for its
+// timestamp since a time (store.Store.LateDays).
+type lateDaysSource interface {
+	LateDays(ctx context.Context, since, before time.Time) ([]time.Time, error)
+}
+
+// maxLateDaysPerPass bounds how many late days one incremental pass reads;
+// the rest wait in lateDays for the next passes.
+const maxLateDaysPerPass = 2
 
 // discoveryFrom returns where this tick's discovery starts reading and
 // whether it is a full pass over the reconcile window.
@@ -320,6 +336,18 @@ func (r *Reconciler) reconcileMembership(ctx context.Context, now time.Time) ([]
 	if err != nil {
 		return nil, 0, err
 	}
+	// An incremental pass reads by timestamp, so a service whose first
+	// spans arrive with older ones (a long job's root span exported when it
+	// ends, a collector's replayed buffer) would wait for the next full
+	// pass, up to FullDiscoveryEvery. The days whose partitions took parts
+	// since the previous pass are read whole instead, a couple a pass.
+	if !full {
+		late, err := r.readLateDays(ctx, from)
+		if err != nil {
+			r.logger.Warn("late telemetry discovery failed; the next full pass covers it", "err", err)
+		}
+		rows = append(rows, late...)
+	}
 
 	discoveries := make([]Discovery, 0, len(rows))
 	for _, row := range rows {
@@ -380,6 +408,44 @@ func (r *Reconciler) reconcileMembership(ctx context.Context, now time.Time) ([]
 		}
 	}
 	return serviceNames, len(byInteg), nil
+}
+
+// readLateDays reads the services of the days that took telemetry late
+// since the previous pass, at most maxLateDaysPerPass of them, oldest
+// first; the rest wait for the next passes. Caller holds mu.
+func (r *Reconciler) readLateDays(ctx context.Context, from time.Time) ([]store.ServiceDiscovery, error) {
+	src, ok := r.clickhouse.(lateDaysSource)
+	if !ok {
+		return nil, nil
+	}
+	days, err := src.LateDays(ctx, r.lastDiscovery.Add(-discoveryOverlap), from)
+	if err != nil {
+		return nil, err
+	}
+	if r.lateDays == nil {
+		r.lateDays = map[time.Time]bool{}
+	}
+	for _, d := range days {
+		r.lateDays[d] = true
+	}
+	pending := make([]time.Time, 0, len(r.lateDays))
+	for d := range r.lateDays {
+		pending = append(pending, d)
+	}
+	sort.Slice(pending, func(i, j int) bool { return pending[i].Before(pending[j]) })
+	var out []store.ServiceDiscovery
+	for i, d := range pending {
+		if i == maxLateDaysPerPass {
+			break
+		}
+		rows, err := r.clickhouse.DiscoverServices(ctx, d, d.Add(24*time.Hour))
+		if err != nil {
+			return out, err
+		}
+		out = append(out, rows...)
+		delete(r.lateDays, d)
+	}
+	return out, nil
 }
 
 // slowPasses runs the attribute snapshot and the facet pass, each on its
