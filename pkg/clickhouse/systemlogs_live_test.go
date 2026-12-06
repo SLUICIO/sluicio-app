@@ -10,7 +10,7 @@
 //
 // It drops tables in the server's system database: point it at a
 // throwaway ClickHouse, best one started first without and then with
-// deploy/clickhouse/sluicio-logs.xml, which leaves idle logs to drop.
+// deploy/clickhouse/sluicio.xml, which leaves idle logs to drop.
 
 package clickhouse
 

@@ -1,32 +1,26 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 //
-// IntegrationPageHeader — the shared header used across every
-// integration page (Overview, Messages, Logs, Settings) so the
-// identity of the integration is consistent regardless of which tab
-// you're on.
+// IntegrationPageHeader - the header of an integration: drawn once by
+// IntegrationLayout above every tab, and by Edit integration, so the
+// identity of the integration is the same wherever you are.
 //
 // Layout (left-aligned column):
 //   - breadcrumb     "integrations / orders-team"
 //   - title row      "Orders Team [status-pip]"
 //   - stats line     "3 services · description · last updated 5m ago"
-//   - tags           read-only chips, on every tab
-//   - belowStats     optional slot (Overview puts tag EDITING here,
+//   - tags           read-only chips
+//   - belowStats     optional slot (the layout puts tag EDITING here,
 //                    which supersedes the read-only chips)
 //
 // Right side (header__actions):
-//   - "Edit integration", on EVERY tab
-//   - actions        optional slot (Overview adds Clone + Delete)
+//   - the environment picker
+//   - actions        optional slot (the layout adds Clone and Delete)
+//   - "Edit integration"
 //
-// The header deliberately mirrors what the Overview page used to
-// render inline — Overview just passes its tag picker as `belowStats`
-// and its Delete button as `actions`.
-//
-// Tags render here rather than only on Overview because they are part
-// of the identity this header exists to keep constant: which team or
-// environment an integration belongs to is exactly the context you want
-// while reading its logs or messages, and it used to vanish the moment
-// you left the first tab. Overview still supersedes them with the
-// editable picker, so the chips are never shown twice.
+// Tags render here because they are part of the identity this header
+// exists to keep constant: which team or environment an integration
+// belongs to is exactly the context you want while reading its logs or
+// messages.
 
 import { Link } from "react-router-dom";
 import { useCanOpenServices } from "../lib/useNavigationReach";
@@ -42,29 +36,31 @@ import { useCurrentUser } from "../lib/useCurrentUser";
 interface Props {
   // Source of the displayed identity. null while loading.
   detail: IntegrationDetail | null;
-  // Optional right-side header slot: Clone and Delete on Overview, Clone
-  // on Edit integration. "Edit integration" is not passed in: it renders here for
-  // every tab, so it does not vanish the moment you leave Overview.
+  // Optional right-side header slot: Clone and Delete above the tabs,
+  // Clone on Edit integration. "Edit integration" is not passed in: it
+  // renders here.
   actions?: ReactNode;
-  // Optional slot rendered under the stats line — Overview uses it
-  // for the tag EDITOR, which replaces the read-only chips below.
+  // Optional slot rendered under the stats line: the layout uses it for
+  // the tag EDITOR, which replaces the read-only chips below.
   belowStats?: ReactNode;
 }
 
 export default function IntegrationPageHeader({ detail, actions, belowStats }: Props) {
   const canOpenServices = useCanOpenServices();
-  // Same expression Overview used when it owned this button: the server
+  // The server
   // decides per integration (group editors only manage what is fully in
   // their scope), with the capability as the fallback when the field is
   // absent. Viewers see nothing.
   const { can } = useCurrentUser();
   const canEdit = detail?.can_manage ?? can("integration.write");
   // Feed the integration's name to the top-bar breadcrumb (its route
-  // carries the id, not the name). Covers Overview/Services/Settings/Logs.
+  // carries the id, not the name).
   useBreadcrumbLeaf(detail?.integration.name);
   return (
-    <header className="flex items-start justify-between gap-4">
-      <div className="min-w-0">
+    // Wraps rather than squeezes: in a narrow window the buttons move
+    // under the title instead of folding the name into a thin column.
+    <header className="flex flex-wrap items-start justify-between gap-4">
+      <div className="min-w-[16rem] flex-1">
         <p className="text-xs uppercase tracking-wide text-muted">
           <Link to="/integrations" className="hover:underline">integrations</Link>
           {" / "}
@@ -100,7 +96,7 @@ export default function IntegrationPageHeader({ detail, actions, belowStats }: P
         )}
         {belowStats ?? <HeaderTags tags={detail?.tags ?? []} />}
       </div>
-      <div className="flex items-center gap-2 flex-shrink-0">
+      <div className="flex flex-wrap items-center justify-end gap-2">
         {/* Which environment every tab reads (issue #40). Hidden for an
             integration whose telemetry carries no environment. */}
         <EnvironmentPicker integrationId={detail?.integration.id} />

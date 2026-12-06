@@ -20,15 +20,13 @@
 
 import CompletionCell from "../components/integrations/CompletionCell";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { createPortal } from "react-dom";
+import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import FilterEditor, { type Field, type Filter } from "../components/search/FilterEditor";
 import SaveAsViewDialog, { type SaveAsViewValues } from "../components/search/SaveAsViewDialog";
 import { visibilityLabel } from "../components/search/viewVisibility";
 import SharePermalinkButton from "../components/search/SharePermalinkButton";
-import IntegrationTabs from "../components/IntegrationTabs";
-import { integrationProblemCount } from "../lib/integrationHealth";
-import IntegrationPageHeader from "../components/IntegrationPageHeader";
 import { StatusPip } from "../components/primitives";
 import VirtualInfiniteList from "../components/VirtualInfiniteList";
 import MessageColumnsEditor from "../components/integrations/MessageColumnsEditor";
@@ -37,7 +35,6 @@ import PayloadLinkCell from "../components/PayloadLinkCell";
 import { payloadLinkLabel, usePayloadLinkFill } from "../lib/payloadLinks";
 import type {
   Integration,
-  IntegrationDetail,
   MessageAttributeKey,
   MessageColumn,
   MessageCursor,
@@ -54,6 +51,7 @@ import {
 } from "../lib/messageFilterUrl";
 import { useCurrentUser } from "../lib/useCurrentUser";
 import { usePageTitle } from "../lib/usePageTitle";
+import { useIntegrationPage } from "../lib/integrationPage";
 import { useTimeWindow } from "../lib/useTimeWindow";
 import {
   CSV_EXPORT_CAP,
@@ -199,7 +197,8 @@ function viewFromWire(v: MessageView): SavedView {
 }
 
 export default function IntegrationMessagesPage() {
-  const { id = "" } = useParams();
+  // The layout reads the integration and draws the header and the tabs.
+  const { id, detail, tabActions } = useIntegrationPage();
   const [windowVal] = useTimeWindow();
   const { can } = useCurrentUser();
   const canWrite = can("integration.write");
@@ -222,9 +221,6 @@ export default function IntegrationMessagesPage() {
       `${window.location.pathname}${next ? `?${next}` : ""}`,
     );
   };
-
-  const [detail, setDetail] = useState<IntegrationDetail | null>(null);
-  const [detailError, setDetailError] = useState<string | null>(null);
 
   // The locked filter can't be built until we know the integration's
   // human-readable name (the value the search engine matches against).
@@ -334,15 +330,6 @@ export default function IntegrationMessagesPage() {
         .then((r) => (r.values ?? []).map((v) => ({ value: v.value, count: v.events }))),
     [id, windowVal],
   );
-
-  useEffect(() => {
-    if (!id) return;
-    setDetailError(null);
-    api
-      .getIntegration(id, windowVal)
-      .then(setDetail)
-      .catch((e) => setDetailError(String(e.message ?? e)));
-  }, [id, windowVal]);
 
   // Trace-completion firings — used to mark delayed rows in the
   // trace list below. We don't need to block the page on this; a
@@ -720,11 +707,6 @@ export default function IntegrationMessagesPage() {
     visibleResults.length === 1 ? "" : "s"
   }`;
 
-  // Tab badge: the integration-level distinct message count from the
-  // detail response, so it matches the Overview tab (both count distinct
-  // traces, not per-service-summed). The footer below still shows how
-  // many rows are actually loaded for the current filter set.
-  const messagesCount = detail?.message_count;
 
   return (
     // Bounded to the viewport, like the global Messages page. Without a
@@ -732,13 +714,11 @@ export default function IntegrationMessagesPage() {
     // panel grows to its content and the footer — the line that says how
     // many results loaded and what the scope is — falls below the fold
     // even for a single row (issue #32). The section scrolls internally.
-    <div className="flex h-[calc(100vh-7rem)] flex-col gap-4">
-      {/* Shared identity header — same breadcrumb + status ("Receiving
-          data" etc.) as every other integration tab. The Messages
-          actions live in the header's right-side actions slot. */}
-      <IntegrationPageHeader
-        detail={detail}
-        actions={
+    <div className="flex min-h-0 flex-1 flex-col gap-4">
+      {/* This tab's own buttons, in the header's slot for them: at the
+          top where they were, and gone on the tabs that have none. */}
+      {tabActions &&
+        createPortal(
           <>
             <OpenSavedMenu
               open={showOpenSaved}
@@ -766,15 +746,9 @@ export default function IntegrationMessagesPage() {
             >
               💾 save as view
             </button>
-          </>
-        }
-      />
-
-      <IntegrationTabs integrationId={id} messagesCount={messagesCount} errorsCount={integrationProblemCount(detail)} />
-
-      {detailError && (
-        <div className="alert alert--error">{detailError}</div>
-      )}
+          </>,
+          tabActions,
+        )}
 
       {/* Delayed-only banner — shown when the user arrived from the
           Overview "delayed (open)" tile. The list below is filtered to
@@ -925,7 +899,7 @@ export default function IntegrationMessagesPage() {
       {/* Save-as-view callout — shown when the user has added at least
           one non-locked filter or no view is loaded. Mirrors the
           handoff's "nudge" pattern. The action is also always
-          available via the top-right button. */}
+          available via the button in the header. */}
       {(!activeView || isDirty) && userFilters.length > 0 && (
         <div
           className="flex items-center gap-3 rounded-md border px-3 py-2 text-sm"

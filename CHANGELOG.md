@@ -3,8 +3,187 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.245 — 2026-12-06
+
+- fix(catalog): a service whose telemetry arrives late is found by the next pass (501979d)
+- fix(environments): a full page load reads the integration's environment (affa791)
+
+## v0.11.244 — 2026-12-06
+
+- release v0.11.244 - refresh internal changelog (e989ed3)
+- fix(access): a reader granted one integration sees the split points of a shared service (589ce07)
+- feat(alerts): say why a metric check on an integration reads nothing (771033f)
+- fix(integrations): a member condition on a span-only key no longer hides the member's metrics (726968c)
+- fix(identity): one account per email address (a7c13f8)
+- test(rollup): a narrowed member list is never answered from the rollups (d30a57b)
+- fix: a search that finds nothing answers, and a deleted integration does not stop the rollup tick (ee28135)
+- perf(errors): the open-error history's finished days live in Postgres (dfaf28a)
+- perf(rollup): fill missing history back to back, in the gaps between page reads (0e47ef5)
+- feat(loadtest): users can open the Messages, Logs and Errors tabs (cdb7552)
+- ci(perf): a nightly gate on what each page read costs ClickHouse (d4e1791)
+- feat(loadtest): what each page read costs ClickHouse, and a budget for it (bed68d9)
+- feat(loadtest): a flat estate whose retention is its history (cd174a7)
+- feat(rollup): ROLLUP_INTERVAL shortens the tick for the performance gate (25f7bae)
+- feat(clickhouse): tag each request's reads with its route (66e1066)
+- feat(loadtest): an estate shaped like a given cell (1e8dcd7)
+- fix(loadtest): a clock that jumped is not ingest lag (f864c4e)
+- feat(loadtest): a ramp's users can be set (0e70815)
+- docs(loadtest): the ramps, what breaking means and how to read a limit (abb572b)
+- fix(loadtest): the metric sender sends a slice on every tick (501e54f)
+- fix(loadtest): ingest that delivers less than asked has fallen behind (6a1a712)
+- feat(loadtest): a ramp can start from a freshly written estate (8a0324d)
+- feat(loadtest): judge ingest alone with -skip-pages (719575a)
+- feat(loadtest): a ramp's baseline volume can be set (f0ce265)
+- fix(loadtest): wait for ClickHouse after changing its limits (63f8b8e)
+- feat(loadtest): measure the hourly rollups, and a dashboard on a day or a week (078b52f)
+- fix(loadtest): the limits run stops its volumes at 100M (17c9d33)
+- feat(loadtest): warm the per-day caches before a step (8a8aabe)
+- fix(loadtest): a backfill retries what a small ClickHouse refuses, and a failed one stops the ramp (7925941)
+- feat(loadtest): users in the metric ramps open the Metrics tab (74f1c2f)
+- feat(loadtest): find where one cell's limit is (cb16e04)
+- fix(loadtest): the dashboard asks for three stats batches at once, as v0.11.230 does (c9e2a20)
+- fix(loadtest): smaller inserts, so a backfill fits a ClickHouse held to 3 GB (3f914c8)
+- docs(loadtest): how to run a load test and read its result (293207d)
+- feat(loadtest): a customer-sized estate and the background jobs' share (39dc3aa)
+- fix(loadtest): read what the browser reads, and see which limit binds (c5fdef5)
+- style(loadtest): gofmt the estate (3d23581)
+- feat(loadtest): a load estate, a driver and a throwaway cell to measure scaling (4afccd0)
+- fix(rollup): backfill turns go on across ticks (488e815)
+- perf(messages): the search describes a page's messages from their own days (9030b29)
+- perf(rollup): the flow graph reads its calls from the rollups (33edc51)
+- perf(tracecompletion): the late sweep reads from the oldest open firing on (d4dc6de)
+- perf(rollup): the rollup tables read in granules of 256 rows (f5f8df8)
+- perf(clickhouse): bound insert and merge memory so a 3 GB box takes bursts (1f30870)
+- perf(rollup): one shared rollup read per window for the whole dashboard (1ceb384)
+- perf(catalog): the background passes carry on after a restart (b703824)
+- perf(rollup): member counts from the rollups, history rebuilt as fast as the cell allows (e0b9b24)
+- perf(errors): the integration page reads open errors from the rollups (bb34168)
+- style(catalog): gofmt the reconciler (b101b35)
+- perf(rollup): cards read no spans when the rollups cover the window (5ac9a07)
+- docs(clickhouse): background reads keep one thread because priorities buy nothing, not because they crash (1079b4a)
+- fix(clickhouse): background reads drop the query priority, keep one thread (05d815d)
+- perf(unhealthy): the unhealthy view shares its open-error read (bdec8e7)
+- perf(alerting): integration environments come from the minute rollups (2ab1612)
+- perf(tracecompletion): the evaluator reads only what arrived since its last tick (adbeb19)
+- perf(errors): yesterday joins the cached open-error history an hour after midnight (6813b35)
+- perf(alerting): error rules read only failed spans (22ba847)
+- perf(rollup): windows under a day read minute rollups (18c5bae)
+- perf(catalog): the facet pass profiles only what arrived, with a full pass every six hours (5055450)
+- perf(clickhouse): background loops yield to page reads (c525b32)
+- perf(catalog): membership rewrite writes only the difference (fecbc68)
+- perf(catalog): discovery reads only what arrived since the last pass (e707573)
+
+## v0.11.243 — 2026-12-06
+
+- release v0.11.243 - refresh internal changelog (ee4c8c8)
+- fix(clickhouse): turn off the constant-key GROUP BY optimisation that crashes 24.8 (e4bd91d)
+
+## v0.11.242 — 2026-12-05
+
+- release v0.11.242 - refresh internal changelog (a1b611a)
+- fix(branding): the white-label logo follows a theme switch (1ffb175)
+
+## v0.11.241 — 2026-12-05
+
+- release v0.11.241 - refresh internal changelog (c6236b0)
+- feat(integrations): one header for every tab, read once (33975ca)
+
+## v0.11.240 — 2026-12-05
+
+- release v0.11.240 - refresh internal changelog (3757dde)
+- feat(usage): sort the usage tables by any column (4bd9865)
+- fix(usage): the page header lays out like the other pages (19d99aa)
+
+## v0.11.239 — 2026-12-05
+
+- release v0.11.239 - refresh internal changelog (759a8a2)
+- fix(ingest): retry an insert once on a stale ClickHouse connection (f88c988)
+- fix(usage): one scroll area in the blade, with sticky column headers (1527718)
+- fix(usage): breakdown tables use the window's height (12fff4a)
+
+## v0.11.238 — 2026-12-05
+
+- release v0.11.238 - refresh internal changelog (2821bed)
+- fix(trim): a panel that fails to load says so instead of a white page (f16bef3)
+- feat(usage): signal cards and a details blade instead of stacked tables (732e43e)
+
+## v0.11.237 — 2026-12-04
+
+- release v0.11.237 - refresh internal changelog (ef1f5d2)
+- feat(usage): every signal by service or integration, totals, trim suggestions (a67d8ac)
+
+## v0.11.236 — 2026-12-04
+
+- release v0.11.236 - refresh internal changelog (6c4707f)
+- test(integrations): a clone does not copy the rollup state (2bbd88f)
+
+## v0.11.235 — 2026-12-04
+
+- release v0.11.235 - refresh internal changelog (eda2820)
+- feat(usage): the usage report becomes the Usage page (c3f0c81)
+- feat(dashboard): hourly rollups for a day or more of an integration (ee3a67f)
+
+## v0.11.234 — 2026-12-04
+
+- release v0.11.234 - refresh internal changelog (579af21)
+- perf(dashboard): keep long windows' card numbers longer (25a3dfa)
+- perf(dashboard): one read for every card's sparkline and p95, shared (a1f83a6)
+
+## v0.11.233 — 2026-12-04
+
+- release v0.11.233 - refresh internal changelog (09c9fc8)
+- fix(errors): key the scoped open-error cache by the predicate's value (e296b9c)
+
+## v0.11.232 — 2026-12-04
+
+- release v0.11.232 - refresh internal changelog (2c77c95)
+- perf(errors): read the open-error window's past days once a day (9cb3d3b)
+
+## v0.11.231 — 2026-12-04
+
+- release v0.11.231 - refresh internal changelog (7dee67e)
+- perf(errors): the scoped open-error scan gathers only traces with errors (516b6b3)
+
+## v0.11.230 — 2026-12-04
+
+- release v0.11.230 - refresh internal changelog (e1407b8)
+- perf(dashboard): ask for integration stats a few batches at once (476d2a0)
+
+## v0.11.229 — 2026-12-04
+
+- release v0.11.229 - refresh internal changelog (ba02237)
+- perf(integrations): read an integration's numbers side by side (ce2cc41)
+- perf(environment): materialize a cell's configured environment key (ff8a4c4)
+
+## v0.11.228 — 2026-12-04
+
+- release v0.11.228 - refresh internal changelog (d75239b)
+- perf(facets): the background facet pass reads keys on one thread (50f6bb7)
+- perf(environment): resolve the record's environment at insert (2f0f380)
+
+## v0.11.227 — 2026-12-04
+
+- release v0.11.227 - refresh internal changelog (5c996a7)
+- perf(clickhouse): a skip index on the span status (5d05d55)
+- perf(errors): one open-error scan answers every reader for 15 s (f2258d6)
+
+## v0.11.226 — 2026-12-04
+
+- release v0.11.226 - refresh internal changelog (336d378)
+- feat(trace-completion): a rule for all environments, or only some (854ea92)
+- fix(alerts): pausing a check keeps its environments, system and source (e05f813)
+- fix(auth): the setup page keeps the code from its link (b1307a6)
+
+## v0.11.225 — 2026-12-02
+
+- release v0.11.225 - refresh internal changelog (249472d)
+- feat(search): the top-bar search answers as you type, with Ctrl+K (2be3dba)
+- perf(search): names answer at once, telemetry beside them (d850076)
+- fix(rbac): the top-bar search finds only what its pages show (4c1caf6)
+
 ## v0.11.224 — 2026-12-02
 
+- release v0.11.224 - refresh internal changelog (f0b002d)
 - chore(deps): react-router 7.18.7 (d2a1ad2)
 - fix(rbac): message search survives a reader with many integrations (74edd87)
 - fix(frontend): one auto-refresh for every page that shows live state (e0612ba)

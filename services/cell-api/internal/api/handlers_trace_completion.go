@@ -82,6 +82,11 @@ type traceCompletionRuleInput struct {
 	TimeoutSeconds        int                        `json:"timeout_seconds"`
 	LookbackSeconds       int                        `json:"lookback_seconds"`
 	ChannelIDs            []uuid.UUID                `json:"channel_ids"`
+	// EnvironmentMode and Environments limit the rule to the traces of
+	// some environments (#40): "each" (default, every environment) or
+	// "only" the listed ones.
+	EnvironmentMode string   `json:"environment_mode"`
+	Environments    []string `json:"environments"`
 }
 
 // traceCompletionRuleResponse mirrors tracecompletion.Rule with the
@@ -100,6 +105,8 @@ type traceCompletionRuleResponse struct {
 	TimeoutSeconds        int                        `json:"timeout_seconds"`
 	LookbackSeconds       int                        `json:"lookback_seconds"`
 	ChannelIDs            []uuid.UUID                `json:"channel_ids"`
+	EnvironmentMode       string                     `json:"environment_mode"`
+	Environments          []string                   `json:"environments"`
 	// Delivery is where a delayed trace is sent: the rule's own channels
 	// or its integration's profile. Set on the list only.
 	Delivery  *ruleDelivery `json:"delivery,omitempty"`
@@ -126,6 +133,8 @@ func ruleToResponse(r tracecompletion.Rule) traceCompletionRuleResponse {
 		TimeoutSeconds:        r.Spec.TimeoutSeconds,
 		LookbackSeconds:       r.Spec.LookbackSeconds,
 		ChannelIDs:            r.ChannelIDs,
+		EnvironmentMode:       r.EnvironmentMode,
+		Environments:          r.Environments,
 		CreatedAt:             r.CreatedAt.UTC().Format("2006-01-02T15:04:05Z"),
 		UpdatedAt:             r.UpdatedAt.UTC().Format("2006-01-02T15:04:05Z"),
 	}
@@ -523,11 +532,16 @@ func (h *Handlers) parseTraceCompletionInput(body traceCompletionRuleInput, inte
 			TimeoutSeconds:        body.TimeoutSeconds,
 			LookbackSeconds:       body.LookbackSeconds,
 		},
+		EnvironmentScope: tracecompletion.EnvironmentScope{
+			EnvironmentMode: body.EnvironmentMode,
+			Environments:    body.Environments,
+		},
 		ChannelIDs: body.ChannelIDs,
 	}
 	// Canonicalise: synthesize stages from legacy fields, trim names,
 	// and fill the default lookback (4× the longest hop).
 	in.Spec.Normalize()
+	in.NormalizeEnvironments()
 	return in, ""
 }
 
@@ -558,7 +572,8 @@ func isUserError(err error) bool {
 	return strings.HasPrefix(msg, "tracecompletion:") ||
 		strings.HasPrefix(msg, "integration_id") ||
 		strings.HasPrefix(msg, "name") ||
-		strings.HasPrefix(msg, "severity")
+		strings.HasPrefix(msg, "severity") ||
+		strings.HasPrefix(msg, "environment")
 }
 
 // completionDryRunBody is a draft rule, or an existing rule with the
@@ -653,7 +668,7 @@ func (h *Handlers) dryRunCompletionRule(w http.ResponseWriter, r *http.Request) 
 		window = tracecompletion.MaxDryRunWindow
 	}
 	to := time.Now().UTC()
-	res, err := h.TraceCompletionEvaluator.DryRun(r.Context(), in.Spec, members, to.Add(-window), to)
+	res, err := h.TraceCompletionEvaluator.DryRun(r.Context(), in.Spec, in.EnvironmentScope, members, to.Add(-window), to)
 	if err != nil {
 		h.Logger.Error("completion dry run failed", "err", err, "integration_id", integID)
 		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")

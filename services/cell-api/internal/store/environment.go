@@ -92,9 +92,12 @@ func PrimaryMapOf(table string) string {
 	return ""
 }
 
-// defaultEnvironmentKeys are OpenTelemetry's environment attribute, new
-// name first (it replaced the old one in semantic conventions v1.27).
-var defaultEnvironmentKeys = []string{"deployment.environment.name", "deployment.environment"}
+// recordEnvironmentColumn is OpenTelemetry's environment attribute
+// (deployment.environment.name, then deployment.environment, which it
+// replaced in semantic conventions v1.27) read on the record's own
+// attribute map, materialized on traces, logs and metrics by migration
+// 0013.
+const recordEnvironmentColumn = "RecordEnvironment"
 
 // EnvironmentExprIn is the SQL for a row's environment on the table whose
 // record-level attribute map is primaryMap (SpanAttributes, LogAttributes,
@@ -122,21 +125,63 @@ var defaultEnvironmentKeys = []string{"deployment.environment.name", "deployment
 // table.
 func EnvironmentExprIn(primaryMap string) string {
 	c := CurrentEnvironmentConfig()
-	var parts []string
+	return withEnvironmentAliases(environmentCoalesceIn(primaryMap, c), c)
+}
+
+// environmentCoalesceIn is the first-set-wins part of EnvironmentExprIn,
+// before the aliases.
+func environmentCoalesceIn(primaryMap string, c EnvironmentConfig) string {
+	// The configured key is read from its materialized columns once every
+	// stored part holds it (SyncEnvironmentColumns), and from the maps
+	// until then: right either way, and the columns spare every read with
+	// an environment selected from opening two maps per row.
+	keyRes, keyRec := "", ""
 	if c.Key != "" {
-		parts = append(parts, "nullIf(ResourceAttributes["+sqlString(c.Key)+"], '')")
+		keyRes, keyRec = "ResourceAttributes["+sqlString(c.Key)+"]", primaryMap+"["+sqlString(c.Key)+"]"
+		if envColumnsReadyFor(c.Key) {
+			keyRes, keyRec = keyResourceEnvColumn, keyRecordEnvColumn
+		}
+	}
+	var parts []string
+	if keyRes != "" {
+		parts = append(parts, "nullIf("+keyRes+", '')")
 	}
 	parts = append(parts, "nullIf(Environment, '')")
 	if primaryMap != "" {
-		keys := defaultEnvironmentKeys
 		if c.Key != "" {
-			keys = append([]string{c.Key}, keys...)
+			parts = append(parts, "nullIf("+keyRec+", '')")
 		}
-		for _, k := range keys {
-			parts = append(parts, "nullIf("+primaryMap+"["+sqlString(k)+"], '')")
-		}
+		// OpenTelemetry's keys on the record are materialized at insert
+		// (migration 0013), so a cell without a configured key resolves
+		// the environment from LowCardinality columns alone and never
+		// opens a map. That matters because the environment table filter
+		// runs over every row in the window, before the query's own
+		// conditions (#47).
+		parts = append(parts, "nullIf("+recordEnvironmentColumn+", '')")
 	}
-	raw := "coalesce(" + strings.Join(parts, ", ") + ", '')"
+	return "coalesce(" + strings.Join(parts, ", ") + ", '')"
+}
+
+// environmentRawExprIn is EnvironmentExprIn before the aliases: what the
+// rollup job stores, so an alias change applies to stored hours at once.
+func environmentRawExprIn(primaryMap string) string {
+	return environmentCoalesceIn(primaryMap, CurrentEnvironmentConfig())
+}
+
+// RollupEnvironmentPredicate is "the stored hour's environment is one of
+// envs", over a rollup table's raw Environment with the aliases
+// applied as they are to spans.
+func RollupEnvironmentPredicate(envs []string) string {
+	lits := make([]string, len(envs))
+	for i, e := range envs {
+		lits[i] = sqlString(e)
+	}
+	return "(" + withEnvironmentAliases("Environment", CurrentEnvironmentConfig()) + ") IN (" + strings.Join(lits, ", ") + ")"
+}
+
+// withEnvironmentAliases maps raw onto canonical names through the
+// configured aliases, compared case-insensitively.
+func withEnvironmentAliases(raw string, c EnvironmentConfig) string {
 	if len(c.Aliases) == 0 {
 		return raw
 	}
@@ -302,6 +347,47 @@ func (s *Store) EnvironmentsIn(ctx context.Context, services []string, groups []
 		out = append(out, *v)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Environment < out[j].Environment })
+	return out, nil
+}
+
+// SignalEnvironments returns the environments a slice's logs and metrics
+// came from in [from, to]: names only, for a caller that needs to know
+// where an integration runs rather than how much it sent there.
+func (s *Store) SignalEnvironments(ctx context.Context, services []string, groups [][]LogAttrFilter, from, to time.Time) ([]string, error) {
+	if len(services) == 0 {
+		return nil, nil
+	}
+	in := strings.TrimSuffix(strings.Repeat("?,", len(services)), ",")
+	seen := map[string]bool{}
+	for _, t := range []struct{ table, primary string }{{"logs", "LogAttributes"}, {"metrics", "MetricAttributes"}} {
+		args := []any{from, to}
+		for _, n := range services {
+			args = append(args, n)
+		}
+		where := "Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (" + in + ")"
+		if clause, cargs := attrGroupsClause(t.primary, groups, from, to); clause != "" {
+			where += " AND " + clause
+			args = append(args, cargs...)
+		}
+		rows, err := s.conn.Query(ctx, `SELECT DISTINCT `+EnvironmentExprIn(t.primary)+` AS env FROM `+t.table+` WHERE `+where, args...)
+		if err != nil {
+			return nil, fmt.Errorf("environments: %s: %w", t.table, err)
+		}
+		for rows.Next() {
+			var e string
+			if err := rows.Scan(&e); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			seen[e] = true
+		}
+		rows.Close()
+	}
+	out := make([]string, 0, len(seen))
+	for e := range seen {
+		out = append(out, e)
+	}
+	sort.Strings(out)
 	return out, nil
 }
 

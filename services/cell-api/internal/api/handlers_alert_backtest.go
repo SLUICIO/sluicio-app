@@ -14,6 +14,7 @@ import (
 	"github.com/sluicio/sluicio-app/pkg/httpserver"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/alerting"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/api/middleware"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/identity"
 )
 
 // backtestBody names the check to dry-run: an existing rule, optionally
@@ -117,7 +118,28 @@ func (h *Handlers) backtestAlertRule(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusBadRequest, "dry run failed: "+err.Error())
 		return
 	}
+	if rule.Signal == alerting.SignalMetric && rule.IntegrationID != nil && res.PointsWithData == 0 {
+		res.Warning = h.backtestNoDataReason(r, *rule.IntegrationID, rule.Spec.MetricName, res.From, res.To)
+	}
 	httpserver.WriteJSON(w, http.StatusOK, res)
+}
+
+// backtestNoDataReason is why a metric check on an integration found no
+// data over the whole dry run, read over the integration's slice of that
+// signal as the evaluator reads it.
+func (h *Handlers) backtestNoDataReason(r *http.Request, id uuid.UUID, metric string, from, to time.Time) string {
+	members, err := h.Catalog.IntegrationServices(r.Context(), id)
+	if err != nil {
+		return ""
+	}
+	if len(members) == 0 {
+		return noMembersYet
+	}
+	svcs, groups, err := h.integrationSignalScope(r.Context(), id, members, identity.SignalMetrics)
+	if err != nil {
+		return ""
+	}
+	return h.integrationMetricNoData(r.Context(), metric, svcs, groups, from, to)
 }
 
 // applyBacktestOverrides sets the threshold and window a tuning would

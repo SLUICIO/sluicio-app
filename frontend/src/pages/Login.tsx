@@ -11,6 +11,7 @@ import { api } from "../api/client";
 import type { SsoProviderButton } from "../api/types";
 import { LogoMark } from "../components/brand/Logo";
 import { useLoginBranding, brandingLogoFor, applyBrandingToDocument } from "../lib/useBranding";
+import { useResolvedTheme } from "../lib/useResolvedTheme";
 import { usePageTitle } from "../lib/usePageTitle";
 
 // A cell-wide announcement flagged for the sign-in page (public
@@ -57,28 +58,51 @@ interface Props {
 // in the browser is the only way it is meant to travel.
 //
 // Stripped immediately afterwards so it does not sit in the address bar
-// to be copied into a screenshot, a support ticket or a shared tab. The
-// value is already in memory by then; losing it from the URL costs
-// nothing, and a reload lands on the ordinary sign-in page, which is the
-// honest outcome once the instance is claimed.
+// to be copied into a screenshot, a support ticket or a shared tab. A
+// reload before the instance is claimed would then lose it, and leave the
+// person at a form the server refuses, so it is kept for this tab until
+// the claim is settled (forgetClaimToken).
 export function readClaimToken(): string {
   if (typeof window === "undefined") return "";
   const frag = window.location.hash.replace(/^#/, "");
-  if (!frag) return "";
   const token = new URLSearchParams(frag).get("t")?.trim() ?? "";
-  if (token) {
-    try {
-      window.history.replaceState(
-        null,
-        "",
-        window.location.pathname + window.location.search,
-      );
-    } catch {
-      // A browser that refuses the rewrite (an exotic sandbox) still gets
-      // a working claim; the token merely stays visible.
-    }
+  if (!token) return keptClaimToken();
+  try {
+    window.sessionStorage.setItem(CLAIM_TOKEN_KEY, token);
+  } catch {
+    // No storage (a private window): the token lasts until a reload.
+  }
+  try {
+    window.history.replaceState(
+      null,
+      "",
+      window.location.pathname + window.location.search,
+    );
+  } catch {
+    // A browser that refuses the rewrite (an exotic sandbox) still gets
+    // a working claim; the token merely stays visible.
   }
   return token;
+}
+
+const CLAIM_TOKEN_KEY = "sluicio.claim-token";
+
+function keptClaimToken(): string {
+  try {
+    return window.sessionStorage.getItem(CLAIM_TOKEN_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+// forgetClaimToken drops the kept token: once the instance is claimed, or
+// the server has refused it, it is of no more use.
+export function forgetClaimToken(): void {
+  try {
+    window.sessionStorage.removeItem(CLAIM_TOKEN_KEY);
+  } catch {
+    /* nothing kept */
+  }
 }
 
 // emailDomain is the domain of a complete-looking address, or "" while
@@ -93,7 +117,8 @@ export default function Login({ onSuccess }: Props) {
   // an unbranded / unentitled cell), which is why every use below falls
   // back to the Sluicio lockup rather than rendering nothing.
   const branding = useLoginBranding();
-  const brandLogo = branding && branding.logo ? brandingLogoFor(branding) : "";
+  const theme = useResolvedTheme();
+  const brandLogo = branding && branding.logo ? brandingLogoFor(branding, theme) : "";
   const productName = branding?.wordmark || "Sluicio";
   usePageTitle("Sign in");
   // The shell applies the mark to <head>, and the shell does not run here.
@@ -120,10 +145,23 @@ export default function Login({ onSuccess }: Props) {
   // Managed instance: one run by a platform on behalf of someone else.
   // Its first-run screen needs the claim token from the setup link.
   const [managed, setManaged] = useState(false);
-  // The token, taken from the URL fragment once on mount. Read eagerly
-  // rather than at submit time, because the first thing we do with it is
-  // remove it from the address bar.
-  const [claimToken] = useState(readClaimToken);
+  // The token, taken from the URL fragment on mount. Read eagerly rather
+  // than at submit time, because the first thing we do with it is remove
+  // it from the address bar.
+  const [claimToken, setClaimToken] = useState(readClaimToken);
+  // Pasting the setup link into a tab that already shows this page only
+  // changes the fragment: the browser does not reload, so a mount-time
+  // read alone would never see it.
+  useEffect(() => {
+    const onHash = () => {
+      const token = readClaimToken();
+      if (!token) return;
+      setClaimToken(token);
+      setError(null);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
   // "login" is the normal form; "forgot" swaps in the password-reset
   // request form (forgotSent flips it to the neutral confirmation);
   // "setup" is the first-run create-your-admin-account screen a pristine
@@ -256,7 +294,9 @@ export default function Login({ onSuccess }: Props) {
           setEmail((cur) => cur || p.email);
           setPassword((cur) => cur || p.password);
           setPrefilled(true);
-        } else if (s.fresh) {
+        }
+        if (!s.fresh) forgetClaimToken();
+        if (!p?.email && s.fresh) {
           // Pristine install: greet with the first-run setup screen
           // instead of a login form guarding seed credentials. Only if
           // the user hasn't already navigated somewhere else.
@@ -293,6 +333,7 @@ export default function Login({ onSuccess }: Props) {
         // Omitted on a self-hosted install, which needs no token.
         ...(claimToken ? { token: claimToken } : {}),
       });
+      forgetClaimToken();
       await api.login({ email: email.trim(), password });
       await onSuccess();
     } catch (err) {
@@ -300,12 +341,14 @@ export default function Login({ onSuccess }: Props) {
       if (msg.startsWith("409")) {
         // Someone beat us to it (or an API login flipped freshness):
         // the install is set up, so fall back to the sign-in form.
+        forgetClaimToken();
         setMode("login");
         setError("This install is already set up — sign in below.");
       } else if (msg.startsWith("403")) {
         // The server refuses to say which of the three it is, so the
         // message covers all of them and points at the one thing the
         // person can act on: the link they arrived by.
+        forgetClaimToken();
         setError(
           claimToken
             ? "That setup link is no longer valid. Ask for a new one and open it again."

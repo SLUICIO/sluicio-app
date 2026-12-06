@@ -322,6 +322,32 @@ func TestProposalsThatAuthorConfiguration(t *testing.T) {
 		}
 	})
 
+	t.Run("a completion rule is limited to some environments", func(t *testing.T) {
+		scope := func(envs ...string) map[string]any {
+			list := []any{}
+			for _, e := range envs {
+				list = append(list, e)
+			}
+			return map[string]any{"target_kind": proposalCompletionRule, "target_id": completionID(), "changes": []any{
+				map[string]any{"field": "environment_mode", "after": "only"},
+				map[string]any{"field": "environments", "after": list}}}
+		}
+		if code, _ := file(viewer, scope()); code != http.StatusBadRequest {
+			t.Fatalf("only without an environment is refused when filed: %d", code)
+		}
+		code, out := file(viewer, scope("production"))
+		if code != http.StatusCreated {
+			t.Fatalf("file: %d %v", code, out)
+		}
+		if code, out := do(admin, http.MethodPost, "/api/v1/proposals/"+out["id"].(string)+"/approve", nil); code != http.StatusOK {
+			t.Fatalf("approve: %d %v", code, out)
+		}
+		rule, err := h.TraceCompletion.Get(ctx, org, uuid.MustParse(completionID()))
+		if err != nil || rule.Covers("test") || !rule.Covers("production") {
+			t.Fatalf("limited to production: %+v %v", rule.EnvironmentScope, err)
+		}
+	})
+
 	batch := func(items ...map[string]any) (int, map[string]any) {
 		t.Helper()
 		list := make([]any, 0, len(items))

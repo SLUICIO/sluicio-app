@@ -639,7 +639,7 @@ func buildTools(s *Server) []tool {
 				}
 				return s.get("/api/v1/alert-instances", url.Values{"limit": {fmt.Sprintf("%d", limit)}})
 			}},
-		{Name: "sluicio_usage_report", Output: usageReportOut, Description: "The admin usage report (Settings → Reports): per signal — metrics, logs, traces — how much of what's ingested is NOT watched by any alert rule, with storage estimates (bytes per day / per 30 days) and a per-service breakdown for logs and traces (services without alert coverage first, each with row count and estimated compressed size). Answers 'what are we storing that nobody alerts on?' and 'what would trimming save?'. To see WHICH metrics are unused, combine with sluicio_metric_catalog and filter rule_count == 0. Requires an admin token — others get a permission error.", Schema: objSchema(map[string]any{
+		{Name: "sluicio_usage_report", Output: usageReportOut, Description: "The admin usage report (the Usage page): per signal — metrics, logs, traces — how much of what's ingested is NOT watched by any alert rule, with storage estimates (bytes per day / per 30 days) and a per-service breakdown for every signal (services without alert coverage first, each with row count — spans, log records or metric data points — and estimated compressed size). Answers 'what are we storing that nobody alerts on?' and 'what would trimming save?'. To see WHICH metrics are unused, combine with sluicio_metric_catalog and filter rule_count == 0. Requires an admin token — others get a permission error.", Schema: objSchema(map[string]any{
 			"window": strProp("Time window the report is computed over, e.g. 24h, 7d, 30d. Default 24h."),
 		}),
 			Call: func(a map[string]any) (string, error) { return s.get("/api/v1/reports/usage", rangeArg(a, "24h")) }},

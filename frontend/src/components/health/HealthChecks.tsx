@@ -821,6 +821,7 @@ function HealthCheckEditor({
           group_id: rule.group_id,
           title_template: rule.title_template,
           body_template: rule.body_template,
+          notification_config: rule.notification_config,
         });
       } else {
         await api.createAlertRule({ ...body, enabled: true, channel_ids: channelIDs });
@@ -980,10 +981,11 @@ function HealthCheckEditor({
 
       {!pushed && metric && preview && (
         !preview.has_data ? (
-          <div className={`m-preview ${fireOnNoData ? "breach" : "ok"}`}>
+          <div className={`m-preview ${fireOnNoData ? "breach" : preview.no_data_reason ? "warn" : "ok"}`}>
             <span className="m-preview-pip" />
             <span>
               No data for this metric/scope in the window.
+              {preview.no_data_reason ? ` ${preview.no_data_reason}` : ""}
               {fireOnNoData ? " Once this check has seen data, that would make it unhealthy." : ""}
             </span>
           </div>
@@ -1131,6 +1133,7 @@ function LogCheckEditor({
           ...body, description: rule.description, enabled: rule.enabled,
           channel_ids: channelIDs, group_id: rule.group_id,
           title_template: rule.title_template, body_template: rule.body_template,
+          notification_config: rule.notification_config,
         });
       } else {
         await api.createAlertRule({ ...body, enabled: true, channel_ids: channelIDs });
@@ -1482,6 +1485,7 @@ function TraceCheckEditor({
           ...body, description: rule.description, enabled: rule.enabled,
           channel_ids: channelIDs, group_id: rule.group_id,
           title_template: rule.title_template, body_template: rule.body_template,
+          notification_config: rule.notification_config,
         });
       } else {
         await api.createAlertRule({ ...body, enabled: true, channel_ids: channelIDs });

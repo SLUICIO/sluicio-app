@@ -1,0 +1,910 @@
+// SPDX-License-Identifier: FSL-1.1-Apache-2.0
+
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	imclickhouse "github.com/sluicio/sluicio-app/pkg/clickhouse"
+)
+
+// RollupMinWindow is the shortest window read from hourly rollups. Below a
+// day the sparkline's buckets are narrower than an hour, so those windows
+// read the minute rollups instead.
+const RollupMinWindow = 24 * time.Hour
+
+// MinuteRollupMinWindow is the shortest window read from minute rollups.
+// Shorter windows read few enough spans to stay live.
+//
+// The 1h card was the cost that grew with the data: at 34-40M stored spans
+// on a 2-CPU ClickHouse the busiest integrations' cards read 360-530 MiB
+// each, every refresh, and the dashboard and integration page were the
+// first limits to break. From minute rollups an hour is sixty rows per
+// integration and environment, whatever the traffic.
+const MinuteRollupMinWindow = 30 * time.Minute
+
+// MinuteRollupHistory is how far back the minute rollups are kept: every
+// window below RollupMinWindow fits in it.
+const MinuteRollupHistory = 24 * time.Hour
+
+// minuteRollupMaxLag is how far behind the current minute a minute
+// rollup's coverage may be and still be read; the minutes past it are read
+// live with the current one. The job rolls every minute, so this covers a
+// slow tick without sending every card back to spans.
+const minuteRollupMaxLag = 5 * time.Minute
+
+// RollupCoverage is what the rollup job has written for one integration:
+// the definition the hours were built for, and the whole hours from From
+// up to (not including) Until.
+type RollupCoverage struct {
+	Definition  string
+	From, Until time.Time
+	// CompleteFrom is the first unit whose rows carry every column (hours
+	// rolled before the newest ones existed do not; see rollup.RowShape).
+	CompleteFrom time.Time
+}
+
+// rollupCoverage is the job's latest coverage per integration id, nil until
+// it has published one. Readers use rollups only for what is listed here.
+var rollupCoverageMap, minuteCoverageMap atomic.Pointer[map[string]RollupCoverage]
+
+// SetRollupCoverage publishes the rollup job's hourly coverage to the readers.
+func SetRollupCoverage(m map[string]RollupCoverage) { publishCoverage(&rollupCoverageMap, m) }
+
+// SetMinuteRollupCoverage publishes the job's minute coverage to the readers.
+func SetMinuteRollupCoverage(m map[string]RollupCoverage) { publishCoverage(&minuteCoverageMap, m) }
+
+func publishCoverage(dst *atomic.Pointer[map[string]RollupCoverage], m map[string]RollupCoverage) {
+	cp := make(map[string]RollupCoverage, len(m))
+	for k, v := range m {
+		cp[k] = v
+	}
+	dst.Store(&cp)
+}
+
+func coverageFor(src *atomic.Pointer[map[string]RollupCoverage], id string) (RollupCoverage, bool) {
+	m := src.Load()
+	if m == nil {
+		return RollupCoverage{}, false
+	}
+	c, ok := (*m)[id]
+	return c, ok
+}
+
+// rollupGrain is one size of rollup: its table, its time column and unit,
+// and the windows it serves.
+type rollupGrain struct {
+	table, column, startOf string
+	unit                   time.Duration
+	maxLag                 time.Duration
+	coverage               *atomic.Pointer[map[string]RollupCoverage]
+	// errors: the rows keep their newest error (LastErrorAt, LastError).
+	errors bool
+}
+
+var (
+	hourGrain   = rollupGrain{table: "integration_hourly", column: "Hour", startOf: "toStartOfHour", unit: time.Hour, coverage: &rollupCoverageMap}
+	minuteGrain = rollupGrain{table: "integration_minutely", column: "Minute", startOf: "toStartOfMinute", unit: time.Minute, maxLag: minuteRollupMaxLag, coverage: &minuteCoverageMap, errors: true}
+)
+
+// grainFor picks the rollup a window reads: hours for a day or more,
+// minutes from MinuteRollupMinWindow, none below.
+func grainFor(window time.Duration) (rollupGrain, bool) {
+	switch {
+	case window >= RollupMinWindow:
+		return hourGrain, true
+	case window >= MinuteRollupMinWindow:
+		return minuteGrain, true
+	}
+	return rollupGrain{}, false
+}
+
+// RollupTables are the rollup tables, which hold every environment apart
+// in a column of their own (see RollupEnvironmentPredicate).
+var RollupTables = []string{hourGrain.table, minuteGrain.table}
+
+// IsRollupTable reports whether table is one of RollupTables.
+func IsRollupTable(table string) bool {
+	return table == hourGrain.table || table == minuteGrain.table
+}
+
+// RollupDefinition identifies what an integration's rollups were computed
+// from: its members, its conditions and the cell's environment key, which
+// decides the stored environment. Anything else that changed what its
+// spans are would change one of these. A reader's slice with a different
+// member list, as for a reader who may see only some members, has another
+// definition and reads live, so a rollup never shows a hidden member.
+func RollupDefinition(services []string, groups [][]LogAttrFilter) string {
+	sorted := append([]string(nil), services...)
+	sort.Strings(sorted)
+	h := sha256.New()
+	fmt.Fprintf(h, "%q|%s|%q", strings.Join(sorted, "\x00"), groupsKey(groups), CurrentEnvironmentConfig().Key)
+	return hex.EncodeToString(h.Sum(nil))[:32]
+}
+
+// withoutEnvironment drops the environment conditions a request adds to an
+// integration's groups (WithEnvironment): rollups keep every environment
+// apart, and the request's table filter picks the ones it reads. nil when a
+// group held nothing else.
+func withoutEnvironment(groups [][]LogAttrFilter) [][]LogAttrFilter {
+	var out [][]LogAttrFilter
+	for _, g := range groups {
+		ng := make([]LogAttrFilter, 0, len(g))
+		for _, f := range g {
+			if f.Key != EnvironmentAttrKey {
+				ng = append(ng, f)
+			}
+		}
+		if len(ng) > 0 {
+			out = append(out, ng)
+		}
+	}
+	return out
+}
+
+// RollUpHours writes an integration's hourly rows for the whole hours in
+// [from, to) under definition def, replacing what an earlier roll wrote for
+// those hours. org is the organization the rows belong to; ctx must carry
+// its table filter. One thread, like the other background reads, so the
+// job never takes the cores from the pages.
+func (s *Store) RollUpHours(ctx context.Context, org, integrationID, def string, services []string, groups [][]LogAttrFilter, from, to time.Time) error {
+	return s.rollUp(ctx, hourGrain, org, integrationID, def, services, groups, from, to)
+}
+
+// RollUpMinutes is RollUpHours for the minute rollups, for windows under a
+// day.
+func (s *Store) RollUpMinutes(ctx context.Context, org, integrationID, def string, services []string, groups [][]LogAttrFilter, from, to time.Time) error {
+	return s.rollUp(ctx, minuteGrain, org, integrationID, def, services, groups, from, to)
+}
+
+// rollupPad is how far before a roll's range the spans it joins to may
+// lie: a span's parent, or the span of a trace that put it in the slice.
+// A roll rewrites its first minute or hour whole, so without it the call
+// or member trace whose other half fell just before the range was lost
+// from that unit each time the late units were rolled again.
+const rollupPad = 10 * time.Minute
+
+func (s *Store) rollUp(ctx context.Context, g rollupGrain, org, integrationID, def string, services []string, groups [][]LogAttrFilter, from, to time.Time) error {
+	if len(services) == 0 || !to.After(from) {
+		return nil
+	}
+	in := strings.TrimSuffix(strings.Repeat("?,", len(services)), ",")
+	env := environmentRawExprIn(SpansPrimaryMap)
+	// inSlice marks the spans of the slice; the others read are members'
+	// spans in the slice's traces, which count only for the member and
+	// call columns. With no conditions every member span is in the slice.
+	inSlice, sliceArgs := attrGroupsClause("SpanAttributes", groups, from, to)
+	traceGate := ""
+	var gateArgs []any
+	if inSlice == "" {
+		inSlice = "1"
+	} else {
+		traceGate = fmt.Sprintf(`
+		      AND TraceId IN (SELECT TraceId FROM traces WHERE Timestamp >= ? AND Timestamp < ? AND ServiceName IN (%s) AND %s)`, in, inSlice)
+		gateArgs = append([]any{from.Add(-rollupPad), to}, anyStrings(services)...)
+		gateArgs = append(gateArgs, sliceArgs...)
+	}
+	cols, sel, out := "", "", ""
+	if g.errors {
+		cols = ", LastErrorAt, LastError"
+		sel = `,
+		           maxIf(Timestamp, s AND StatusCode = 'Error') AS lea,
+		           argMaxStateIf(tuple(svc, TraceId), Timestamp, s AND StatusCode = 'Error') AS le`
+		out = ", m.lea, m.le"
+	}
+	// ServiceErrors: the newest error per member service (the integration
+	// page's open errors, rolledServiceErrors). MemberTraces: the slice's
+	// traces per member (its member list, RolledMemberCounts). EdgeTraces:
+	// the slice's traces per call between members (its flow graph,
+	// RolledEdges), joined child to parent once per roll.
+	q := fmt.Sprintf(`
+		INSERT INTO %[1]s (OrganizationId, IntegrationId, Definition, Environment, %[2]s, Traces, ErrorTraces, Durations, Spans, ServiceErrors, MemberTraces, MemberErrorTraces, EdgeTraces, EdgeErrorTraces%[3]s, BuiltAt)
+		SELECT ?, ?, ?, m.env, m.t, m.tr, m.er, m.du, m.sp, m.se, m.mt, m.me, e.et, e.ee%[5]s, now64(3)
+		FROM (
+		    SELECT env, %[4]s(Timestamp) AS t,
+		           uniqStateIf(TraceId, s) AS tr, uniqStateIf(TraceId, s AND StatusCode = 'Error') AS er,
+		           quantileTDigestStateIf(0.95)(DurationNs, s) AS du, toUInt64(countIf(s)) AS sp,
+		           mapFromArrays((maxMapIf([svc], [Timestamp], s AND StatusCode = 'Error') AS sem).1, sem.2) AS se,
+		           uniqMapState(map(svc, TraceId)) AS mt, uniqMapStateIf(map(svc, TraceId), StatusCode = 'Error') AS me%[6]s
+		    FROM (
+		        SELECT Timestamp, TraceId, toString(ServiceName) AS svc, StatusCode, DurationNs, %[7]s AS env, %[8]s AS s
+		        FROM traces
+		        WHERE Timestamp >= ? AND Timestamp < ? AND ServiceName IN (%[9]s)%[10]s
+		    )
+		    GROUP BY env, t
+		) AS m
+		LEFT JOIN (
+		    SELECT c.env AS env, %[4]s(c.Timestamp) AS t,
+		           uniqMapState(map(concat(toString(p.ServiceName), '\x1f', toString(c.ServiceName)), c.TraceId)) AS et,
+		           uniqMapStateIf(map(concat(toString(p.ServiceName), '\x1f', toString(c.ServiceName)), c.TraceId),
+		                          c.StatusCode = 'Error' OR p.StatusCode = 'Error') AS ee
+		    FROM (
+		        SELECT Timestamp, TraceId, ParentSpanId, ServiceName, StatusCode, %[7]s AS env
+		        FROM traces
+		        WHERE Timestamp >= ? AND Timestamp < ? AND ServiceName IN (%[9]s) AND ParentSpanId != ''%[10]s
+		    ) AS c
+		    INNER JOIN (
+		        SELECT TraceId, SpanId, ServiceName, StatusCode
+		        FROM traces
+		        WHERE Timestamp >= ? AND Timestamp < ? AND ServiceName IN (%[9]s)
+		    ) AS p ON p.TraceId = c.TraceId AND p.SpanId = c.ParentSpanId
+		    WHERE c.ServiceName != p.ServiceName
+		    GROUP BY env, t
+		) AS e ON e.env = m.env AND e.t = m.t
+		SETTINGS max_threads = 1, join_algorithm = 'auto', max_bytes_in_join = 268435456`,
+		g.table, g.column, cols, g.startOf, out, sel, env, inSlice, in, traceGate)
+	args := []any{org, integrationID, def}
+	if inSlice != "1" {
+		args = append(args, sliceArgs...)
+	}
+	args = append(args, from, to)
+	args = append(args, anyStrings(services)...)
+	args = append(args, gateArgs...)
+	args = append(args, from, to)
+	args = append(args, anyStrings(services)...)
+	args = append(args, gateArgs...)
+	args = append(args, from.Add(-rollupPad), to)
+	args = append(args, anyStrings(services)...)
+	if err := s.conn.Exec(ctx, q, args...); err != nil {
+		return fmt.Errorf("roll up %s (%s): %w", integrationID, g.column, err)
+	}
+	return nil
+}
+
+func anyStrings(in []string) []any {
+	out := make([]any, len(in))
+	for i, v := range in {
+		out[i] = v
+	}
+	return out
+}
+
+// rollupStat is a slice's numbers over a window read from its rollups.
+type rollupStat struct {
+	SeriesStat
+	Traces, ErrorTraces uint64
+	// From the minute rollups only (Errors set): the newest error in the
+	// window, which with no acknowledgement inside it is also the newest
+	// open one.
+	Errors           bool
+	LastErrorAt      time.Time
+	LastErrorService string
+	LastErrorTrace   string
+}
+
+// rollupWindow reports whether a slice may be read from rollups of grain
+// g over [from, to], and with which definition and units: whole units from
+// the unit of from up to the current one come from the rollups, the
+// current unit is read live. The window starts at the unit, so a day's
+// card shows up to an hour more than a live read would, an hour's card up
+// to a minute more. A minute coverage a few minutes behind (a slow tick)
+// is still used, with the minutes past it read live.
+func rollupWindow(g rollupGrain, sl IntegrationSlice, from, to time.Time) (def string, start, liveFrom time.Time, ok bool) {
+	if len(sl.Services) == 0 {
+		return "", time.Time{}, time.Time{}, false
+	}
+	cov, ok := coverageFor(g.coverage, sl.Key)
+	if !ok {
+		return "", time.Time{}, time.Time{}, false
+	}
+	def = RollupDefinition(sl.Services, withoutEnvironment(sl.Groups))
+	start, liveFrom = from.UTC().Truncate(g.unit), to.UTC().Truncate(g.unit)
+	if liveFrom.After(cov.Until) && liveFrom.Sub(cov.Until) <= g.maxLag {
+		liveFrom = cov.Until
+	}
+	if def != cov.Definition || start.Before(cov.From) || liveFrom.After(cov.Until) || !liveFrom.After(start) {
+		return "", time.Time{}, time.Time{}, false
+	}
+	return def, start, liveFrom, true
+}
+
+// readRollups reads the slices that rollupWindow allows, returning the
+// numbers per slice key; the others are left to the caller's live read.
+// A day or more reads the hourly rollups, from MinuteRollupMinWindow the
+// minute ones, and a shorter window none. The series has buckets buckets
+// of a whole number of units each, from the unit of from; a bucket sums
+// its units' distinct traces.
+//
+// No span is read when the rollups cover the window. A minute window ends
+// at the last minute rolled (at most minuteRollupMaxLag behind), and a
+// day's current hour comes from the minute rollups. The live tail this
+// used to read was a minute or two of spans, but for a slice with
+// descendants the walk behind it scanned every span of the day's parts in
+// that window: 40-60 MiB per card read on a 2-CPU cell at 40M spans.
+//
+// Two plain reads, per unit and per slice. Not uniqMergeResample: on
+// ClickHouse 24.8 merging stored uniq states with -Resample crashed the
+// server (Illegal instruction).
+func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from, to time.Time, buckets int) (map[string]rollupStat, []IntegrationSlice, error) {
+	out := map[string]rollupStat{}
+	g, ok := grainFor(to.Sub(from))
+	if !ok {
+		return out, slices, nil
+	}
+	// Every integration's rows for this window in one read, shared by the
+	// batches of a dashboard pass and by every viewer of it. A read of one
+	// slice (an integration's own page) uses it when there is one but does
+	// not start it: it would read every integration to answer for one.
+	shared := s.readAllRollups(ctx, g, from, to, buckets, len(slices) > 1)
+	var todo []IntegrationSlice
+	for _, sl := range slices {
+		if e, ok := shared[sl.Key]; ok && len(sl.Services) > 0 && e.def == RollupDefinition(sl.Services, withoutEnvironment(sl.Groups)) {
+			st := e.stat
+			st.Series = append([]int(nil), e.stat.Series...)
+			out[sl.Key] = st
+			continue
+		}
+		todo = append(todo, sl)
+	}
+	if len(todo) == 0 {
+		return out, nil, nil
+	}
+
+	var rest []IntegrationSlice
+	var inner []string
+	var args []any
+	start := from.UTC().Truncate(g.unit)
+	// stored reads one rollup table's rows of a slice. bucket is the time
+	// the rows count under (h): their own column, or for minute rows of a
+	// day's current hour that hour, so their traces merge as one hour's.
+	stored := func(table, column, bucket, key, def string, from, until time.Time) {
+		errCols := ""
+		if g.errors {
+			errCols = ", LastErrorAt AS le, LastError AS lx"
+		}
+		inner = append(inner, fmt.Sprintf(`
+		    SELECT toString(?) AS k, %[4]s AS h, Traces AS t, ErrorTraces AS e, Durations AS d, Spans AS n%[3]s
+		    FROM %[2]s FINAL
+		    WHERE IntegrationId = ? AND Definition = ? AND %[1]s >= ? AND %[1]s < ?`, column, table, errCols, bucket))
+		args = append(args, key, key, def, from, until)
+	}
+	for _, sl := range todo {
+		def, _, liveFrom, ok := rollupWindow(g, sl, from, to)
+		if !ok {
+			rest = append(rest, sl)
+			continue
+		}
+		stored(g.table, g.column, g.column, sl.Key, def, start, liveFrom)
+		// Covered: a slice with no rows in the window had no traffic.
+		out[sl.Key] = rollupStat{SeriesStat: SeriesStat{Series: make([]int, buckets)}, Errors: g.errors}
+		if g == hourGrain {
+			// The current hour: from the minute rollups when they reach it,
+			// else from spans.
+			if mcov, ok := coverageFor(minuteGrain.coverage, sl.Key); ok && mcov.Definition == def &&
+				!mcov.From.After(liveFrom) && to.Sub(mcov.Until) <= minuteRollupMaxLag {
+				stored(minuteGrain.table, "Minute", "toStartOfHour(Minute)", sl.Key, def, liveFrom, mcov.Until)
+			} else {
+				in := strings.TrimSuffix(strings.Repeat("?,", len(sl.Services)), ",")
+				sliceSQL, sliceArgs := checkSliceClause(sl.Groups, liveFrom, to)
+				inner = append(inner, fmt.Sprintf(`
+		    SELECT toString(?) AS k, toStartOfHour(Timestamp) AS h, uniqState(TraceId) AS t,
+		           uniqStateIf(TraceId, StatusCode = 'Error') AS e,
+		           quantileTDigestState(0.95)(DurationNs) AS d, toUInt64(count()) AS n
+		    FROM traces
+		    WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (%s)%s
+		    GROUP BY h`, in, sliceSQL))
+				args = append(args, sl.Key, liveFrom, to)
+				for _, n := range sl.Services {
+					args = append(args, n)
+				}
+				args = append(args, sliceArgs...)
+			}
+		}
+	}
+	if len(inner) == 0 {
+		return out, rest, nil
+	}
+	read, err := s.mergeRollupRows(ctx, g, inner, args, start, to, buckets)
+	if err != nil {
+		return nil, nil, err
+	}
+	for k, st := range read {
+		out[k] = st
+	}
+	return out, rest, nil
+}
+
+// mergeRollupRows runs the parts of a rollup read (each a SELECT of k, h,
+// t, e, d, n and, for minute rows, le and lx) and merges them per k: the
+// totals, then the series. The series has buckets buckets of a whole
+// number of units each, from the unit of from; a bucket sums its units'
+// distinct traces. Every k a part names gets an entry, traffic or not.
+//
+// Two plain reads, per unit and per slice. Not uniqMergeResample: on
+// ClickHouse 24.8 merging stored uniq states with -Resample crashed the
+// server (Illegal instruction).
+func (s *Store) mergeRollupRows(ctx context.Context, g rollupGrain, inner []string, args []any, start, to time.Time, buckets int) (map[string]rollupStat, error) {
+	out := map[string]rollupStat{}
+	// Whole units per bucket; what runs past the last bucket (the current
+	// unit, a window not divisible by the bucket count) is folded into it.
+	stepUnits := int64(to.Sub(start)/g.unit) / int64(buckets)
+	if stepUnits < 1 {
+		stepUnits = 1
+	}
+	union := strings.Join(inner, "\n\t\t    UNION ALL")
+	errSel := ""
+	if g.errors {
+		errSel = ", max(le) AS last_at, argMaxMerge(lx) AS last"
+	}
+	rows, err := s.conn.Query(ctx, `
+		SELECT k, toUInt64(uniqMerge(t)) AS traces, toUInt64(uniqMerge(e)) AS errors,
+		       quantileTDigestMerge(0.95)(d) / 1e6 AS p95, toUInt64(sum(n)) AS spans`+errSel+`
+		FROM (`+union+`
+		)
+		GROUP BY k`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("integration rollups: %w", err)
+	}
+	for rows.Next() {
+		var key string
+		var traces, errors, spans uint64
+		var p95 float64
+		var lastAt time.Time
+		var last []any
+		dest := []any{&key, &traces, &errors, &p95, &spans}
+		if g.errors {
+			dest = append(dest, &lastAt, &last)
+		}
+		if err := rows.Scan(dest...); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		st := rollupStat{SeriesStat: SeriesStat{Series: make([]int, buckets)}, Errors: g.errors}
+		st.Traces, st.ErrorTraces, st.P95Ms, st.Samples = traces, errors, safeFloat(p95), spans
+		if g.errors && errors > 0 && lastAt.Unix() > 0 {
+			st.LastErrorAt = lastAt.UTC()
+			if len(last) == 2 {
+				st.LastErrorService, _ = last[0].(string)
+				st.LastErrorTrace, _ = last[1].(string)
+			}
+		}
+		out[key] = st
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	rows, err = s.conn.Query(ctx, `
+		SELECT k, h, toUInt64(uniqMerge(t)) AS traces
+		FROM (`+union+`
+		)
+		GROUP BY k, h`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("integration rollups by %s: %w", g.column, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var at time.Time
+		var n uint64
+		if err := rows.Scan(&key, &at, &n); err != nil {
+			return nil, err
+		}
+		i := int(int64(at.Sub(start)/g.unit) / stepUnits)
+		if i < 0 {
+			i = 0
+		}
+		if i >= buckets {
+			i = buckets - 1
+		}
+		if st, ok := out[key]; ok {
+			st.Series[i] += int(n)
+		}
+	}
+	return out, rows.Err()
+}
+
+// rolledAllEntry is one shared read of every integration's rollups for a
+// window: per integration key its numbers and the definition they were
+// read for. done closes when the read finishes; a read that failed is not
+// kept.
+type rolledAllEntry struct {
+	at    time.Time
+	ttl   time.Duration
+	done  chan struct{}
+	stats map[string]rolledAll
+	err   error
+}
+
+type rolledAll struct {
+	def  string
+	stat rollupStat
+}
+
+type rolledAllCache struct {
+	mu      sync.Mutex
+	entries map[string]*rolledAllEntry
+}
+
+// readAllRollups reads, for the window, every integration whose rollups
+// cover it, in one read shared by everyone who asks for the same window
+// within sharedReadTTL. A dashboard pass asks for its integrations ten at a
+// time, and with a hundred and fifty integrations that was thirty rollup
+// reads per window and refresh, each with a part per integration; it is
+// now two, whoever asks and however many there are. Callers concurrent
+// with the read wait for it rather than starting their own. Integrations
+// whose current hour the minute rollups do not reach are left out and read
+// per batch, where their live tail is read too. So is everything when the
+// shared read fails: nil then, never an error.
+func (s *Store) readAllRollups(ctx context.Context, g rollupGrain, from, to time.Time, buckets int, mayStart bool) map[string]rolledAll {
+	src := g.coverage.Load()
+	if src == nil || len(*src) == 0 {
+		return nil
+	}
+	start := from.UTC().Truncate(g.unit)
+	end := to.UTC().Truncate(time.Minute)
+	key := fmt.Sprintf("%s|%s|%d|%d|%d", imclickhouse.TableFilterKey(ctx), g.table, start.Unix(), end.Unix(), buckets)
+	now := time.Now()
+	c := &s.rolledAll
+	c.mu.Lock()
+	if e, ok := c.entries[key]; ok {
+		select {
+		case <-e.done:
+			if now.Sub(e.at) < e.ttl {
+				c.mu.Unlock()
+				return e.stats
+			}
+		default:
+			c.mu.Unlock()
+			select {
+			case <-e.done:
+			case <-ctx.Done():
+				return nil
+			}
+			return e.stats
+		}
+	}
+	if !mayStart {
+		c.mu.Unlock()
+		return nil
+	}
+	e := &rolledAllEntry{at: now, ttl: sharedReadTTL(to.Sub(from).Round(time.Second)), done: make(chan struct{})}
+	if c.entries == nil {
+		c.entries = map[string]*rolledAllEntry{}
+	}
+	for k, old := range c.entries {
+		select {
+		case <-old.done:
+			if now.Sub(old.at) >= old.ttl {
+				delete(c.entries, k)
+			}
+		default:
+		}
+	}
+	c.entries[key] = e
+	c.mu.Unlock()
+
+	// The read serves everyone waiting for it, so the request that
+	// happened to start it hanging up does not end it.
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	e.stats, e.err = s.readAllRollupsOnce(rctx, g, *src, start, to, buckets)
+	cancel()
+	if e.err != nil {
+		e.stats = nil
+		c.mu.Lock()
+		if c.entries[key] == e {
+			delete(c.entries, key)
+		}
+		c.mu.Unlock()
+	}
+	close(e.done)
+	return e.stats
+}
+
+func (s *Store) readAllRollupsOnce(ctx context.Context, g rollupGrain, coverage map[string]RollupCoverage, start, to time.Time, buckets int) (map[string]rolledAll, error) {
+	// Parts share their time range: the integrations whose coverage ends
+	// at the same unit (nearly all of them) are one part, named by their
+	// (IntegrationId, Definition) pairs.
+	type part struct {
+		table, column, bucket string
+		from, until           time.Time
+	}
+	groups := map[part][]any{}
+	var order []part
+	defs := map[string]string{}
+	add := func(p part, key, def string) {
+		if _, ok := groups[p]; !ok {
+			order = append(order, p)
+		}
+		groups[p] = append(groups[p], key, def)
+	}
+	for key, cov := range coverage {
+		liveFrom := to.UTC().Truncate(g.unit)
+		if liveFrom.After(cov.Until) && liveFrom.Sub(cov.Until) <= g.maxLag {
+			liveFrom = cov.Until
+		}
+		if cov.Definition == "" || start.Before(cov.From) || liveFrom.After(cov.Until) || !liveFrom.After(start) {
+			continue
+		}
+		if g == hourGrain {
+			mcov, ok := coverageFor(minuteGrain.coverage, key)
+			if !ok || mcov.Definition != cov.Definition || mcov.From.After(liveFrom) || to.Sub(mcov.Until) > minuteRollupMaxLag {
+				continue
+			}
+			add(part{minuteGrain.table, minuteGrain.column, "toStartOfHour(Minute)", liveFrom, mcov.Until}, key, cov.Definition)
+		}
+		add(part{g.table, g.column, g.column, start, liveFrom}, key, cov.Definition)
+		defs[key] = cov.Definition
+	}
+	if len(order) == 0 {
+		return map[string]rolledAll{}, nil
+	}
+	errCols := ""
+	if g.errors {
+		errCols = ", LastErrorAt AS le, LastError AS lx"
+	}
+	var inner []string
+	var args []any
+	for _, p := range order {
+		pairs := groups[p]
+		inner = append(inner, fmt.Sprintf(`
+		    SELECT IntegrationId AS k, %[4]s AS h, Traces AS t, ErrorTraces AS e, Durations AS d, Spans AS n%[3]s
+		    FROM %[2]s FINAL
+		    WHERE (IntegrationId, Definition) IN (%[5]s) AND %[1]s >= ? AND %[1]s < ?`,
+			p.column, p.table, errCols, p.bucket, strings.TrimSuffix(strings.Repeat("(?, ?),", len(pairs)/2), ",")))
+		args = append(args, pairs...)
+		args = append(args, p.from, p.until)
+	}
+	read, err := s.mergeRollupRows(ctx, g, inner, args, start, to, buckets)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]rolledAll, len(defs))
+	for key, def := range defs {
+		st, ok := read[key]
+		if !ok {
+			// Covered, and no traffic in the window.
+			st = rollupStat{SeriesStat: SeriesStat{Series: make([]int, buckets)}, Errors: g.errors}
+		}
+		out[key] = rolledAll{def: def, stat: st}
+	}
+	return out, nil
+}
+
+// RolledEnvironments returns the environments a slice had spans in over
+// [from, to], read from its minute rollups: a few rows per integration and
+// minute instead of every span of the window. ok is false when the minute
+// rollups do not cover the window for the slice's definition, and the
+// caller reads spans. The minutes a slow tick has not rolled yet (at most
+// minuteRollupMaxLag) are left out; an environment that only just appeared
+// shows on the next read.
+func (s *Store) RolledEnvironments(ctx context.Context, sl IntegrationSlice, from, to time.Time) ([]string, bool, error) {
+	if len(sl.Services) == 0 {
+		return nil, false, nil
+	}
+	cov, ok := coverageFor(minuteGrain.coverage, sl.Key)
+	if !ok {
+		return nil, false, nil
+	}
+	def := RollupDefinition(sl.Services, withoutEnvironment(sl.Groups))
+	start := from.UTC().Truncate(time.Minute)
+	if def != cov.Definition || start.Before(cov.From) || to.Sub(cov.Until) > minuteRollupMaxLag {
+		return nil, false, nil
+	}
+	rows, err := s.conn.Query(ctx, `
+		SELECT DISTINCT `+withEnvironmentAliases("Environment", CurrentEnvironmentConfig())+` AS env
+		FROM integration_minutely
+		WHERE IntegrationId = ? AND Definition = ? AND Minute >= ? AND Minute < ?`,
+		sl.Key, def, start, cov.Until)
+	if err != nil {
+		return nil, false, fmt.Errorf("rolled environments: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var e string
+		if err := rows.Scan(&e); err != nil {
+			return nil, false, err
+		}
+		out = append(out, e)
+	}
+	return out, true, rows.Err()
+}
+
+// timeRange is [From, To).
+type timeRange struct{ From, To time.Time }
+
+// rolledRanges returns the parts of [from, to) a slice's rollups cover with
+// the newest error per service (hours from their CompleteFrom, minutes from
+// theirs), and the parts they leave to spans. A gap at the end no longer
+// than minuteRollupMaxLag is the minutes the job has not rolled yet and is
+// dropped, as on the cards: an error that recent shows on the next read.
+// ok is false when no rollup of the slice's definition covers any of it.
+func rolledRanges(sl IntegrationSlice, from, to time.Time) (def string, hours, minutes timeRange, gaps []timeRange, ok bool) {
+	if len(sl.Services) == 0 || !to.After(from) {
+		return "", timeRange{}, timeRange{}, nil, false
+	}
+	def = RollupDefinition(sl.Services, withoutEnvironment(sl.Groups))
+	clip := func(r timeRange) timeRange {
+		if r.From.Before(from) {
+			r.From = from
+		}
+		if r.To.After(to) {
+			r.To = to
+		}
+		return r
+	}
+	var covered []timeRange
+	if c, found := coverageFor(hourGrain.coverage, sl.Key); found && c.Definition == def && !c.CompleteFrom.IsZero() {
+		start := c.CompleteFrom
+		if start.Before(c.From) {
+			start = c.From
+		}
+		if hours = clip(timeRange{start, c.Until}); hours.To.After(hours.From) {
+			covered = append(covered, hours)
+		}
+	}
+	if c, found := coverageFor(minuteGrain.coverage, sl.Key); found && c.Definition == def {
+		if minutes = clip(timeRange{c.From, c.Until}); minutes.To.After(minutes.From) {
+			covered = append(covered, minutes)
+		}
+	}
+	if len(covered) == 0 {
+		return "", timeRange{}, timeRange{}, nil, false
+	}
+	sort.Slice(covered, func(i, j int) bool { return covered[i].From.Before(covered[j].From) })
+	at := from
+	for _, c := range covered {
+		if c.From.After(at) {
+			gaps = append(gaps, timeRange{at, c.From})
+		}
+		if c.To.After(at) {
+			at = c.To
+		}
+	}
+	if to.Sub(at) > minuteRollupMaxLag {
+		gaps = append(gaps, timeRange{at, to})
+	}
+	return def, hours, minutes, gaps, true
+}
+
+// rolledServiceErrors reads the newest error per member service of a slice
+// from its rollups over hours and minutes (rolledRanges): at most a month
+// of hourly rows and a day of minute ones, where the same answer from
+// spans walked every error span of the members over the month.
+func (s *Store) rolledServiceErrors(ctx context.Context, sl IntegrationSlice, def string, hours, minutes timeRange) (map[string]time.Time, error) {
+	var inner []string
+	var args []any
+	for _, part := range []struct {
+		table, column string
+		r             timeRange
+	}{{hourGrain.table, hourGrain.column, hours}, {minuteGrain.table, minuteGrain.column, minutes}} {
+		if !part.r.To.After(part.r.From) {
+			continue
+		}
+		inner = append(inner, fmt.Sprintf(`
+		    SELECT ServiceErrors AS m FROM %[1]s FINAL
+		    WHERE IntegrationId = ? AND Definition = ? AND %[2]s >= ? AND %[2]s < ?`, part.table, part.column))
+		args = append(args, sl.Key, def, part.r.From, part.r.To)
+	}
+	out := map[string]time.Time{}
+	if len(inner) == 0 {
+		return out, nil
+	}
+	rows, err := s.conn.Query(ctx, `
+		SELECT svc, max(at)
+		FROM (`+strings.Join(inner, "\n\t\t    UNION ALL")+`
+		)
+		ARRAY JOIN mapKeys(m) AS svc, mapValues(m) AS at
+		GROUP BY svc`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("rolled service errors: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var svc string
+		var at time.Time
+		if err := rows.Scan(&svc, &at); err != nil {
+			return nil, err
+		}
+		out[svc] = at.UTC()
+	}
+	return out, rows.Err()
+}
+
+// rolledMemberParts returns the parts of a rollup read of columns over
+// [from, to] for a slice, covering the window the way the cards do
+// (readRollups): whole units from the unit of from, a day's current hour
+// from the minute rollups, the minutes a slow tick has not rolled yet left
+// out. ok is false when the rollups do not cover it with rows of the
+// current shape.
+func rolledMemberParts(sl IntegrationSlice, from, to time.Time, columns string) (parts []string, args []any, ok bool) {
+	g, ok := grainFor(to.Sub(from))
+	if !ok {
+		return nil, nil, false
+	}
+	def, start, liveFrom, ok := rollupWindow(g, sl, from, to)
+	if !ok {
+		return nil, nil, false
+	}
+	if cov, _ := coverageFor(g.coverage, sl.Key); cov.CompleteFrom.IsZero() || start.Before(cov.CompleteFrom) {
+		return nil, nil, false
+	}
+	parts = []string{fmt.Sprintf(`
+		    SELECT %[3]s FROM %[1]s FINAL
+		    WHERE IntegrationId = ? AND Definition = ? AND %[2]s >= ? AND %[2]s < ?`, g.table, g.column, columns)}
+	args = []any{sl.Key, def, start, liveFrom}
+	if g == hourGrain {
+		mcov, ok := coverageFor(minuteGrain.coverage, sl.Key)
+		if !ok || mcov.Definition != def || mcov.From.After(liveFrom) || to.Sub(mcov.Until) > minuteRollupMaxLag {
+			return nil, nil, false
+		}
+		parts = append(parts, fmt.Sprintf(`
+		    SELECT %s FROM integration_minutely FINAL
+		    WHERE IntegrationId = ? AND Definition = ? AND Minute >= ? AND Minute < ?`, columns))
+		args = append(args, sl.Key, def, liveFrom, mcov.Until)
+	}
+	return parts, args, true
+}
+
+// RolledMemberCounts returns, per member service of a slice, the distinct
+// traces of the slice it took part in over [from, to] and how many of them
+// failed, from the rollups: what ServiceTraceCountsFiltered reads from
+// spans. ok is false when the rollups do not cover the window
+// (rolledMemberParts), and the caller reads spans.
+func (s *Store) RolledMemberCounts(ctx context.Context, sl IntegrationSlice, from, to time.Time) (map[string][2]uint64, bool, error) {
+	traces, errors, ok, err := s.rolledUniqMaps(ctx, sl, from, to, "MemberTraces", "MemberErrorTraces")
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	out := make(map[string][2]uint64, len(traces))
+	for svc, n := range traces {
+		out[svc] = [2]uint64{n, errors[svc]}
+	}
+	return out, true, nil
+}
+
+// RolledEdges returns the calls between a slice's members over [from,
+// to] (a parent span in one member, its child in another) with the
+// slice's traces that made each and those where either side failed, from
+// the rollups: what ServiceEdges reads from spans, busiest first. ok is
+// false when the rollups do not cover the window, and the caller reads
+// spans.
+func (s *Store) RolledEdges(ctx context.Context, sl IntegrationSlice, from, to time.Time) ([]ServiceEdgeRow, bool, error) {
+	traces, errors, ok, err := s.rolledUniqMaps(ctx, sl, from, to, "EdgeTraces", "EdgeErrorTraces")
+	if err != nil || !ok {
+		return nil, ok, err
+	}
+	out := make([]ServiceEdgeRow, 0, len(traces))
+	for key, n := range traces {
+		src, dst, found := strings.Cut(key, "\x1f")
+		if !found {
+			continue
+		}
+		out = append(out, ServiceEdgeRow{Source: src, Target: dst, TraceCount: n, ErrorCount: errors[key]})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].TraceCount != out[j].TraceCount {
+			return out[i].TraceCount > out[j].TraceCount
+		}
+		return out[i].Source+out[i].Target < out[j].Source+out[j].Target
+	})
+	return out, true, nil
+}
+
+// rolledUniqMaps merges two uniqMap columns of a slice's rollup rows over
+// the window (rolledMemberParts).
+func (s *Store) rolledUniqMaps(ctx context.Context, sl IntegrationSlice, from, to time.Time, col, errCol string) (map[string]uint64, map[string]uint64, bool, error) {
+	parts, args, ok := rolledMemberParts(sl, from, to, col+" AS t, "+errCol+" AS e")
+	if !ok {
+		return nil, nil, false, nil
+	}
+	var traces, errors map[string]uint64
+	err := s.conn.QueryRow(ctx, `
+		SELECT uniqMapMerge(t), uniqMapMerge(e)
+		FROM (`+strings.Join(parts, "\n\t\t    UNION ALL")+`
+		)`, args...).Scan(&traces, &errors)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("rolled %s: %w", col, err)
+	}
+	return traces, errors, true, nil
+}

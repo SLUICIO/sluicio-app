@@ -32,7 +32,7 @@ export function completionTitle(s: TraceCompletionStatus): string {
     case "delayed":
       return `${s.rule_name}: ${s.reached} of ${s.stages} stages reached, past the timeout.${where}`;
     default:
-      return `${s.rule_name}: this message never emitted the rule's start span, so the rule does not follow it.`;
+      return `${s.rule_name}: the rule does not follow this message: it never emitted the rule's start span, or its environment is not one the rule covers.`;
   }
 }
 

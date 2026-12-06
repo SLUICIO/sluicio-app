@@ -30,6 +30,14 @@ type ServiceFacet struct {
 	// false for built-in code-defined facets. Custom facets never auto-match
 	// (MatchFn is nil/false) — they're applied to services via overrides.
 	Custom bool
+	// WholeWindow is true for a facet that fires on something being
+	// ABSENT (Worker: Internal spans and no I/O). The facet pass mostly
+	// profiles only what arrived since its previous run, and a quarter
+	// hour without I/O says nothing about a service that does its I/O at
+	// night; stored facets are never removed on absence, so a wrong one
+	// would stick until retention. Such facets are decided only by the
+	// periodic pass over the whole evidence window.
+	WholeWindow bool
 }
 
 // AttrRequirement is one (key=value) span-attribute pair Sluicio must
@@ -483,6 +491,7 @@ func worker() ServiceFacet {
 		Slug:        "worker",
 		Name:        "Worker",
 		Description: "Background services with only Internal-kind work and no observed I/O boundaries.",
+		WholeWindow: true,
 		Match: MatchSpec{
 			SpanKinds: []string{"Internal"},
 			Note:      "and no file / queue / stream / http / db / email I/O spans",

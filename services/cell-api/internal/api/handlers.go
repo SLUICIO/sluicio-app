@@ -952,10 +952,13 @@ func (h *Handlers) grantedIntegrationsForSignal(r *http.Request, sig identity.Si
 // broker is `rabbitmq.queue.name` on every data point - so its slice of
 // those signals is as much its own as its messages are. The read is
 // scoped to that slice and nothing else: the member services, narrowed
-// by the integration's conditions. A condition the signal does not carry
-// matches nothing, so a flow told apart only by span attributes still
-// reaches no logs or metrics, which is the case the old rule was right
-// about.
+// by the integration's conditions. On metrics and traceless logs a
+// condition on a key the record lacks is skipped, so a service only this
+// integration has reaches its own metrics; but on a service another
+// integration shares, only records carrying one of the keys the conditions
+// name reach the reader (SplitOnlyOnShared), so a flow told apart only by
+// span attributes still reaches none of the shared service's metrics or
+// logs, which is the case the old rule was right about.
 //
 // Fails CLOSED. If the members or the conditions cannot be loaded the
 // read is empty: without the conditions the scope would be the member
@@ -993,7 +996,12 @@ func (h *Handlers) integrationSliceScope(r *http.Request, service string, sig id
 		h.Logger.Warn("integration slice: scope failed", "err", err, "integration", id)
 		return empty, nil, true
 	}
-	return applyAllowlist(service, svcs, svcs, true), groups, true
+	shared, err := h.sharedMembers(r.Context(), id, members)
+	if err != nil {
+		h.Logger.Warn("integration slice: shared members failed", "err", err, "integration", id)
+		return empty, nil, true
+	}
+	return applyAllowlist(service, svcs, svcs, true), SplitOnlyOnShared(groups, members, shared), true
 }
 
 // resolveSignalRead is the access decision for a metrics or logs read:
@@ -2421,14 +2429,12 @@ func (h *Handlers) errorAcks(ctx context.Context, orgID uuid.UUID) map[string]er
 // service, including ones the reader has no access to. Counting over the
 // integration's own predicate is the same fix as #27 and #28, applied to
 // the error path.
-func (h *Handlers) openErrorsInScope(ctx context.Context, orgID uuid.UUID, members []string, groups [][]store.LogAttrFilter) map[string]bool {
+func (h *Handlers) openErrorsInScope(ctx context.Context, orgID uuid.UUID, slice store.IntegrationSlice) map[string]bool {
 	out := map[string]bool{}
-	if len(members) == 0 {
+	if len(slice.Services) == 0 {
 		return out
 	}
-	to := time.Now().UTC()
-	from := to.Add(-openErrorLookback)
-	stats, err := h.Store.ErrorTraceStatsScoped(ctx, members, from, to, groups)
+	stats, err := h.Store.RecentErrorTraceStatsScoped(ctx, slice, openErrorLookback)
 	if err != nil {
 		h.Logger.Warn("scoped open-error scan failed; omitting persisted errors", "err", err)
 		return out
@@ -2449,9 +2455,7 @@ func (h *Handlers) openErrorsInScope(ctx context.Context, orgID uuid.UUID, membe
 }
 
 func (h *Handlers) openErrorServices(ctx context.Context, orgID uuid.UUID) map[string]bool {
-	to := time.Now().UTC()
-	from := to.Add(-openErrorLookback)
-	stats, err := h.Store.ErrorTraceStatsByService(ctx, from, to)
+	stats, err := h.Store.RecentErrorTraceStats(ctx, openErrorLookback)
 	if err != nil {
 		h.Logger.Warn("open-error services scan failed; status omits persisted errors", "err", err)
 		return map[string]bool{}
@@ -2481,9 +2485,7 @@ func (h *Handlers) openErrorServices(ctx context.Context, orgID uuid.UUID) map[s
 // acknowledgement logic for exactly one service so the health pill, the
 // Errors page, and the service's health-check view all agree.
 func (h *Handlers) openErrorCount(ctx context.Context, orgID uuid.UUID, service string) uint64 {
-	to := time.Now().UTC()
-	from := to.Add(-openErrorLookback)
-	stats, err := h.Store.ErrorTraceStatsByService(ctx, from, to)
+	stats, err := h.Store.RecentErrorTraceStats(ctx, openErrorLookback)
 	if err != nil {
 		h.Logger.Warn("open-error count scan failed; status omits persisted errors", "err", err, "service", service)
 		return 0
@@ -2771,6 +2773,29 @@ func (h *Handlers) sliceStats(ctx context.Context, slices []store.IntegrationSli
 	return stats
 }
 
+// sliceStatsShared is sliceStats answered from the read another viewer of
+// the list or the dashboard made, when there is one (see
+// store.SliceTraceStatsShared). Only for showing numbers: readers that act
+// on them use sliceStats.
+//
+// errorsOnly reads only the error side (open errors, the newest one), as
+// for sliceStats.
+func (h *Handlers) sliceStatsShared(ctx context.Context, slices []store.IntegrationSlice, from, to time.Time, acks map[string]erroracks.Ack, errorsOnly bool) map[string]store.SliceStat {
+	if len(slices) == 0 {
+		return map[string]store.SliceStat{}
+	}
+	acked := make(map[string]time.Time, len(acks))
+	for name, a := range acks {
+		acked[name] = a.AcknowledgedUntil
+	}
+	stats, err := h.Store.SliceTraceStatsShared(ctx, slices, store.SliceQuery{From: from, To: to, AckedUntil: acked, ErrorsOnly: errorsOnly})
+	if err != nil {
+		h.Logger.Warn("integration slice stats failed; slice status reads from members", "err", err, "slices", len(slices))
+		return nil
+	}
+	return stats
+}
+
 // statusWithDelays folds trace-completion delays into an integration's
 // aggregate status. A missed SLA is a failure, so any open delay pulls
 // an otherwise-healthy integration to "errors". It never downgrades
@@ -2903,18 +2928,39 @@ func (h *Handlers) classifyServiceFacetsBulk(ctx context.Context, services []str
 // Auto only. Manual overrides live in their own table and are layered
 // on at read time — persisting them here would duplicate a decision a
 // human already made and let the two copies drift.
-func (h *Handlers) DetectServiceFacets(ctx context.Context, orgID uuid.UUID, services []string, from, to time.Time) map[string][]string {
+//
+// partial says the window is only what arrived since the previous pass,
+// not the whole evidence window; facets that fire on absence
+// (servicetypes.ServiceFacet.WholeWindow) are then left out, because a
+// short window cannot show that something never happens.
+func (h *Handlers) DetectServiceFacets(ctx context.Context, orgID uuid.UUID, services []string, from, to time.Time, partial bool) map[string][]string {
 	refs := h.classifyServiceFacetsBulk(withOrg(ctx, orgID), services, TimeRange{From: from, To: to})
+	skip := h.wholeWindowFacets(ctx, orgID, partial)
 	out := make(map[string][]string, len(refs))
 	for svc, list := range refs {
 		slugs := make([]string, 0, len(list))
 		for _, f := range list {
-			if f.Source == FacetSourceManual {
+			if f.Source == FacetSourceManual || skip[f.Slug] {
 				continue
 			}
 			slugs = append(slugs, f.Slug)
 		}
 		out[svc] = slugs
+	}
+	return out
+}
+
+// wholeWindowFacets is the set of facet slugs a partial pass must not
+// decide, empty for a pass over the whole evidence window.
+func (h *Handlers) wholeWindowFacets(ctx context.Context, orgID uuid.UUID, partial bool) map[string]bool {
+	out := map[string]bool{}
+	if !partial {
+		return out
+	}
+	for _, f := range h.mergedFacets(withOrg(ctx, orgID), orgID) {
+		if f.WholeWindow {
+			out[f.Slug] = true
+		}
 	}
 	return out
 }

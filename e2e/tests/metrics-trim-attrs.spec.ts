@@ -30,9 +30,11 @@ test.describe("Metrics report — attribute breakdown + attribute-scoped trim", 
     test.skip(!metric, "no metric with datapoint attributes in the window");
 
     // 1. The report lists the attribute breakdown on expand.
-    await page.goto("/settings?tab=reports");
+    await page.goto("/usage");
     // The seeder spreads metric points over days — use the 7d window.
     await page.locator("select.toolbar__select").last().selectOption("7d");
+    // The unused-metric list is in the Metrics blade.
+    await page.getByRole("button", { name: "Metrics details" }).click();
     const row = page.getByRole("cell", { name: new RegExp(metric.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) }).first();
     // The metric may sit below the first render page or be used by rules
     // (the report shows unused metrics only) — fall back to the panel-only
@@ -45,6 +47,9 @@ test.describe("Metrics report — attribute breakdown + attribute-scoped trim", 
 
     // 2. The trim panel: open attrs on the metric, pick a value, and the
     //    generated config gains a datapoint condition.
+    // Close the Metrics blade: its backdrop covers the page's own buttons.
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: /^Metrics · / })).toHaveCount(0);
     await page.getByRole("button", { name: /Trim ingestion/ }).first().click();
     const panel = page.locator(".card", { hasText: "Trim ingestion" });
     await panel.getByPlaceholder("Filter metrics…").fill(metric);

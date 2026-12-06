@@ -102,7 +102,7 @@ func zeroTime() time.Time { return time.Time{} }
 // found: the Logs page 500'd the first time an integration used all.
 func TestRequireAllOnLogsAsksAboutSpans(t *testing.T) {
 	sql, _ := attrGroupsClause("LogAttributes", twoRules(true), subtreeFrom, subtreeTo)
-	gate := sql[strings.Index(sql, "TraceId IN ("):]
+	gate := withoutTraceless(sql[strings.Index(sql, "TraceId IN ("):])
 	if strings.Contains(gate, "LogAttributes") {
 		t.Errorf("the gate reads traces, so it cannot mention LogAttributes:\n%s", gate)
 	}

@@ -97,7 +97,12 @@ export default function HealthCheckResultDrawer({
     };
 
     if (kind === "metric" && rule && rule.spec?.metric_name) {
-      api.previewAlertRule(rule.spec, rule.service_name || undefined).then(done(setMetric)).catch(fail);
+      // The check's own scope: an integration-bound check previewed
+      // without its integration read every visible service.
+      api
+        .previewAlertRule(rule.spec, rule.service_name || undefined, rule.integration_id || undefined, rule.system_id || undefined)
+        .then(done(setMetric))
+        .catch(fail);
     } else if (kind === "metric") {
       // A metric check with no metric_name can't be previewed (the backend
       // rejects it) — show it without a live value rather than 400ing.
@@ -239,7 +244,12 @@ function badgeFor(kind: Kind): string {
 
 function MetricEvidence({ rule, preview }: { rule: AlertRule; preview: AlertPreview | null }) {
   if (!preview || !preview.has_data) {
-    return <div className="muted" style={{ fontSize: 13 }}>No metric data in the current window.</div>;
+    return (
+      <div className="muted" style={{ fontSize: 13 }}>
+        No metric data in the current window.
+        {preview?.no_data_reason ? ` ${preview.no_data_reason}` : ""}
+      </div>
+    );
   }
   const sp = rule.spec;
   const op = OP_GLYPH[sp.operator] ?? sp.operator;

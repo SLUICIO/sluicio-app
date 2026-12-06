@@ -27,7 +27,7 @@ import GroupRollup from "../groups/GroupRollup";
 import AlertBuilder from "./AlertBuilder";
 import MetricRow from "./MetricRow";
 import MetricsDrawer from "./MetricsDrawer";
-import TrimIngestionPanel from "./TrimIngestionPanel";
+import TrimIngestionModal from "./TrimIngestionModal";
 import { formatNumber } from "../../lib/format";
 import { useTimeWindow } from "../../lib/useTimeWindow";
 
@@ -637,7 +637,7 @@ export default function MetricsExplorer({
       </div>
 
       {trimOpen && (
-        <TrimIngestionPanel
+        <TrimIngestionModal
           window={windowVal}
           onClose={() => setTrimOpen(false)}
         />

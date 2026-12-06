@@ -51,13 +51,24 @@ export interface SpanInput {
   traceId?: string;
 }
 
-// Builds an ExportTraceServiceRequest with one resource (service.name)
-// carrying `spans`, each as its own root span/trace unless it names a
-// traceId of its own.
-export function encodeTraceExport(service: string, spans: SpanInput[]): Buffer {
-  // ResourceSpans.resource(1) → Resource{attributes(1): KeyValue} — two
-  // nesting levels: the Resource message itself, then its field slot.
-  const resource = lenDelim(1, lenDelim(1, kvString("service.name", service)));
+// Resource{attributes(1): KeyValue}, service.name first, wrapped in the
+// resource field (1) of ResourceSpans / ResourceMetrics.
+function encodeResource(service: string, resourceAttrs: Record<string, string>): Uint8Array {
+  const attrs = [lenDelim(1, kvString("service.name", service))];
+  for (const [k, v] of Object.entries(resourceAttrs)) attrs.push(lenDelim(1, kvString(k, v)));
+  return lenDelim(1, Buffer.concat(attrs));
+}
+
+// Builds an ExportTraceServiceRequest with one resource (service.name,
+// plus any resourceAttrs such as deployment.environment) carrying
+// `spans`, each as its own root span/trace unless it names a traceId of
+// its own.
+export function encodeTraceExport(
+  service: string,
+  spans: SpanInput[],
+  resourceAttrs: Record<string, string> = {},
+): Buffer {
+  const resource = encodeResource(service, resourceAttrs);
   const encoded = spans.map((s) => {
     const at = BigInt(s.atMs ?? Date.now()) * 1_000_000n;
     const parts: Uint8Array[] = [
@@ -80,4 +91,36 @@ export function encodeTraceExport(service: string, spans: SpanInput[]): Buffer {
   const scopeSpans = lenDelim(2, Buffer.concat([lenDelim(1, str(1, "e2e-otlp")), ...encoded]));
   const resourceSpans = lenDelim(1, Buffer.concat([resource, scopeSpans]));
   return Buffer.from(resourceSpans);
+}
+
+export interface GaugePointInput {
+  name: string;
+  value: number;
+  attrs?: Record<string, string>;
+  /** epoch ms; defaults to now */
+  atMs?: number;
+}
+
+// Builds an ExportMetricsServiceRequest with one resource carrying one
+// gauge per point. Field numbers follow metrics/v1/metrics.proto:
+// ResourceMetrics{resource=1, scope_metrics=2}, ScopeMetrics{scope=1,
+// metrics=2}, Metric{name=1, gauge=5}, Gauge{data_points=1},
+// NumberDataPoint{time_unix_nano=3, as_double=4, attributes=7}.
+export function encodeGaugeExport(
+  service: string,
+  points: GaugePointInput[],
+  resourceAttrs: Record<string, string> = {},
+): Buffer {
+  const resource = encodeResource(service, resourceAttrs);
+  const metrics = points.map((p) => {
+    const at = BigInt(p.atMs ?? Date.now()) * 1_000_000n;
+    const v = Buffer.alloc(8);
+    v.writeDoubleLE(p.value);
+    const dp: Uint8Array[] = [fixed64(3, at), Buffer.concat([Buffer.from(tag(4, 1)), v])];
+    for (const [k, val] of Object.entries(p.attrs ?? {})) dp.push(lenDelim(7, kvString(k, val)));
+    const gauge = lenDelim(5, lenDelim(1, Buffer.concat(dp)));
+    return lenDelim(2, Buffer.concat([str(1, p.name), gauge]));
+  });
+  const scopeMetrics = lenDelim(2, Buffer.concat([lenDelim(1, str(1, "e2e-otlp")), ...metrics]));
+  return Buffer.from(lenDelim(1, Buffer.concat([resource, scopeMetrics])));
 }

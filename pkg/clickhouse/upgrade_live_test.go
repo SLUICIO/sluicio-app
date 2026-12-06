@@ -76,8 +76,63 @@ func TestReadsAcrossUpgrade(t *testing.T) {
 		VALUES (now64(9), 'old', 's', 'op', 'svc', 'Error', 'o')`); err != nil {
 		t.Fatal(err)
 	}
+	// A span that names its environment on the record only, read through
+	// the column 0013 materializes from it.
+	if err := conn.Exec(ctx, `INSERT INTO traces (Timestamp, TraceId, SpanId, SpanName, ServiceName, StatusCode, OrganizationId, SpanAttributes)
+		VALUES (now64(9), 'old-env', 's', 'op', 'svc', 'Ok', 'o', map('deployment.environment', 'staging'))`); err != nil {
+		t.Fatal(err)
+	}
+	for ; i < len(files) && files[i] < "0017"; i++ {
+		apply(files[i])
+	}
+	// Rollup rows written before 0017 added the newest error per service.
+	for _, q := range []string{
+		`INSERT INTO integration_hourly (OrganizationId, IntegrationId, Definition, Environment, Hour, Spans, BuiltAt) VALUES ('o', 'i', 'd', '', toStartOfHour(now()), 1, now64(3))`,
+		`INSERT INTO integration_minutely (OrganizationId, IntegrationId, Definition, Environment, Minute, Spans, BuiltAt) VALUES ('o', 'i', 'd', '', toStartOfMinute(now()), 1, now64(3))`,
+	} {
+		if err := conn.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for ; i < len(files); i++ {
 		apply(files[i])
+	}
+
+	// Read the way cell-api's open errors read them: no errors, no failure.
+	var rolledErrs uint64
+	if err := conn.QueryRow(ctx, `
+		SELECT count() FROM (
+		    SELECT ServiceErrors AS m FROM integration_hourly FINAL WHERE IntegrationId = 'i'
+		    UNION ALL SELECT ServiceErrors AS m FROM integration_minutely FINAL WHERE IntegrationId = 'i'
+		) ARRAY JOIN mapKeys(m) AS svc, mapValues(m) AS at`).Scan(&rolledErrs); err != nil {
+		t.Fatalf("old rollup rows are unreadable through ServiceErrors: %v", err)
+	}
+	if rolledErrs != 0 {
+		t.Errorf("old rollup rows read as %d errors", rolledErrs)
+	}
+	// 0019 copied them into tables with a finer index.
+	for _, table := range []string{"integration_hourly", "integration_minutely"} {
+		var n uint64
+		var engine string
+		if err := conn.QueryRow(ctx, "SELECT (SELECT count() FROM "+table+" WHERE IntegrationId = 'i'), (SELECT engine_full FROM system.tables WHERE database = currentDatabase() AND name = '"+table+"')").Scan(&n, &engine); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 || !strings.Contains(engine, "index_granularity = 256") {
+			t.Errorf("%s after 0019: %d rows, engine %s", table, n, engine)
+		}
+	}
+	// And the way the member list (0018) and the flow graph (0020) read
+	// them: empty, no failure.
+	var members, memberErrs map[string]uint64
+	if err := conn.QueryRow(ctx, `
+		SELECT uniqMapMerge(t), uniqMapMerge(e) FROM (
+		    SELECT MemberTraces AS t, EdgeTraces AS e FROM integration_hourly FINAL WHERE IntegrationId = 'i'
+		    UNION ALL SELECT MemberTraces AS t, EdgeTraces AS e FROM integration_minutely FINAL WHERE IntegrationId = 'i'
+		)`).Scan(&members, &memberErrs); err != nil {
+		t.Fatalf("old rollup rows are unreadable through MemberTraces: %v", err)
+	}
+	if len(members) != 0 || len(memberErrs) != 0 {
+		t.Errorf("old rollup rows read as members %v, %v", members, memberErrs)
 	}
 
 	var typ, msg, env string
@@ -86,5 +141,12 @@ func TestReadsAcrossUpgrade(t *testing.T) {
 	}
 	if typ != "" || msg != "" || env != "" {
 		t.Errorf("old row: %q %q %q", typ, msg, env)
+	}
+	var recEnv string
+	if err := conn.QueryRow(ctx, `SELECT RecordEnvironment FROM traces WHERE TraceId = 'old-env'`).Scan(&recEnv); err != nil {
+		t.Fatalf("an old row is unreadable through RecordEnvironment: %v", err)
+	}
+	if recEnv != "staging" {
+		t.Errorf("old row's record environment: %q", recEnv)
 	}
 }

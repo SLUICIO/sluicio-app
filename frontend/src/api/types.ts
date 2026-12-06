@@ -37,7 +37,7 @@ export interface UsageVolumeResponse {
   services: UsageVolumeService[];
 }
 
-// Usage report (Settings → Reports): how much ingested data is actually
+// Usage report (the Usage page): how much ingested data is actually
 // watched by alert rules, and what the unused share costs in storage.
 export interface UsageServiceRow {
   service_name: string;
@@ -2449,6 +2449,10 @@ export interface AlertPreview {
   // where more than one series means the pick is arbitrary. Absent for
   // every other aggregation, and absent when the count query failed.
   series?: number;
+  // Why a check on an integration reads nothing, when the cause is its
+  // scope (the members never report the metric, or the integration's
+  // conditions exclude every point) rather than a quiet window.
+  no_data_reason?: string;
 }
 
 // AlertPreviewGroup is one split-by value's reading in a preview.
@@ -2588,6 +2592,9 @@ export interface TraceCompletionRule {
   timeout_seconds: number;
   lookback_seconds: number;
   channel_ids: string[];
+  /** The messages it follows: "each" environment's, or "only" the listed ones'. */
+  environment_mode?: "each" | "only";
+  environments?: string[];
   created_at: string;
   updated_at: string;
   /** Where a delayed trace is sent: its own channels or the profile. On the list only. */
@@ -2608,6 +2615,8 @@ export interface TraceCompletionRuleInput {
   timeout_seconds?: number;
   lookback_seconds?: number;
   channel_ids: string[];
+  environment_mode?: "each" | "only";
+  environments?: string[];
 }
 
 export interface TraceCompletionCounts {

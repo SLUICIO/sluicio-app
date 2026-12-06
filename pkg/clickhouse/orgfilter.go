@@ -11,8 +11,10 @@ import (
 )
 
 // orgFilteredTables carry OrganizationId and must be tenant-scoped on
-// every read.
-var orgFilteredTables = []string{"traces", "logs", "metrics"}
+// every read. integration_hourly and integration_minutely are cell-api's
+// rollups of an integration's traces: derived from them, and filtered the
+// same way.
+var orgFilteredTables = []string{"traces", "logs", "metrics", "integration_hourly", "integration_minutely"}
 
 // WithOrgFilter returns a context that constrains EVERY ClickHouse read
 // of the telemetry tables (traces/logs/metrics) to a single organization,
@@ -72,7 +74,18 @@ func WithTableFilters(ctx context.Context, org string, extra func(table string) 
 		return ctx
 	}
 	val := "{" + strings.Join(parts, ",") + "}"
-	return clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
+	ctx = context.WithValue(ctx, tableFilterKey{}, val)
+	return withSettings(ctx, clickhouse.Settings{
 		"additional_table_filters": val,
-	}))
+	})
+}
+
+type tableFilterKey struct{}
+
+// TableFilterKey is the telemetry filter ctx carries, "" for none. A
+// cache of a read's answer is kept per key, so an answer read for one
+// organization or environment is never handed to another.
+func TableFilterKey(ctx context.Context) string {
+	v, _ := ctx.Value(tableFilterKey{}).(string)
+	return v
 }

@@ -1355,41 +1355,65 @@ test.describe("RBAC — MCP surface", () => {
 // services under it, which is what kept every sibling integration on a
 // shared runtime reachable.
 test.describe("RBAC — attach before telemetry", () => {
+  // A viewer of its own. It used to borrow the shared viewer, whose
+  // account five other tests provision at the same moment; while users
+  // were not unique by email (0119) that race minted twins, the team
+  // landed on one and sign-in found another, and the list came back
+  // empty. The server no longer allows twins, and this test no longer
+  // shares an account with anything that runs beside it.
+  const PRETEL_EMAIL = "e2e-pretel-viewer@sluicio.local";
+  const PRETEL_PASSWORD = "e2e-pretel-viewer-pw1";
+
   test("group attached to a service-less integration sees that integration", async ({ page, browser }) => {
     await logIn(page);
     const admin = page.request;
-    await ensureViewer(admin);
-    const gid = (
-      await (
-        await admin.post("/api/v1/settings/groups", {
-          data: { slug: `e2e-pretel-${Date.now().toString(36)}`, name: "E2E PreTelemetry" },
-        })
-      ).json()
-    ).id;
+    const stamp = Date.now().toString(36);
+    const add = await admin.post("/api/v1/settings/members", {
+      data: { email: PRETEL_EMAIL, name: "E2E PreTel Viewer", password: PRETEL_PASSWORD, role: "viewer" },
+    });
+    if (!add.ok() && add.status() !== 409) throw new Error(`provision pretel viewer: ${add.status()}`);
     const members = await (await admin.get("/api/v1/settings/members")).json();
     const uid = (members.members ?? []).find(
-      (m: { user: { email: string; id: string } }) => m.user.email === VIEWER_EMAIL,
+      (m: { user: { email: string; id: string } }) => m.user.email === PRETEL_EMAIL,
     )?.user.id;
-    await admin.post(`/api/v1/settings/groups/${gid}/members`, { data: { user_id: uid, role: "viewer" } });
+    expect(uid, "pretel viewer user id").toBeTruthy();
 
-    const mk = await admin.post("/api/v1/integrations", {
-      data: { slug: `e2e-pretel-integ-${Date.now().toString(36)}`, name: "E2E PreTel Integ", matchers: [] },
+    const grp = await admin.post("/api/v1/settings/groups", {
+      data: { slug: `e2e-pretel-${stamp}`, name: "E2E PreTelemetry" },
     });
-    const integID = (await mk.json()).integration?.id ?? (await mk.json()).id;
-    expect((await admin.put(`/api/v1/integrations/${integID}/groups`, { data: { group_ids: [gid] } })).ok()).toBeTruthy();
+    expect(grp.ok()).toBeTruthy();
+    const gid = (await grp.json()).id;
+    const mk = await admin.post("/api/v1/integrations", {
+      data: { slug: `e2e-pretel-integ-${stamp}`, name: "E2E PreTel Integ", matchers: [] },
+    });
+    expect(mk.ok()).toBeTruthy();
+    const integID = (await mk.json()).integration.id as string;
 
-    const viewer = await viewerContext(browser);
-    const seen = (await (await viewer.request.get("/api/v1/integrations?range=30d")).json()).integrations ?? [];
-    expect(seen.map((i: { id: string }) => i.id)).toContain(integID);
+    try {
+      expect(
+        (await admin.post(`/api/v1/settings/groups/${gid}/members`, { data: { user_id: uid, role: "viewer" } })).ok(),
+      ).toBeTruthy();
+      expect((await admin.put(`/api/v1/integrations/${integID}/groups`, { data: { group_ids: [gid] } })).ok()).toBeTruthy();
 
-    // Granted the integration, not the services beneath it. With no
-    // telemetry there are none yet, so the assertion that carries weight
-    // is that the grant did not become a service grant on the way in.
-    const svcs = (await (await viewer.request.get("/api/v1/services?range=30d")).json()).services ?? [];
-    expect(svcs.length).toBe(0);
-    await viewer.context().close();
+      const viewer = await (await browser.newContext()).newPage();
+      await logIn(viewer, PRETEL_EMAIL, PRETEL_PASSWORD);
+      const list = await viewer.request.get("/api/v1/integrations?range=30d");
+      expect(list.ok()).toBeTruthy();
+      const seen = (await list.json()).integrations ?? [];
+      expect(seen.map((i: { id: string }) => i.id)).toContain(integID);
 
-    await admin.delete(`/api/v1/integrations/${integID}`);
-    await admin.delete(`/api/v1/settings/groups/${gid}`);
+      // Granted the integration, not the services beneath it. With no
+      // telemetry there are none yet, so the assertion that carries weight
+      // is that the grant did not become a service grant on the way in.
+      const svcs = await viewer.request.get("/api/v1/services?range=30d");
+      expect(svcs.ok()).toBeTruthy();
+      expect((await svcs.json()).services ?? []).toHaveLength(0);
+      await viewer.context().close();
+    } finally {
+      // The team goes with the test, so a later run's viewer is in no
+      // team but its own.
+      await admin.delete(`/api/v1/integrations/${integID}`);
+      await admin.delete(`/api/v1/settings/groups/${gid}`);
+    }
   });
 });

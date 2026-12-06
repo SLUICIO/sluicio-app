@@ -13,59 +13,37 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useCanOpenServices } from "../lib/useNavigationReach";
-import {
-  Link,
-  useNavigate,
-  useParams,
-  useSearchParams,
-} from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import ErrorBreakdown from "../components/ErrorBreakdown";
 import IntegrationFlow from "../components/IntegrationFlow";
-import IntegrationPageHeader from "../components/IntegrationPageHeader";
 import IntegrationServicesGuide from "../components/IntegrationServicesGuide";
-import IntegrationTabs from "../components/IntegrationTabs";
-import CloneIntegrationButton from "../components/integrations/CloneIntegrationButton";
-import { integrationProblemCount } from "../lib/integrationHealth";
 import ServiceInspector from "../components/ServiceInspector";
-import TagChip from "../components/tags/TagChip";
-import TagPicker from "../components/tags/TagPicker";
 import type {
-  CreateTagRequest,
   FlowResponse,
   ServiceStatus,
   IntegrationDetail,
   ServiceDetailResponse,
   ServiceWidgetsResponse,
-  Tag,
   WidgetResult,
 } from "../api/types";
 import { formatNumber } from "../lib/format";
-import { useBreadcrumbLeaf } from "../lib/breadcrumb";
-import { integrationDeleteConfirm } from "../lib/deleteConfirm";
-import { useCurrentUser } from "../lib/useCurrentUser";
+import { useIntegrationPage } from "../lib/integrationPage";
 import { usePageTitle } from "../lib/usePageTitle";
 import { traceStatesByService, traceSummaryLine } from "../lib/traceNodeVisual";
 import { useTimeWindow } from "../lib/useTimeWindow";
 import { useAutoRefresh } from "../lib/autoRefresh";
 
 export default function IntegrationDetailPage() {
-  const { id = "" } = useParams();
-  const navigate = useNavigate();
+  // The layout reads the integration (and keeps it fresh) and draws the
+  // header and the tabs; this tab reads its flow.
+  const { id, detail: data } = useIntegrationPage();
   // ?trace=<id> projects one message onto the flow graph (issue #15).
   // It lives in the URL rather than in component state so the answer can
   // be pasted into a ticket and reopened exactly as it was seen.
   const [searchParams, setSearchParams] = useSearchParams();
   const traceParam = (searchParams.get("trace") ?? "").trim();
   const [windowVal] = useTimeWindow();
-  const { can } = useCurrentUser();
-  const [data, setData] = useState<IntegrationDetail | null>(null);
-  // Scoped manage (RBAC v2): the server says whether THIS integration is
-  // manageable by the caller (org editors always; group-editors only when
-  // every member service is in their managed scope).
-  const canWrite = data?.can_manage ?? can("integration.write");
-  const canDelete =
-    canWrite && (can("integration.delete") || (data?.can_manage ?? false));
   const [flow, setFlow] = useState<FlowResponse | null>(null);
   // Set by the "show historical shape" button. Kept in state rather than
   // fetched inline so a refresh keeps showing what the reader asked for,
@@ -74,21 +52,12 @@ export default function IntegrationDetailPage() {
   useEffect(() => {
     setShowHistorical(false);
   }, [windowVal]);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-
   // Currently-delayed message count for the metric strip. Polled
   // every 30s so the dashboard tile reflects what's actually open
   // right now, not a stale snapshot from page load. Distinct from
   // `error_message_count` — a delayed trace hasn't failed, it just
   // hasn't delivered within its SLA.
   const [delayedCount, setDelayedCount] = useState<number | null>(null);
-
-  // Tags — the org vocabulary plus this integration's current tag
-  // ids. We keep them separate so the picker can show every option
-  // while we drive attachments through the API.
-  const [allTags, setAllTags] = useState<Tag[]>([]);
-  const [tagsLoading, setTagsLoading] = useState(false);
 
   // Inspector state — the currently-selected service in the flow.
   const [selectedService, setSelectedService] = useState<string | null>(null);
@@ -106,18 +75,9 @@ export default function IntegrationDetailPage() {
     [flow?.trace?.nodes],
   );
 
-  // quiet: an auto-refresh of the same view. No loading state, and a
-  // failed read keeps what is on screen rather than blanking it.
+  // quiet: an auto-refresh of the same view; a failed read keeps what is
+  // on screen rather than blanking it.
   const refresh = (quiet = false) => {
-    if (!quiet) {
-      setLoading(true);
-      setError(null);
-    }
-    api
-      .getIntegration(id, windowVal)
-      .then(setData)
-      .catch((e) => !quiet && setError(String(e.message ?? e)))
-      .finally(() => !quiet && setLoading(false));
     api
       // ?trace= projects one message onto the graph (issue #15). Read
       // from the URL so the view is linkable straight into a ticket.
@@ -128,45 +88,6 @@ export default function IntegrationDetailPage() {
       .integrationFlow(id, windowVal, traceParam || undefined, showHistorical)
       .then(setFlow)
       .catch(() => !quiet && setFlow(null));
-    if (quiet) return;
-    api
-      .listTags()
-      .then((d) => setAllTags(d.tags ?? []))
-      .catch(() => setAllTags([]));
-  };
-
-  // applyTagSelection diffs the picker's selectedIds against the
-  // currently-attached tags and fires attach/detach calls only for
-  // what changed. Refresh after so the new chips reflect server state.
-  const applyTagSelection = async (nextIds: string[]) => {
-    if (!data) return;
-    const currentIds = (data.tags ?? []).map((t) => t.id);
-    const toAdd = nextIds.filter((x) => !currentIds.includes(x));
-    const toRemove = currentIds.filter((x) => !nextIds.includes(x));
-    setTagsLoading(true);
-    try {
-      await Promise.all([
-        ...toAdd.map((tid) => api.attachIntegrationTag(id, tid)),
-        ...toRemove.map((tid) => api.detachIntegrationTag(id, tid)),
-      ]);
-      // Optimistic update so the chips switch immediately; refresh
-      // confirms server state.
-      const next = allTags.filter((t) => nextIds.includes(t.id));
-      setData({ ...data, tags: next });
-    } catch (e) {
-      setError(String((e as Error).message ?? e));
-    } finally {
-      setTagsLoading(false);
-      refresh();
-    }
-  };
-
-  const createTag = async (req: CreateTagRequest): Promise<Tag> => {
-    const created = await api.createTag(req);
-    setAllTags((curr) =>
-      [...curr, created].sort((a, b) => a.name.localeCompare(b.name)),
-    );
-    return created;
   };
 
   // showHistorical belongs here: the flag is read inside refresh, so
@@ -176,7 +97,8 @@ export default function IntegrationDetailPage() {
   // every render.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => refresh(), [id, windowVal, traceParam, showHistorical]);
-  // Live state: re-read the integration and its flow on the shared cadence.
+  // Live state: re-read the flow on the shared cadence (the layout
+  // re-reads the integration).
   const tick = useAutoRefresh();
   useEffect(() => {
     if (tick > 0) refresh(true);
@@ -273,31 +195,7 @@ export default function IntegrationDetailPage() {
     // never re-run to clear the error once the answer arrived.
   }, [selectedService, windowVal, canOpenServices]);
 
-  const onDelete = async () => {
-    // Asked at click time, not page load: checks may have been added
-    // since, and the number has to match what the delete removes.
-    const checks = await api
-      .integrationDeleteImpact(id)
-      .then((r) => r.health_checks)
-      .catch(() => null);
-    if (!confirm(integrationDeleteConfirm(data?.integration.name ?? "this integration", checks))) return;
-    try {
-      await api.deleteIntegration(id);
-      navigate("/integrations");
-    } catch (e) {
-      setError(String((e as Error).message ?? e));
-    }
-  };
-
-  const integrationName = data?.integration.name;
-  // On 404 the page header (which owns the breadcrumb leaf) isn't rendered,
-  // so label the tab + breadcrumb "Not found" rather than the generic
-  // "Integration". On valid pages this mirrors the header's own leaf value.
-  const notFoundTitle = !data && !!error && /^404\b/.test(error);
-  usePageTitle(
-    notFoundTitle ? "Not found" : (integrationName ?? "Integration"),
-  );
-  useBreadcrumbLeaf(notFoundTitle ? "Not found" : (integrationName ?? null));
+  usePageTitle(data.integration.name);
 
   const stats = useMemo(() => deriveStats(data), [data]);
 
@@ -311,108 +209,8 @@ export default function IntegrationDetailPage() {
     flow !== null &&
     flow.nodes.length === 0;
 
-  // A 404 means the integration doesn't exist OR the caller can't see it —
-  // render a plain not-found state rather than the page header (which would
-  // otherwise leak the integration's name/title).
-  if (notFoundTitle) {
-    return (
-      <div
-        className="placeholder"
-        style={{ marginTop: 64, textAlign: "center" }}
-      >
-        <h2 style={{ margin: 0 }}>Integration not found</h2>
-        <p className="muted" style={{ marginTop: 8 }}>
-          It doesn't exist, or you don't have access to it.
-        </p>
-        <Link
-          to="/integrations"
-          className="btn"
-          style={{ marginTop: 16, display: "inline-block" }}
-        >
-          ← All integrations
-        </Link>
-      </div>
-    );
-  }
-
   return (
     <div className="flex flex-col gap-6">
-      <IntegrationPageHeader
-        detail={data}
-        actions={
-          data && (
-            // Runtime controls (pause/restart) intentionally omitted —
-            // Sluicio is an observability tool, not a control plane.
-            <div style={{ display: "flex", gap: 8 }}>
-              {/* "Edit integration" is NOT here: the shared header
-                  renders it on every tab, so it no longer disappears when
-                  you leave Overview. Clone is here and on Edit
-                  integration; Delete stays Overview-only. */}
-              {canWrite && <CloneIntegrationButton integrationId={id} name={data.integration.name} />}
-              {canDelete && (
-                <button type="button" className="btn" onClick={onDelete}>
-                  Delete
-                </button>
-              )}
-            </div>
-          )
-        }
-        belowStats={
-          data && (
-            <div className="mt-2 flex items-center gap-2 flex-wrap">
-              <span
-                className="muted"
-                style={{
-                  fontSize: 12,
-                  textTransform: "uppercase",
-                  letterSpacing: 0.5,
-                }}
-              >
-                tags
-              </span>
-              {canWrite ? (
-                <TagPicker
-                  available={allTags}
-                  selectedIds={(data.tags ?? []).map((t) => t.id)}
-                  onChange={applyTagSelection}
-                  onCreate={createTag}
-                  placeholder={
-                    (data.tags ?? []).length === 0 ? "Add a tag…" : "+ tag"
-                  }
-                />
-              ) : (data.tags ?? []).length === 0 ? (
-                <span className="muted" style={{ fontSize: 13 }}>
-                  none
-                </span>
-              ) : (
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                  {(data.tags ?? []).map((t) => (
-                    <TagChip key={t.id} tag={t} />
-                  ))}
-                </div>
-              )}
-              {tagsLoading && (
-                <span className="muted" style={{ fontSize: 12 }}>
-                  saving…
-                </span>
-              )}
-            </div>
-          )
-        }
-      />
-      {/* Sub-tab strip — Overview is the active tab on this page; the
-          Messages tab routes to /integrations/:id/messages. The count
-          suffix on Messages reflects total in-window traffic across
-          this integration's services. */}
-      <IntegrationTabs
-        integrationId={id}
-        messagesCount={stats.traces}
-        errorsCount={integrationProblemCount(data)}
-      />
-
-      {error && <div className="alert alert--error">{error}</div>}
-      {loading && !data && <div className="placeholder">Loading…</div>}
-
       {data && (
         <>
           {/* Metric strip */}
