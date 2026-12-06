@@ -782,6 +782,8 @@ func (h *Handlers) previewAlertRule(w http.ResponseWriter, r *http.Request) {
 	var pf policyResolution
 	// A bound integration's conditions; nil for every other scope.
 	var groups [][]store.LogAttrFilter
+	// The bound integration, so a preview that reads nothing can say why.
+	var integrationID *uuid.UUID
 	switch {
 	case req.ServiceName != "":
 		pf = h.resolveServiceFilter(r, req.ServiceName, []string{req.ServiceName})
@@ -836,6 +838,7 @@ func (h *Handlers) previewAlertRule(w http.ResponseWriter, r *http.Request) {
 			httpserver.WriteJSON(w, http.StatusOK, map[string]any{
 				"value": 0, "samples": 0, "has_data": false, "breached": false,
 				"threshold": req.Spec.Threshold, "window": TimeRange{From: from, To: to}.Window(),
+				"no_data_reason": noMembersYet,
 			})
 			return
 		}
@@ -850,6 +853,7 @@ func (h *Handlers) previewAlertRule(w http.ResponseWriter, r *http.Request) {
 		}
 		pf = h.resolveServiceFilter(r, "", svcs)
 		groups = g
+		integrationID = &id
 		// A caller who can see NONE of the members intersects down to an
 		// empty list, and an empty ServiceIn reads downstream as "no
 		// filter" — i.e. the whole cell. The ?service= path is protected
@@ -870,6 +874,9 @@ func (h *Handlers) previewAlertRule(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+
+	// The split-by branch below shadows groups with its result rows.
+	sliceGroups := groups
 
 	// Split-by preview: per-value breakdown so the builder can show
 	// exactly which values (e.g. queues) would fire and how many.
@@ -897,7 +904,7 @@ func (h *Handlers) previewAlertRule(w http.ResponseWriter, r *http.Request) {
 			}
 			out = append(out, map[string]any{"label": g.Label, "value": g.Value, "breached": gb})
 		}
-		httpserver.WriteJSON(w, http.StatusOK, map[string]any{
+		resp := map[string]any{
 			"value":        worst, // the highest split value, for the scalar banner
 			"samples":      len(groups),
 			"has_data":     len(groups) > 0,
@@ -907,7 +914,13 @@ func (h *Handlers) previewAlertRule(w http.ResponseWriter, r *http.Request) {
 			"breach_count": breachCount,
 			"groups":       out,
 			"window":       TimeRange{From: from, To: to}.Window(),
-		})
+		}
+		if len(groups) == 0 && integrationID != nil {
+			if why := h.integrationMetricNoData(r.Context(), req.Spec.MetricName, pf.ServiceIn, sliceGroups, to.Add(-metricNoDataLookback), to); why != "" {
+				resp["no_data_reason"] = why
+			}
+		}
+		httpserver.WriteJSON(w, http.StatusOK, resp)
 		return
 	}
 
@@ -928,6 +941,11 @@ func (h *Handlers) previewAlertRule(w http.ResponseWriter, r *http.Request) {
 		"breached":  breached,
 		"threshold": req.Spec.Threshold,
 		"window":    TimeRange{From: from, To: to}.Window(),
+	}
+	if samples == 0 && integrationID != nil {
+		if why := h.integrationMetricNoData(r.Context(), req.Spec.MetricName, pf.ServiceIn, groups, to.Add(-metricNoDataLookback), to); why != "" {
+			resp["no_data_reason"] = why
+		}
 	}
 	// How many series the filter left in the group. Only meaningful for
 	// the aggregations that pick one sample by timestamp — for the rest

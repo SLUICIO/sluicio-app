@@ -1230,6 +1230,9 @@ code, .mono {
 .m-preview.ok .m-preview-pip { background: var(--ok); }
 .m-preview.breach { background: var(--err-soft); color: var(--err-ink); border: 1px solid color-mix(in oklab, var(--err) 25%, transparent); }
 .m-preview.breach .m-preview-pip { background: var(--err); box-shadow: 0 0 0 4px color-mix(in oklab, var(--err) 18%, transparent); }
+/* A preview that reads nothing because of the check's scope, not a quiet window. */
+.m-preview.warn { background: var(--warn-soft); color: var(--warn-ink); border: 1px solid color-mix(in oklab, var(--warn) 25%, transparent); }
+.m-preview.warn .m-preview-pip { background: var(--warn); }
 .m-preview b { font-weight: 700; }
 .m-field { display: flex; flex-direction: column; gap: 6px; }
 .m-field-label { font: 600 11px 'Inter', sans-serif; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }

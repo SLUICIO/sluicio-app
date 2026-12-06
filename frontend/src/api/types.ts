@@ -2445,6 +2445,10 @@ export interface AlertPreview {
   // where more than one series means the pick is arbitrary. Absent for
   // every other aggregation, and absent when the count query failed.
   series?: number;
+  // Why a check on an integration reads nothing, when the cause is its
+  // scope (the members never report the metric, or the integration's
+  // conditions exclude every point) rather than a quiet window.
+  no_data_reason?: string;
 }
 
 // AlertPreviewGroup is one split-by value's reading in a preview.

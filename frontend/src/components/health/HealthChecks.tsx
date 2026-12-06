@@ -981,10 +981,11 @@ function HealthCheckEditor({
 
       {!pushed && metric && preview && (
         !preview.has_data ? (
-          <div className={`m-preview ${fireOnNoData ? "breach" : "ok"}`}>
+          <div className={`m-preview ${fireOnNoData ? "breach" : preview.no_data_reason ? "warn" : "ok"}`}>
             <span className="m-preview-pip" />
             <span>
               No data for this metric/scope in the window.
+              {preview.no_data_reason ? ` ${preview.no_data_reason}` : ""}
               {fireOnNoData ? " Once this check has seen data, that would make it unhealthy." : ""}
             </span>
           </div>

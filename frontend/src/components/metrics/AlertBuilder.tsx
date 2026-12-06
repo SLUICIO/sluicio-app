@@ -657,8 +657,12 @@ function PreviewBanner({
   const u = displayUnit(unit) ? ` ${displayUnit(unit)}` : "";
   if (!preview.has_data) {
     return (
-      <div className="m-preview ok">
-        <span className="m-preview-pip" /> No data for this metric in the window.
+      <div className={`m-preview ${preview.no_data_reason ? "warn" : "ok"}`}>
+        <span className="m-preview-pip" />
+        <span>
+          No data for this metric in the window.
+          {preview.no_data_reason ? <> {preview.no_data_reason}</> : null}
+        </span>
       </div>
     );
   }

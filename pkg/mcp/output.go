@@ -757,6 +757,7 @@ var (
 		"from":             strOut("Start of the period (RFC3339)."),
 		"to":               strOut("End of the period (RFC3339)."),
 		"note":             strOut("What a dry run does not model."),
+		"warning":          strOut("Why the check read no data at all, when the cause is its scope: the integration's members and metric sources never report the metric, or its conditions exclude every point. Fix the scope before tuning a threshold."),
 	}, "firings")
 
 	proposalOptionsOut = outSchema(map[string]any{
