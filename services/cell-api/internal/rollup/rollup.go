@@ -291,8 +291,12 @@ func (w *Worker) Tick(ctx context.Context) error {
 		if st.MinutesFrom.Before(oldestMinute) {
 			st.MinutesFrom = oldestMinute
 		}
+		// One integration's state not saved (deleted while the tick ran,
+		// whose row the foreign key then refuses) leaves it unpublished
+		// and its rolls to be done again; the others go on.
 		if err := w.State.Save(ctx, p.sc.ID, *st); err != nil {
-			return err
+			w.Log.Warn("rollup state not saved; rolled again next tick", "integration", p.sc.ID, "err", err)
+			continue
 		}
 		live[p.sc.ID] = *st
 	}

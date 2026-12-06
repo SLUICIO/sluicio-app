@@ -250,8 +250,8 @@ func TestSliceSummaryReadsOnlyTheSlice(t *testing.T) {
 func TestSummaryIsBoundedInTime(t *testing.T) {
 	sql, args := buildMessagesSearchSQL(baseParams())
 	summary := between(t, sql, "summary AS (", "SELECT\n\t\t    s.TraceId")
-	if !strings.Contains(summary, "Timestamp >= (SELECT min(first_match) FROM candidates) - INTERVAL 1 HOUR") ||
-		!strings.Contains(summary, "Timestamp <= (SELECT max(first_match) FROM candidates) + INTERVAL 1 DAY") {
+	if !strings.Contains(summary, "Timestamp >= (SELECT minOrNull(first_match) FROM candidates) - INTERVAL 1 HOUR") ||
+		!strings.Contains(summary, "Timestamp <= (SELECT maxOrNull(first_match) FROM candidates) + INTERVAL 1 DAY") {
 		t.Fatalf("the summary reads every stored day:\n%s", summary)
 	}
 	if got, want := strings.Count(sql, "?"), len(args); got != want {

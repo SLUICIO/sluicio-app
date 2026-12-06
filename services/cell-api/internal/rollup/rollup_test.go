@@ -418,3 +418,34 @@ func TestBackfillWaitsForPagesAndReportsBacklog(t *testing.T) {
 		t.Errorf("history complete (%+v), backlog still reported", st[id])
 	}
 }
+
+type failingSave struct {
+	memState
+	fail uuid.UUID
+}
+
+func (f failingSave) Save(ctx context.Context, id uuid.UUID, st State) error {
+	if id == f.fail {
+		return errors.New("integration_rollup_state_integration_id_fkey")
+	}
+	return f.memState.Save(ctx, id, st)
+}
+
+// An integration deleted while a tick runs (its state row refused) does
+// not stop the others' states being saved and published.
+func TestOneStateNotSavedDoesNotStopTheTick(t *testing.T) {
+	gone, kept := uuid.New(), uuid.New()
+	now := time.Date(2026, 12, 4, 21, 20, 0, 0, time.UTC)
+	st := failingSave{memState: memState{}, fail: gone}
+	w := worker(&fakeRoller{}, st.memState, []Scope{{ID: gone, Services: []string{"a"}}, {ID: kept, Services: []string{"b"}}}, &now)
+	w.State = st
+	if err := w.Tick(context.Background()); err != nil {
+		t.Fatalf("tick failed: %v", err)
+	}
+	if _, ok := st.memState[kept]; !ok {
+		t.Error("the other integration's state was not saved")
+	}
+	if _, ok := st.memState[gone]; ok {
+		t.Error("the refused state was saved")
+	}
+}
