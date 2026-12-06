@@ -17,11 +17,9 @@ import (
 // slower than those that did not. The jobs took every thread for a few
 // seconds at a time.
 //
-// Not the priority setting, which would pause a background query while a
-// page read runs: on ClickHouse 24.8 (what every deployment runs) a
-// priority 10 read beside priority 1 reads that merge stored uniq states,
-// as the rollup reads do, crashed the server with an illegal instruction.
-// Reproduced on arm64 two times out of two, and never without priorities.
+// A thread cap rather than the priority setting (pausing background reads
+// while a page reads): the cap spares the pages a burst on its own, and a
+// paused alert-engine read is a late alert.
 const backgroundMaxThreads = 1
 
 type settingsKey struct{}

@@ -37,8 +37,7 @@ func TestBackgroundAndTableFilterKeepEachOther(t *testing.T) {
 	}
 }
 
-// No priority is ever sent: on ClickHouse 24.8 mixed priorities crashed
-// the server beside the rollup reads.
+// Background reads are capped, not paused: no priority is sent.
 func TestRequestContextsAreNotBackground(t *testing.T) {
 	ctx := WithOrgFilter(context.Background(), "00000000-0000-0000-0000-000000000001")
 	if IsBackground(ctx) || carried(ctx)["max_threads"] != nil {
