@@ -181,6 +181,29 @@ func TestRollupLive(t *testing.T) {
 	if _, _, _, ok := rollupWindow(hourGrain, partial, from, now); ok {
 		t.Error("a partial member list was read from the rollups")
 	}
+	// Nor do the rollups' member counts, calls or the shared read answer
+	// for it: a reader who may see only some members must never get
+	// numbers that include the others.
+	SetRollupCoverage(cov)
+	SetMinuteRollupCoverage(minuteCov)
+	partial3 := IntegrationSlice{Key: slices[2].Key, Services: []string{"hub"}, Groups: slices[2].Groups}
+	if _, ok, _ := s.RolledMemberCounts(octx, partial3, from, now); ok {
+		t.Error("member counts for a partial member list came from the rollups")
+	}
+	if _, ok, _ := s.RolledEdges(octx, IntegrationSlice{Key: slices[0].Key, Services: []string{"hub", "worker", "other"}}, from, now); ok {
+		t.Error("calls for another member list came from the rollups")
+	}
+	s.rolledAll = rolledAllCache{}
+	rolled, rest, err := s.readRollups(octx, []IntegrationSlice{partial, slices[1]}, from, now, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rolled[partial.Key]; ok || len(rest) != 1 || rest[0].Key != partial.Key {
+		t.Errorf("the shared rollup read answered a partial member list (rolled %v, left %v)", rolled[partial.Key], rest)
+	}
+	if _, ok := rolled[slices[1].Key]; !ok {
+		t.Error("the full slice beside it was not read from the rollups")
+	}
 	// Under MinuteRollupMinWindow reads spans.
 	if _, ok := grainFor(10 * time.Minute); ok {
 		t.Error("ten minutes were read from the rollups")
