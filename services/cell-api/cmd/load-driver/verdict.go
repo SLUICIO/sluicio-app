@@ -202,7 +202,7 @@ func (c chClient) longestRuns(ctx context.Context, from, to time.Time) (map[stri
 }
 
 func judge(r result, lim limits, lag map[string][]float64, parts []partsSample, ingestDelta *ingestStats, ev0, ev1 map[string]float64,
-	fails map[string]int, before, after map[string]containerState, runs map[string]time.Duration) verdict {
+	fails map[string]int, before, after map[string]containerState, runs map[string]time.Duration, extra ...check) verdict {
 	var v verdict
 	add := func(c check) { v.Checks = append(v.Checks, c) }
 	ms := func(d time.Duration) string { return fmt.Sprintf("%.0f ms", float64(d)/float64(time.Millisecond)) }
@@ -322,6 +322,7 @@ func judge(r result, lim limits, lag map[string][]float64, parts []partsSample, 
 	}
 	sort.Strings(all)
 	add(check{Name: "background jobs in time", Value: strings.Join(all, "; "), Limit: "each run shorter than its interval", Pass: len(slow) == 0, Detail: strings.Join(slow, "; ")})
+	v.Checks = append(v.Checks, extra...)
 
 	v.Pass = true
 	for i := range v.Checks {

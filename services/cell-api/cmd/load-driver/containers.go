@@ -89,10 +89,7 @@ func statsOnce(runtime string, names []string) []sample {
 	if err != nil {
 		return nil
 	}
-	var rows []map[string]any
-	if json.Unmarshal(out, &rows) != nil {
-		return nil
-	}
+	rows := parseStats(out)
 	var res []sample
 	for _, r := range rows {
 		name, _ := r["name"].(string)
@@ -105,6 +102,22 @@ func statsOnce(runtime string, names []string) []sample {
 		res = append(res, sample{containerLoad: containerLoad{Name: name, MemMaxMiB: used, MemLimitMB: limit}, cpu: cpu})
 	}
 	return res
+}
+
+// parseStats reads podman's JSON array or docker's one object a line
+// (docker reports no CPU time, so its CPU columns stay empty).
+func parseStats(out []byte) []map[string]any {
+	var rows []map[string]any
+	if json.Unmarshal(out, &rows) == nil {
+		return rows
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		var r map[string]any
+		if json.Unmarshal([]byte(line), &r) == nil {
+			rows = append(rows, r)
+		}
+	}
+	return rows
 }
 
 // parseMem reads "1.2GB / 3.2GB" into MiB used and limit.

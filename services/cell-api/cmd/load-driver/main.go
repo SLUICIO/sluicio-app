@@ -236,6 +236,10 @@ type result struct {
 	Parts     []partsSample        `json:"parts"`
 	Lag       map[string][]float64 `json:"ingest_lag_seconds"`
 	Runs      map[string]string    `json:"background_longest_run"`
+	// Reads is what one request of each endpoint cost ClickHouse, from
+	// the reads cell-api tagged with its route; Background the untagged.
+	Reads      []readCost     `json:"page_reads"`
+	Background backgroundCost `json:"background_reads"`
 }
 
 func runCmd(ctx context.Context, args []string) {
@@ -259,7 +263,15 @@ func runCmd(ctx context.Context, args []string) {
 	metricsTab := fs.Bool("metrics-tab", false, "each user also opens the integration's Metrics tab and one metric's chart when moving to another integration")
 	skip := fs.String("skip", "", "criteria to record but not judge, comma separated: those a ramp's baseline already breaks")
 	skipPages := fs.Bool("skip-pages", false, "record the page criteria but judge only ingest, memory, merges and background jobs: where ingest itself stops")
+	budgetPath := fs.String("budget", "", "also hold each page read to the ClickHouse bytes and CPU per request in this file (deploy/loadtest/gate-budget.json)")
 	_ = fs.Parse(args)
+	var bud *budget
+	if *budgetPath != "" {
+		var err error
+		if bud, err = readBudget(*budgetPath); err != nil {
+			log.Fatal(err)
+		}
+	}
 	lim.skip = map[string]bool{}
 	if *skipPages {
 		lim.skip["dashboard p95"], lim.skip["integration page p95"], lim.skip["page errors"] = true, true, true
@@ -398,7 +410,15 @@ func runCmd(ctx context.Context, args []string) {
 	for j, d := range runs {
 		res.Runs[j] = d.Round(time.Second).String()
 	}
-	res.Verdict = judge(res, lim, lag, parts, ingestDelta, ev0, ev1, fails, before, after, runs)
+	res.Reads, res.Background, err = ch.readCosts(context.Background(), started, ended, res.Endpoints)
+	if err != nil {
+		log.Fatalf("page reads: %v", err)
+	}
+	var extra []check
+	if bud != nil {
+		extra = budgetChecks(bud, res.Reads, res.Background)
+	}
+	res.Verdict = judge(res, lim, lag, parts, ingestDelta, ev0, ev1, fails, before, after, runs, extra...)
 	printResult(res)
 	if *out != "" {
 		b, _ := json.MarshalIndent(res, "", "  ")
@@ -434,6 +454,11 @@ func printResult(r result) {
 		}
 		fmt.Printf("  %-44s %6d q  %7.1f CPU s  %7.1f CPU s/h  %7.1f GiB  p95 %6.0f ms  max %6.0f ms%s\n", j.Job, j.Queries, j.CPUSeconds, j.CPUPerHour, j.ReadGiB, j.P95ms, j.MaxMs, shared)
 	}
+	fmt.Println("\nClickHouse per request, from the reads cell-api tagged with the route:")
+	for _, c := range r.Reads {
+		fmt.Printf("  %-32s %5d req  %6d q  %8.2f MiB/req  %10.0f rows/req  %7.1f ms CPU/req\n", c.Endpoint, c.Requests, c.Queries, c.ReadMiBPerRequest, c.RowsPerRequest, c.CPUmsPerRequest)
+	}
+	fmt.Printf("  %-32s %6d q  %8.2f MiB/min (%.2f without the 15-minute and hourly jobs)  %.1f CPU s\n", "background (untagged)", r.Background.Queries, r.Background.ReadMiBPerMin, r.Background.SteadyReadMiBPerMin, r.Background.CPUSeconds)
 	if len(r.Overlap) > 0 {
 		fmt.Println("\nWhile a background job ran beside it (p50 / p95 ms):")
 		for _, o := range r.Overlap {

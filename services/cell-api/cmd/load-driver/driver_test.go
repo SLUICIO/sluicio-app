@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -127,5 +128,72 @@ func TestJudge(t *testing.T) {
 	v = judge(r, lim, nil, nil, nil, nil, nil, nil, nil, nil, runs)
 	if !strings.Contains(strings.Join(v.Failed, ","), "background jobs in time") {
 		t.Errorf("an alert pass of 90 s overruns its minute: %+v", v.Failed)
+	}
+}
+
+// Every endpoint a user reads is joined to the route cell-api tags its
+// reads with; a missing one would leave that endpoint out of the gate.
+func TestEveryRecordedReadHasItsRoute(t *testing.T) {
+	want := map[string]string{
+		"integration":           "GET /api/v1/integrations/{id}",
+		"integration flow":      "GET /api/v1/integrations/{id}/flow",
+		"dashboard list":        "GET /api/v1/integrations",
+		"dashboard stats batch": "GET /api/v1/integrations/stats",
+		"shell errors":          "GET /api/v1/errors",
+		"metrics chart":         "GET /api/v1/metric-series",
+	}
+	for label, route := range want {
+		if routes[label] != route {
+			t.Errorf("%s: route %q, want %q", label, routes[label], route)
+		}
+	}
+	for _, list := range [][]pageRead{integrationPage, dashboardSide, shellPoll} {
+		for _, r := range list {
+			if routes[r.Label] == "" {
+				t.Errorf("%s has no route", r.Label)
+			}
+		}
+	}
+}
+
+func TestBudgetChecks(t *testing.T) {
+	var b budget
+	if err := json.Unmarshal([]byte(`{"endpoints": {"integration": {"read_mib": 2, "cpu_ms": 50}, "integration flow": {"read_mib": 1, "cpu_ms": 0}, "shell errors": {"read_mib": 1, "cpu_ms": 10}},
+		"background_steady_read_mib_per_minute": 5}`), &b); err != nil {
+		t.Fatal(err)
+	}
+	costs := []readCost{
+		costOf("integration", "GET /api/v1/integrations/{id}", 10, routeRow{Queries: 30, Bytes: 15 << 20, CPU: 400}),
+		costOf("integration flow", "GET /api/v1/integrations/{id}/flow", 10, routeRow{}),
+	}
+	got := map[string]check{}
+	for _, c := range budgetChecks(&b, costs, backgroundCost{SteadyReadMiBPerMin: 6}) {
+		got[c.Name] = c
+	}
+	if c := got["reads: integration"]; !c.Pass {
+		t.Errorf("1.5 MiB and 40 ms a request is inside 2 MiB and 50 ms: %+v", c)
+	}
+	if c := got["reads: integration flow"]; c.Pass {
+		t.Errorf("an endpoint with no tagged reads passed: %+v", c)
+	}
+	if c := got["reads: shell errors"]; c.Pass || c.Value != "not asked" {
+		t.Errorf("an endpoint never asked passed: %+v", c)
+	}
+	if c := got["reads: background"]; c.Pass {
+		t.Errorf("6 MiB a minute passed a budget of 5: %+v", c)
+	}
+	b.Endpoints["integration"] = endpointBudget{ReadMiB: 1, CPUms: 50}
+	for _, c := range budgetChecks(&b, costs, backgroundCost{}) {
+		if c.Name == "reads: integration" && c.Pass {
+			t.Errorf("1.5 MiB a request passed a budget of 1: %+v", c)
+		}
+	}
+}
+
+func TestParseStatsOfEitherRuntime(t *testing.T) {
+	podman := parseStats([]byte(`[{"name": "a", "mem_usage": "1MB / 2MB"}]`))
+	docker := parseStats([]byte("{\"Name\":\"a\",\"MemUsage\":\"1MiB / 2MiB\"}\n{\"Name\":\"b\",\"MemUsage\":\"1MiB / 2MiB\"}\n"))
+	if len(podman) != 1 || len(docker) != 2 || docker[1]["Name"] != "b" {
+		t.Errorf("podman %v, docker %v", podman, docker)
 	}
 }

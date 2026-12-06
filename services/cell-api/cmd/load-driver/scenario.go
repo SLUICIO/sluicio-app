@@ -66,6 +66,16 @@ var shellPoll = []pageRead{
 	{"shell proposals", "/api/v1/proposals?state=pending", true},
 }
 
+// The dashboard's and the Metrics tab's own reads, outside the lists
+// above.
+const (
+	dashboardListPath = "/api/v1/integrations?range={range}&stats=defer{env}"
+	statsPath         = "/api/v1/integrations/stats?ids={ids}&range={range}&series=1{env}"
+	metricFieldsPath  = "/api/v1/metric-fields?range={range}&integration={integration}"
+	metricCatalogPath = "/api/v1/metric-catalog?range={range}&integration={integration}&limit=100"
+	metricSeriesPath  = "/api/v1/metric-series?metric={metric}&range={range}"
+)
+
 const (
 	statsBatch       = 10
 	statsConcurrency = 3
@@ -211,7 +221,7 @@ func (u *user) dashboard(ctx context.Context) {
 				_ = u.c.timed(ctx, r.Label, fill(r.Path, "", u.dashWindow, nil), nil)
 			}(r)
 		}
-		err := u.c.timed(ctx, "dashboard list", fill("/api/v1/integrations?range={range}&stats=defer{env}", "", u.dashWindow, u.dashEnvs), &list)
+		err := u.c.timed(ctx, "dashboard list", fill(dashboardListPath, "", u.dashWindow, u.dashEnvs), &list)
 		wg.Wait()
 		if err == nil && list.StatsPending {
 			ids := make([]string, len(list.Integrations))
@@ -252,7 +262,7 @@ func (u *user) statsPass(ctx context.Context, bs [][]string) {
 				b := bs[next]
 				next++
 				mu.Unlock()
-				path := fill("/api/v1/integrations/stats?ids="+url.QueryEscape(strings.Join(b, ","))+"&range={range}&series=1{env}", "", u.dashWindow, u.dashEnvs)
+				path := fill(strings.Replace(statsPath, "{ids}", url.QueryEscape(strings.Join(b, ",")), 1), "", u.dashWindow, u.dashEnvs)
 				_ = u.c.timed(ctx, "dashboard stats batch", path, nil)
 			}
 		}()
@@ -312,12 +322,12 @@ func (u *user) metrics(ctx context.Context, integration string) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		_ = u.c.timed(ctx, "metrics fields", fill("/api/v1/metric-fields?range={range}&integration="+q, "", u.window, nil), nil)
+		_ = u.c.timed(ctx, "metrics fields", fill(strings.Replace(metricFieldsPath, "{integration}", q, 1), "", u.window, nil), nil)
 	}()
-	err := u.c.timed(ctx, "metrics catalog", fill("/api/v1/metric-catalog?range={range}&integration="+q+"&limit=100", "", u.window, nil), &catalog)
+	err := u.c.timed(ctx, "metrics catalog", fill(strings.Replace(metricCatalogPath, "{integration}", q, 1), "", u.window, nil), &catalog)
 	wg.Wait()
 	if err == nil && len(catalog.Metrics) > 0 {
-		_ = u.c.timed(ctx, "metrics chart", fill("/api/v1/metric-series?metric="+url.QueryEscape(catalog.Metrics[0].Name)+"&range={range}", "", u.window, nil), nil)
+		_ = u.c.timed(ctx, "metrics chart", fill(strings.Replace(metricSeriesPath, "{metric}", url.QueryEscape(catalog.Metrics[0].Name), 1), "", u.window, nil), nil)
 	}
 	if ctx.Err() == nil {
 		u.c.rec.add("metrics tab", time.Since(start), 200, nil)
