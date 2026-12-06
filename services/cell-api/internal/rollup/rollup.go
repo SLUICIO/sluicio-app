@@ -44,17 +44,30 @@ const lateHours = 2
 const lateMinutes = 10
 
 // minuteBackfillStep is how much minute history one backfill step
-// rebuilds for one integration, and minuteBackfillPerTick how many steps a
-// tick takes across all integrations.
-const (
-	minuteBackfillStep    = 2 * time.Hour
-	minuteBackfillPerTick = 12
-)
+// rebuilds for one integration.
+const minuteBackfillStep = 2 * time.Hour
 
-// backfillDaysPerTick bounds how many integration-days of history one tick
-// rebuilds, so a fresh cell or a changed definition fills in over a few
-// hours instead of putting a month of reads on the cell at once.
-const backfillDaysPerTick = 5
+// BackfillBudget is how long one tick may spend rolling history (the
+// minutes of the last day, hours rolled before the current shape, older
+// hours), after the forward rolls. The steps take turns across the
+// integrations until it runs out or nothing is left, so a cell with
+// time to spare fills a month in minutes and a busy one slows down by
+// itself: a step that takes longer leaves fewer for the tick. The reads
+// run on one thread at a lower priority than the pages.
+//
+// It replaced a fixed five integration-days per tick, which rebuilt 32
+// integrations' month in about three hours whatever the cell could spare.
+const BackfillBudget = 15 * time.Second
+
+// maxBackfillRounds bounds a tick's turns whatever the clock says.
+const maxBackfillRounds = 1000
+
+// RowShape is the version of the rows the job writes. Hours of an older
+// shape lack columns the readers use (1: the newest error per service; 2:
+// the member traces), so when a state's shape is behind, CompleteFrom
+// moves to the newest hour, the hours before it are rebuilt backwards and
+// the minutes start over. Bump it with every new rollup column.
+const RowShape = 2
 
 // Scope is one integration as the rollups read it.
 type Scope struct {
@@ -65,15 +78,16 @@ type Scope struct {
 
 // State is one integration's row of integration_rollup_state: the hours
 // covered, and the minutes (zero until the first minute is rolled).
-// ErrorsFrom is the first hour whose row carries the newest error per
-// service: hours rolled up before that column existed do not, and are
-// rebuilt backwards from it before the hours reach further back. Between
-// From and Until, never before From.
+// CompleteFrom is the first hour written in the current Shape: the hours
+// before it are rebuilt backwards from it before the history reaches
+// further back. Between From and Until, never before From. Minutes are
+// always of the current shape.
 type State struct {
 	Definition                string
 	From, Until               time.Time
 	MinutesFrom, MinutesUntil time.Time
-	ErrorsFrom                time.Time
+	CompleteFrom              time.Time
+	Shape                     int
 }
 
 // Roller writes an integration's hourly and minute rows
@@ -98,7 +112,11 @@ type Worker struct {
 	Retention func(ctx context.Context) time.Duration
 	Log       *slog.Logger
 	Interval  time.Duration
-	now       func() time.Time
+	// Budget overrides BackfillBudget (tests).
+	Budget time.Duration
+	now    func() time.Time
+	// rounds overrides maxBackfillRounds (tests).
+	rounds int
 }
 
 // Run ticks until ctx ends. ctx must carry the organization's ClickHouse
@@ -135,8 +153,19 @@ func (w *Worker) clock() time.Time {
 	return time.Now()
 }
 
+// pending is one integration's state during a tick.
+type pending struct {
+	sc  Scope
+	def string
+	st  State
+	// failed: its forward roll failed, so it is published as it was and
+	// neither backfilled nor saved.
+	failed bool
+}
+
 // Tick rolls up what is due for every integration and publishes the
-// coverage to the readers.
+// coverage to the readers: first every integration forward to the current
+// hour and minute, then history in turns while the budget lasts.
 func (w *Worker) Tick(ctx context.Context) error {
 	scopes, err := w.Scopes(ctx)
 	if err != nil {
@@ -146,11 +175,11 @@ func (w *Worker) Tick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	now := w.clock().UTC()
+	started := w.clock()
+	now := started.UTC()
 	current := now.Truncate(time.Hour)
 	currentMinute := now.Truncate(time.Minute)
 	oldestMinute := currentMinute.Add(-store.MinuteRollupHistory)
-	minuteBudget := minuteBackfillPerTick
 	history := MaxHistory
 	if w.Retention != nil {
 		if r := w.Retention(ctx); r > 0 && r < history {
@@ -159,120 +188,160 @@ func (w *Worker) Tick(ctx context.Context) error {
 	}
 	oldest := current.Add(-history).Truncate(24 * time.Hour)
 	org := w.Org.String()
-	budget := backfillDaysPerTick
-	live := make(map[uuid.UUID]State, len(scopes))
+
+	var work []*pending
 	for _, sc := range scopes {
 		if len(sc.Services) == 0 {
 			continue
 		}
-		def := store.RollupDefinition(sc.Services, sc.Groups)
+		p := &pending{sc: sc, def: store.RollupDefinition(sc.Services, sc.Groups)}
 		st, ok := states[sc.ID]
-		if !ok || st.Definition != def {
+		if !ok || st.Definition != p.def {
 			// New, or changed: the old rows are another definition's and
 			// are never read again; start over at the current hour.
-			st = State{Definition: def, From: current, Until: current, ErrorsFrom: current}
+			st = State{Definition: p.def, From: current, Until: current, CompleteFrom: current, Shape: RowShape}
 		}
-		// Rolled up before the hours kept errors per service: the hours
-		// rolled from now on do.
-		if st.ErrorsFrom.IsZero() {
-			st.ErrorsFrom = st.Until
+		if st.Shape < RowShape {
+			// Rolled in an older shape: the hours from now on are
+			// complete, the older ones are rebuilt, the minutes (a day at
+			// most) start over.
+			st.CompleteFrom, st.Shape = st.Until, RowShape
+			st.MinutesFrom, st.MinutesUntil = time.Time{}, time.Time{}
 		}
 		// No minutes yet, or none still inside the history (the cell was
 		// down for longer): start at the current minute and backfill.
 		if st.MinutesUntil.IsZero() || st.MinutesUntil.Before(oldestMinute) {
 			st.MinutesFrom, st.MinutesUntil = currentMinute, currentMinute
 		}
+		p.st = st
+		work = append(work, p)
 		// Forward: the hours closed since the last roll, and the late ones.
 		if st.Until.Before(current) {
 			from := st.Until.Add(-lateHours * time.Hour)
 			if from.Before(st.From) {
 				from = st.From
 			}
-			if from.Before(current) {
-				if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), def, sc.Services, sc.Groups, from, current); err != nil {
-					w.Log.Warn("rollup failed", "integration", sc.ID, "err", err)
-					live[sc.ID] = st
-					continue
-				}
+			if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, from, current); err != nil {
+				w.Log.Warn("rollup failed", "integration", sc.ID, "err", err)
+				p.failed = true
+				continue
 			}
-			st.Until = current
+			p.st.Until = current
 		}
-		// Backward: first the hours rolled up before they kept errors per
-		// service, newest first, then a day of history, while the budget
-		// lasts.
-		if st.ErrorsFrom.After(st.From) && budget > 0 {
-			from := st.ErrorsFrom.Add(-24 * time.Hour).Truncate(24 * time.Hour)
-			if from.Before(st.From) {
-				from = st.From
+		// Forward: the minutes closed since the last roll, with the late
+		// ones. A failure leaves the minute coverage where it was, so
+		// readers read those minutes live.
+		if p.st.MinutesUntil.Before(currentMinute) {
+			from := p.st.MinutesUntil.Add(-lateMinutes * time.Minute)
+			if from.Before(p.st.MinutesFrom) {
+				from = p.st.MinutesFrom
 			}
-			if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), def, sc.Services, sc.Groups, from, st.ErrorsFrom); err != nil {
-				w.Log.Warn("rollup rebuild failed", "integration", sc.ID, "err", err)
+			if err := w.CH.RollUpMinutes(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, from, currentMinute); err != nil {
+				w.Log.Warn("minute rollup failed", "integration", sc.ID, "err", err)
 			} else {
-				st.ErrorsFrom = from
-				budget--
+				p.st.MinutesUntil = currentMinute
 			}
 		}
-		if !st.ErrorsFrom.After(st.From) && st.From.After(oldest) && budget > 0 {
-			from := st.From.Add(-24 * time.Hour).Truncate(24 * time.Hour)
-			if from.Before(oldest) {
-				from = oldest
+	}
+
+	w.backfill(ctx, org, work, started, oldest, oldestMinute)
+
+	live := make(map[uuid.UUID]State, len(work))
+	for _, p := range work {
+		if p.failed {
+			if st, ok := states[p.sc.ID]; ok {
+				live[p.sc.ID] = st
 			}
-			if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), def, sc.Services, sc.Groups, from, st.From); err != nil {
-				w.Log.Warn("rollup backfill failed", "integration", sc.ID, "err", err)
-			} else {
-				st.From, st.ErrorsFrom = from, from
-				budget--
-			}
+			continue
 		}
-		// The retention moved: hours past it are no longer offered.
+		st := &p.st
+		// The retention moved: hours past it are no longer offered, nor
+		// minutes older than the history (the table's TTL drops them).
 		if st.From.Before(oldest) {
 			st.From = oldest
 		}
-		if st.ErrorsFrom.Before(st.From) {
-			st.ErrorsFrom = st.From
+		if st.CompleteFrom.Before(st.From) {
+			st.CompleteFrom = st.From
 		}
-		w.rollMinutes(ctx, org, def, sc, &st, currentMinute, oldestMinute, &minuteBudget)
-		if err := w.State.Save(ctx, sc.ID, st); err != nil {
+		if st.MinutesFrom.Before(oldestMinute) {
+			st.MinutesFrom = oldestMinute
+		}
+		if err := w.State.Save(ctx, p.sc.ID, *st); err != nil {
 			return err
 		}
-		live[sc.ID] = st
+		live[p.sc.ID] = *st
 	}
 	w.publish(live)
 	return nil
 }
 
-// rollMinutes keeps an integration's minute rollups: forward to the
-// current minute with the late ones again, then a step of history while
-// the tick's budget lasts. A failure leaves the coverage where it was, so
-// readers read those minutes live.
-func (w *Worker) rollMinutes(ctx context.Context, org, def string, sc Scope, st *State, current, oldest time.Time, budget *int) {
-	if st.MinutesUntil.Before(current) {
-		from := st.MinutesUntil.Add(-lateMinutes * time.Minute)
-		if from.Before(st.MinutesFrom) {
-			from = st.MinutesFrom
+// backfill rolls history in turns: each round gives every integration one
+// step of minutes (the last day, two hours at a time, newest first) and
+// one of hours (first those rolled in an older shape, newest first, then a
+// day further back), until nothing is left, the budget runs out or the
+// rounds do. A failed step ends that integration's backfill for the tick.
+func (w *Worker) backfill(ctx context.Context, org string, work []*pending, started, oldest, oldestMinute time.Time) {
+	budget := w.Budget
+	if budget <= 0 {
+		budget = BackfillBudget
+	}
+	rounds := w.rounds
+	if rounds <= 0 {
+		rounds = maxBackfillRounds
+	}
+	stopped := make(map[*pending]bool)
+	for round := 0; round < rounds; round++ {
+		progressed := false
+		for _, p := range work {
+			if ctx.Err() != nil || w.clock().Sub(started) >= budget {
+				return
+			}
+			if p.failed || stopped[p] {
+				continue
+			}
+			sc, st := p.sc, &p.st
+			did := false
+			if st.MinutesFrom.After(oldestMinute) {
+				from := st.MinutesFrom.Add(-minuteBackfillStep)
+				if from.Before(oldestMinute) {
+					from = oldestMinute
+				}
+				if err := w.CH.RollUpMinutes(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, from, st.MinutesFrom); err != nil {
+					w.Log.Warn("minute rollup backfill failed", "integration", sc.ID, "err", err)
+					stopped[p] = true
+					continue
+				}
+				st.MinutesFrom, did = from, true
+			}
+			switch {
+			case st.CompleteFrom.After(st.From):
+				from := st.CompleteFrom.Add(-24 * time.Hour).Truncate(24 * time.Hour)
+				if from.Before(st.From) {
+					from = st.From
+				}
+				if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, from, st.CompleteFrom); err != nil {
+					w.Log.Warn("rollup rebuild failed", "integration", sc.ID, "err", err)
+					stopped[p] = true
+					continue
+				}
+				st.CompleteFrom, did = from, true
+			case st.From.After(oldest):
+				from := st.From.Add(-24 * time.Hour).Truncate(24 * time.Hour)
+				if from.Before(oldest) {
+					from = oldest
+				}
+				if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, from, st.From); err != nil {
+					w.Log.Warn("rollup backfill failed", "integration", sc.ID, "err", err)
+					stopped[p] = true
+					continue
+				}
+				st.From, st.CompleteFrom, did = from, from, true
+			}
+			progressed = progressed || did
 		}
-		if err := w.CH.RollUpMinutes(ctx, org, sc.ID.String(), def, sc.Services, sc.Groups, from, current); err != nil {
-			w.Log.Warn("minute rollup failed", "integration", sc.ID, "err", err)
+		if !progressed {
 			return
 		}
-		st.MinutesUntil = current
-	}
-	if st.MinutesFrom.After(oldest) && *budget > 0 {
-		from := st.MinutesFrom.Add(-minuteBackfillStep)
-		if from.Before(oldest) {
-			from = oldest
-		}
-		if err := w.CH.RollUpMinutes(ctx, org, sc.ID.String(), def, sc.Services, sc.Groups, from, st.MinutesFrom); err != nil {
-			w.Log.Warn("minute rollup backfill failed", "integration", sc.ID, "err", err)
-		} else {
-			st.MinutesFrom = from
-			*budget--
-		}
-	}
-	// Minutes older than the history are no longer offered (the table's
-	// TTL drops them soon after).
-	if st.MinutesFrom.Before(oldest) {
-		st.MinutesFrom = oldest
 	}
 }
 
@@ -281,10 +350,10 @@ func (w *Worker) publish(states map[uuid.UUID]State) {
 	minutes := make(map[string]store.RollupCoverage, len(states))
 	for id, st := range states {
 		if st.Until.After(st.From) {
-			hours[id.String()] = store.RollupCoverage{Definition: st.Definition, From: st.From, Until: st.Until, ErrorsFrom: st.ErrorsFrom}
+			hours[id.String()] = store.RollupCoverage{Definition: st.Definition, From: st.From, Until: st.Until, CompleteFrom: st.CompleteFrom}
 		}
 		if st.MinutesUntil.After(st.MinutesFrom) {
-			minutes[id.String()] = store.RollupCoverage{Definition: st.Definition, From: st.MinutesFrom, Until: st.MinutesUntil, ErrorsFrom: st.MinutesFrom}
+			minutes[id.String()] = store.RollupCoverage{Definition: st.Definition, From: st.MinutesFrom, Until: st.MinutesUntil, CompleteFrom: st.MinutesFrom}
 		}
 	}
 	store.SetRollupCoverage(hours)
@@ -296,7 +365,7 @@ type PGState struct{ Pool *pgxpool.Pool }
 
 func (p PGState) Load(ctx context.Context, org uuid.UUID) (map[uuid.UUID]State, error) {
 	rows, err := p.Pool.Query(ctx, `
-		SELECT s.integration_id, s.definition, s.covered_from, s.covered_until, s.minutes_from, s.minutes_until, s.errors_from
+		SELECT s.integration_id, s.definition, s.covered_from, s.covered_until, s.minutes_from, s.minutes_until, s.complete_from, s.shape
 		FROM integration_rollup_state s
 		JOIN integrations i ON i.id = s.integration_id
 		WHERE i.organization_id = $1`, org)
@@ -308,12 +377,14 @@ func (p PGState) Load(ctx context.Context, org uuid.UUID) (map[uuid.UUID]State, 
 	for rows.Next() {
 		var id uuid.UUID
 		var st State
-		var mFrom, mUntil, eFrom *time.Time
-		if err := rows.Scan(&id, &st.Definition, &st.From, &st.Until, &mFrom, &mUntil, &eFrom); err != nil {
+		var mFrom, mUntil, cFrom *time.Time
+		var shape int16
+		if err := rows.Scan(&id, &st.Definition, &st.From, &st.Until, &mFrom, &mUntil, &cFrom, &shape); err != nil {
 			return nil, err
 		}
-		if eFrom != nil {
-			st.ErrorsFrom = eFrom.UTC()
+		st.Shape = int(shape)
+		if cFrom != nil {
+			st.CompleteFrom = cFrom.UTC()
 		}
 		st.From, st.Until = st.From.UTC(), st.Until.UTC()
 		if mFrom != nil && mUntil != nil {
@@ -326,13 +397,14 @@ func (p PGState) Load(ctx context.Context, org uuid.UUID) (map[uuid.UUID]State, 
 
 func (p PGState) Save(ctx context.Context, id uuid.UUID, st State) error {
 	_, err := p.Pool.Exec(ctx, `
-		INSERT INTO integration_rollup_state (integration_id, definition, covered_from, covered_until, minutes_from, minutes_until, errors_from, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+		INSERT INTO integration_rollup_state (integration_id, definition, covered_from, covered_until, minutes_from, minutes_until, complete_from, shape, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
 		ON CONFLICT (integration_id) DO UPDATE
 		SET definition = EXCLUDED.definition, covered_from = EXCLUDED.covered_from,
 		    covered_until = EXCLUDED.covered_until, minutes_from = EXCLUDED.minutes_from,
-		    minutes_until = EXCLUDED.minutes_until, errors_from = EXCLUDED.errors_from, updated_at = now()`,
-		id, st.Definition, st.From, st.Until, nullTime(st.MinutesFrom), nullTime(st.MinutesUntil), nullTime(st.ErrorsFrom))
+		    minutes_until = EXCLUDED.minutes_until, complete_from = EXCLUDED.complete_from,
+		    shape = EXCLUDED.shape, updated_at = now()`,
+		id, st.Definition, st.From, st.Until, nullTime(st.MinutesFrom), nullTime(st.MinutesUntil), nullTime(st.CompleteFrom), int16(st.Shape))
 	if err != nil {
 		return fmt.Errorf("save rollup state: %w", err)
 	}

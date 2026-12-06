@@ -44,9 +44,9 @@ const minuteRollupMaxLag = 5 * time.Minute
 type RollupCoverage struct {
 	Definition  string
 	From, Until time.Time
-	// ErrorsFrom is the first unit whose rows carry ServiceErrors (hours
-	// rolled up before that column existed do not).
-	ErrorsFrom time.Time
+	// CompleteFrom is the first unit whose rows carry every column (hours
+	// rolled before the newest ones existed do not; see rollup.RowShape).
+	CompleteFrom time.Time
 }
 
 // rollupCoverage is the job's latest coverage per integration id, nil until
@@ -167,35 +167,64 @@ func (s *Store) rollUp(ctx context.Context, g rollupGrain, org, integrationID, d
 		return nil
 	}
 	in := strings.TrimSuffix(strings.Repeat("?,", len(services)), ",")
-	sliceSQL, sliceArgs := checkSliceClause(groups, from, to)
+	// inSlice marks the spans of the slice; the others read are members'
+	// spans in the slice's traces, which count only for MemberTraces. With
+	// no conditions every member span is in the slice.
+	inSlice, sliceArgs := attrGroupsClause("SpanAttributes", groups, from, to)
+	traceGate := ""
+	var gateArgs []any
+	if inSlice == "" {
+		inSlice = "1"
+	} else {
+		traceGate = fmt.Sprintf(`
+		    AND TraceId IN (SELECT TraceId FROM traces WHERE Timestamp >= ? AND Timestamp < ? AND ServiceName IN (%s) AND %s)`, in, inSlice)
+		gateArgs = append([]any{from, to}, anyStrings(services)...)
+		gateArgs = append(gateArgs, sliceArgs...)
+	}
 	cols, sel := "", ""
 	if g.errors {
 		cols = ", LastErrorAt, LastError"
 		sel = `,
-		       maxIf(Timestamp, StatusCode = 'Error'),
-		       argMaxStateIf(tuple(toString(ServiceName), TraceId), Timestamp, StatusCode = 'Error')`
+		       maxIf(Timestamp, s AND StatusCode = 'Error'),
+		       argMaxStateIf(tuple(svc, TraceId), Timestamp, s AND StatusCode = 'Error')`
 	}
 	// ServiceErrors: the newest error per member service, which the
-	// integration page's open errors read (OpenErrorsFromRollups).
+	// integration page's open errors read (rolledServiceErrors).
+	// MemberTraces: the slice's traces per member, which its member list
+	// and flow graph read (RolledMemberCounts).
 	q := fmt.Sprintf(`
-		INSERT INTO %s (OrganizationId, IntegrationId, Definition, Environment, %s, Traces, ErrorTraces, Durations, Spans, ServiceErrors%s, BuiltAt)
-		SELECT ?, ?, ?, %s AS env, %s(Timestamp) AS t,
-		       uniqState(TraceId), uniqStateIf(TraceId, StatusCode = 'Error'),
-		       quantileTDigestState(0.95)(DurationNs), toUInt64(count()),
-		       mapFromArrays((maxMapIf([toString(ServiceName)], [Timestamp], StatusCode = 'Error') AS se).1, se.2)%s, now64(3)
-		FROM traces
-		WHERE Timestamp >= ? AND Timestamp < ? AND ServiceName IN (%s)%s
+		INSERT INTO %s (OrganizationId, IntegrationId, Definition, Environment, %s, Traces, ErrorTraces, Durations, Spans, ServiceErrors, MemberTraces, MemberErrorTraces%s, BuiltAt)
+		SELECT ?, ?, ?, env, %s(Timestamp) AS t,
+		       uniqStateIf(TraceId, s), uniqStateIf(TraceId, s AND StatusCode = 'Error'),
+		       quantileTDigestStateIf(0.95)(DurationNs, s), toUInt64(countIf(s)),
+		       mapFromArrays((maxMapIf([svc], [Timestamp], s AND StatusCode = 'Error') AS se).1, se.2),
+		       uniqMapState(map(svc, TraceId)), uniqMapStateIf(map(svc, TraceId), StatusCode = 'Error')%s, now64(3)
+		FROM (
+		    SELECT Timestamp, TraceId, toString(ServiceName) AS svc, StatusCode, DurationNs, %s AS env, %s AS s
+		    FROM traces
+		    WHERE Timestamp >= ? AND Timestamp < ? AND ServiceName IN (%s)%s
+		)
 		GROUP BY env, t
-		SETTINGS max_threads = 1`, g.table, g.column, cols, environmentRawExprIn(SpansPrimaryMap), g.startOf, sel, in, sliceSQL)
-	args := []any{org, integrationID, def, from, to}
-	for _, n := range services {
-		args = append(args, n)
+		SETTINGS max_threads = 1`, g.table, g.column, cols, g.startOf, sel, environmentRawExprIn(SpansPrimaryMap), inSlice, in, traceGate)
+	args := []any{org, integrationID, def}
+	if inSlice != "1" {
+		args = append(args, sliceArgs...)
 	}
-	args = append(args, sliceArgs...)
+	args = append(args, from, to)
+	args = append(args, anyStrings(services)...)
+	args = append(args, gateArgs...)
 	if err := s.conn.Exec(ctx, q, args...); err != nil {
 		return fmt.Errorf("roll up %s (%s): %w", integrationID, g.column, err)
 	}
 	return nil
+}
+
+func anyStrings(in []string) []any {
+	out := make([]any, len(in))
+	for i, v := range in {
+		out[i] = v
+	}
+	return out
 }
 
 // rollupStat is a slice's numbers over a window read from its rollups.
@@ -438,7 +467,7 @@ func (s *Store) RolledEnvironments(ctx context.Context, sl IntegrationSlice, fro
 type timeRange struct{ From, To time.Time }
 
 // rolledRanges returns the parts of [from, to) a slice's rollups cover with
-// the newest error per service (hours from their ErrorsFrom, minutes from
+// the newest error per service (hours from their CompleteFrom, minutes from
 // theirs), and the parts they leave to spans. A gap at the end no longer
 // than minuteRollupMaxLag is the minutes the job has not rolled yet and is
 // dropped, as on the cards: an error that recent shows on the next read.
@@ -458,8 +487,8 @@ func rolledRanges(sl IntegrationSlice, from, to time.Time) (def string, hours, m
 		return r
 	}
 	var covered []timeRange
-	if c, found := coverageFor(hourGrain.coverage, sl.Key); found && c.Definition == def && !c.ErrorsFrom.IsZero() {
-		start := c.ErrorsFrom
+	if c, found := coverageFor(hourGrain.coverage, sl.Key); found && c.Definition == def && !c.CompleteFrom.IsZero() {
+		start := c.CompleteFrom
 		if start.Before(c.From) {
 			start = c.From
 		}
@@ -533,4 +562,53 @@ func (s *Store) rolledServiceErrors(ctx context.Context, sl IntegrationSlice, de
 		out[svc] = at.UTC()
 	}
 	return out, rows.Err()
+}
+
+// RolledMemberCounts returns, per member service of a slice, the distinct
+// traces of the slice it took part in over [from, to] and how many of them
+// failed, from the rollups: what ServiceTraceCountsFiltered reads from
+// spans. It covers the window the way the cards do (readRollups): whole
+// units from the unit of from, a day's current hour from the minute
+// rollups, the minutes a slow tick has not rolled yet left out. ok is false
+// when the rollups do not cover the window with the member traces, and the
+// caller reads spans.
+func (s *Store) RolledMemberCounts(ctx context.Context, sl IntegrationSlice, from, to time.Time) (map[string][2]uint64, bool, error) {
+	g, ok := grainFor(to.Sub(from))
+	if !ok {
+		return nil, false, nil
+	}
+	def, start, liveFrom, ok := rollupWindow(g, sl, from, to)
+	if !ok {
+		return nil, false, nil
+	}
+	if cov, _ := coverageFor(g.coverage, sl.Key); cov.CompleteFrom.IsZero() || start.Before(cov.CompleteFrom) {
+		return nil, false, nil
+	}
+	parts := []string{fmt.Sprintf(`
+		    SELECT MemberTraces AS t, MemberErrorTraces AS e FROM %[1]s FINAL
+		    WHERE IntegrationId = ? AND Definition = ? AND %[2]s >= ? AND %[2]s < ?`, g.table, g.column)}
+	args := []any{sl.Key, def, start, liveFrom}
+	if g == hourGrain {
+		mcov, ok := coverageFor(minuteGrain.coverage, sl.Key)
+		if !ok || mcov.Definition != def || mcov.From.After(liveFrom) || to.Sub(mcov.Until) > minuteRollupMaxLag {
+			return nil, false, nil
+		}
+		parts = append(parts, `
+		    SELECT MemberTraces AS t, MemberErrorTraces AS e FROM integration_minutely FINAL
+		    WHERE IntegrationId = ? AND Definition = ? AND Minute >= ? AND Minute < ?`)
+		args = append(args, sl.Key, def, liveFrom, mcov.Until)
+	}
+	var traces, errors map[string]uint64
+	err := s.conn.QueryRow(ctx, `
+		SELECT uniqMapMerge(t), uniqMapMerge(e)
+		FROM (`+strings.Join(parts, "\n\t\t    UNION ALL")+`
+		)`, args...).Scan(&traces, &errors)
+	if err != nil {
+		return nil, false, fmt.Errorf("rolled member counts: %w", err)
+	}
+	out := make(map[string][2]uint64, len(traces))
+	for svc, n := range traces {
+		out[svc] = [2]uint64{n, errors[svc]}
+	}
+	return out, true, nil
 }

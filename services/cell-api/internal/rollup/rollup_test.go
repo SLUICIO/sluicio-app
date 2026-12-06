@@ -21,9 +21,16 @@ type fakeRoller struct {
 	rolls   []roll
 	minutes []roll
 	fail    bool
+	// each runs on every roll (a clock that moves with the work).
+	each func()
+	// ids records which integration each hourly roll was for.
+	ids []string
 }
 
 func (f *fakeRoller) RollUpMinutes(_ context.Context, _, _, _ string, _ []string, _ [][]store.LogAttrFilter, from, to time.Time) error {
+	if f.each != nil {
+		f.each()
+	}
 	if f.fail {
 		return errors.New("boom")
 	}
@@ -31,11 +38,15 @@ func (f *fakeRoller) RollUpMinutes(_ context.Context, _, _, _ string, _ []string
 	return nil
 }
 
-func (f *fakeRoller) RollUpHours(_ context.Context, _, _, _ string, _ []string, _ [][]store.LogAttrFilter, from, to time.Time) error {
+func (f *fakeRoller) RollUpHours(_ context.Context, _, id, _ string, _ []string, _ [][]store.LogAttrFilter, from, to time.Time) error {
+	if f.each != nil {
+		f.each()
+	}
 	if f.fail {
 		return errors.New("boom")
 	}
 	f.rolls = append(f.rolls, roll{from, to})
+	f.ids = append(f.ids, id)
 	return nil
 }
 
@@ -51,11 +62,14 @@ func (m memState) Load(context.Context, uuid.UUID) (map[uuid.UUID]State, error) 
 
 func (m memState) Save(_ context.Context, id uuid.UUID, st State) error { m[id] = st; return nil }
 
+// worker takes one backfill round per tick, so the tests below can follow
+// the history step by step; the budget tests lift that.
 func worker(r Roller, st memState, scopes []Scope, now *time.Time) *Worker {
 	return &Worker{
 		CH: r, State: st, Org: uuid.New(), Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Scopes: func(context.Context) ([]Scope, error) { return scopes, nil },
 		now:    func() time.Time { return *now },
+		rounds: 1,
 	}
 }
 
@@ -102,9 +116,9 @@ func TestTick(t *testing.T) {
 	if got := st[id].From; !got.Equal(oldest) {
 		t.Fatalf("history reaches %s, want %s", got, oldest)
 	}
-	// Every hour it rolled keeps the errors per service.
-	if got := st[id].ErrorsFrom; !got.Equal(oldest) {
-		t.Fatalf("errors per service from %s, want %s", got, oldest)
+	// Every hour it rolled is of the current shape.
+	if got := st[id]; !got.CompleteFrom.Equal(oldest) || got.Shape != RowShape {
+		t.Fatalf("complete from %s in shape %d, want %s in %d", got.CompleteFrom, got.Shape, oldest, RowShape)
 	}
 
 	// A changed definition starts over at the current hour.
@@ -212,9 +226,9 @@ func TestStaleMinuteCoverageStartsOver(t *testing.T) {
 	}
 }
 
-// Hours rolled up before they kept the newest error per service (state
-// saved without errors_from) are rebuilt backwards from the current
-// coverage, a day at a time, before the history reaches further back.
+// Hours rolled in an older shape (here a state saved before shapes, as
+// after an upgrade) are rebuilt backwards from the current coverage, a day
+// at a time, before the history reaches further back.
 func TestHoursWithoutErrorsAreRebuilt(t *testing.T) {
 	id := uuid.New()
 	now := time.Date(2026, 12, 4, 21, 20, 0, 0, time.UTC)
@@ -234,7 +248,7 @@ func TestHoursWithoutErrorsAreRebuilt(t *testing.T) {
 	if len(r.rolls) != 1 || !r.rolls[0].from.Equal(day) || !r.rolls[0].to.Equal(current) {
 		t.Fatalf("first tick rolled %v, want one rebuild step [%s, %s)", r.rolls, day, current)
 	}
-	if got := st[id]; !got.ErrorsFrom.Equal(day) || !got.From.Equal(from) {
+	if got := st[id]; !got.CompleteFrom.Equal(day) || !got.From.Equal(from) || got.Shape != RowShape {
 		t.Fatalf("after the first tick: %+v", got)
 	}
 	for i := 0; i < 3; i++ {
@@ -244,7 +258,7 @@ func TestHoursWithoutErrorsAreRebuilt(t *testing.T) {
 	}
 	// Rebuilt down to where the hours start, never past it; then the
 	// history goes on with both together.
-	if got := st[id]; !got.ErrorsFrom.Equal(got.From) {
+	if got := st[id]; !got.CompleteFrom.Equal(got.From) {
 		t.Fatalf("after the rebuild: %+v", got)
 	}
 	for _, rl := range r.rolls[:3] {
@@ -254,5 +268,78 @@ func TestHoursWithoutErrorsAreRebuilt(t *testing.T) {
 	}
 	if got := st[id]; !got.From.Before(from) {
 		t.Fatalf("history did not go on after the rebuild: %+v", got)
+	}
+}
+
+// A state complete in an older shape is rebuilt like one from before
+// shapes, and its minutes start over: they lack the new columns too.
+func TestOlderShapeIsRebuilt(t *testing.T) {
+	id := uuid.New()
+	now := time.Date(2026, 12, 4, 21, 20, 0, 0, time.UTC)
+	current := now.Truncate(time.Hour)
+	def := store.RollupDefinition([]string{"orders"}, nil)
+	from := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	st := memState{id: {Definition: def, From: from, Until: current, CompleteFrom: from, Shape: RowShape - 1,
+		MinutesFrom: now.Add(-24 * time.Hour).Truncate(time.Minute), MinutesUntil: now.Truncate(time.Minute)}}
+	r := &fakeRoller{}
+	if err := worker(r, st, []Scope{{ID: id, Services: []string{"orders"}}}, &now).Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got := st[id]
+	if got.Shape != RowShape || !got.CompleteFrom.Equal(time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)) {
+		t.Fatalf("after the first tick: %+v, want the rebuild a day back from %s", got, current)
+	}
+	if !got.MinutesUntil.Equal(now.Truncate(time.Minute)) || !got.MinutesFrom.Equal(now.Truncate(time.Minute).Add(-minuteBackfillStep)) {
+		t.Fatalf("minutes did not start over: %+v", got)
+	}
+}
+
+// With the clock standing still the budget never runs out: one tick
+// fills the whole history, hours and minutes, and stops when nothing is
+// left.
+func TestOneTickFillsTheHistoryWhenTimeAllows(t *testing.T) {
+	id := uuid.New()
+	now := time.Date(2026, 12, 4, 21, 20, 0, 0, time.UTC)
+	r, st := &fakeRoller{}, memState{}
+	w := worker(r, st, []Scope{{ID: id, Services: []string{"orders"}}}, &now)
+	w.rounds = 0
+	if err := w.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	oldest := now.Truncate(time.Hour).Add(-MaxHistory).Truncate(24 * time.Hour)
+	got := st[id]
+	if !got.From.Equal(oldest) || !got.CompleteFrom.Equal(oldest) {
+		t.Fatalf("history reaches %s, want %s", got.From, oldest)
+	}
+	if want := now.Truncate(time.Minute).Add(-store.MinuteRollupHistory); !got.MinutesFrom.Equal(want) {
+		t.Fatalf("minutes reach %s, want %s", got.MinutesFrom, want)
+	}
+	if n := len(r.rolls); n != 31 {
+		t.Fatalf("%d hourly rolls, want 31 (from the midnight before, a day each back to %s)", n, oldest)
+	}
+}
+
+// The budget stops the backfill, and the integrations take turns, so the
+// first in the list does not take the whole tick.
+func TestBudgetStopsTheBackfillAndTurnsAreShared(t *testing.T) {
+	a, b := uuid.New(), uuid.New()
+	now := time.Date(2026, 12, 4, 21, 20, 0, 0, time.UTC)
+	r, st := &fakeRoller{}, memState{}
+	r.each = func() { now = now.Add(2 * time.Second) }
+	w := worker(r, st, []Scope{{ID: a, Services: []string{"orders"}}, {ID: b, Services: []string{"billing"}}}, &now)
+	w.rounds, w.Budget = 0, 15*time.Second
+	if err := w.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// Each roll takes 2 s, so the tick stops after about eight of them.
+	if total := len(r.rolls) + len(r.minutes); total < 6 || total > 9 {
+		t.Fatalf("%d rolls in a 15 s budget at 2 s each", total)
+	}
+	seen := map[string]int{}
+	for _, id := range r.ids {
+		seen[id]++
+	}
+	if seen[a.String()] == 0 || seen[b.String()] == 0 {
+		t.Fatalf("hourly rolls per integration %v: both should have had a turn", seen)
 	}
 }

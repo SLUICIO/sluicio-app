@@ -786,7 +786,7 @@ func (h *Handlers) integrationFlow(w http.ResponseWriter, r *http.Request) {
 	// service-only integrations, where the catalog's per-service counts
 	// stand).
 	flowAttrs := h.integrationGroups(r.Context(), id)
-	filteredCounts, fcErr := h.Store.ServiceTraceCountsFiltered(r.Context(), memberNames, tr.From, tr.To, flowAttrs)
+	filteredCounts, fcErr := h.Store.MemberTraceCounts(r.Context(), store.IntegrationSlice{Key: id.String(), Services: memberNames, Groups: flowAttrs}, tr.From, tr.To)
 	if fcErr != nil {
 		h.Logger.Warn("filtered flow node counts failed", "err", fcErr)
 		filteredCounts = nil
@@ -1282,7 +1282,7 @@ func (h *Handlers) getIntegration(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
 		return
 	}
-	matched := h.servicesFromMembers(r.Context(), memberNames, allServices, firingServices, errAcks, tr, detailAttrs)
+	matched := h.servicesFromMembers(r.Context(), id.String(), memberNames, allServices, firingServices, errAcks, tr, detailAttrs)
 
 	// The integration's state, by the fold the list and the export use.
 	// The member rows above keep their own statuses: a row is a statement
@@ -1914,6 +1914,7 @@ func (h *Handlers) reconcileCatalog(ctx context.Context) {
 // predicate; only this projection did not.
 func (h *Handlers) servicesFromMembers(
 	ctx context.Context,
+	integrationKey string,
 	members []string,
 	all []store.ServiceRow,
 	firingServices map[string]bool,
@@ -1930,7 +1931,7 @@ func (h *Handlers) servicesFromMembers(
 	var scoped map[string][2]uint64
 	if len(attrGroups) > 0 {
 		var err error
-		scoped, err = h.Store.ServiceTraceCountsFiltered(ctx, members, tr.From, tr.To, attrGroups)
+		scoped, err = h.Store.MemberTraceCounts(ctx, store.IntegrationSlice{Key: integrationKey, Services: members, Groups: attrGroups}, tr.From, tr.To)
 		if err != nil {
 			h.Logger.Warn("scoped member counts failed; falling back to service-wide", "err", err)
 			scoped = nil

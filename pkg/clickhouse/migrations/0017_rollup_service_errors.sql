@@ -16,7 +16,8 @@
 --
 -- Rows written before this column read as no errors, so cell-api records
 -- from which hour on the hourly rows carry it (integration_rollup_state.
--- errors_from) and rebuilds the older hours in the background.
+-- errors_from, since 0116 complete_from) and rebuilds the older hours in
+-- the background.
 ALTER TABLE integration_hourly
     ADD COLUMN IF NOT EXISTS ServiceErrors Map(String, DateTime64(9, 'UTC')) DEFAULT CAST(map(), 'Map(String, DateTime64(9, \'UTC\'))') AFTER Spans;
 

@@ -11,6 +11,10 @@
 //
 //	ROLLUP_PROBE_CH=localhost:9000 go test -tags liveprobe \
 //	  ./services/cell-api/internal/store/ -run TestRollupLive -v
+//
+// ROLLUP_PROBE_HAMMER=N then runs the rollup reads and writes six at a time
+// N rounds and fails if the server dies: ClickHouse 24.8 crashed (illegal
+// instruction) on reads of stored states that a single run survived.
 
 package store
 
@@ -19,7 +23,9 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -101,6 +107,11 @@ func TestRollupLive(t *testing.T) {
 			{Key: serviceNameAttrKey, Op: AttrOpEq, Value: "hub", Descendants: true},
 			{Key: "http.route", Op: AttrOpEq, Value: "/orders", Descendants: true},
 		}}},
+		// No descendants: the worker's own spans never match, yet it took
+		// part in every trace of the slice, and its member count says so.
+		{Key: "11111111-0000-0000-0000-000000000003", Services: []string{"hub", "worker"}, Groups: [][]LogAttrFilter{{
+			{Key: "http.route", Op: AttrOpEq, Value: "/orders"},
+		}}},
 	}
 	current := now.Truncate(time.Hour)
 	cov := map[string]RollupCoverage{}
@@ -109,7 +120,7 @@ func TestRollupLive(t *testing.T) {
 		if err := s.RollUpHours(octx, org, sl.Key, def, sl.Services, sl.Groups, start, current); err != nil {
 			t.Fatal(err)
 		}
-		cov[sl.Key] = RollupCoverage{Definition: def, From: start, Until: current, ErrorsFrom: start}
+		cov[sl.Key] = RollupCoverage{Definition: def, From: start, Until: current, CompleteFrom: start}
 	}
 
 	currentMinute := now.Truncate(time.Minute)
@@ -120,7 +131,7 @@ func TestRollupLive(t *testing.T) {
 		if err := s.RollUpMinutes(octx, org, sl.Key, def, sl.Services, sl.Groups, mFrom, currentMinute); err != nil {
 			t.Fatal(err)
 		}
-		minuteCov[sl.Key] = RollupCoverage{Definition: def, From: mFrom, Until: currentMinute, ErrorsFrom: mFrom}
+		minuteCov[sl.Key] = RollupCoverage{Definition: def, From: mFrom, Until: currentMinute, CompleteFrom: mFrom}
 	}
 
 	// Two days from the hourly rollups; six hours and one from the minute
@@ -139,7 +150,12 @@ func TestRollupLive(t *testing.T) {
 		compareRolled(t, s, ctx, octx, org, slices, w.label, w.from, currentMinute, w.g, cov, minuteCov)
 	}
 
-	compareRolledErrors(t, s, ctx, octx, org, slices, start, currentMinute, cov, minuteCov)
+	// The third slice has no errors of its own (they are in the worker).
+	compareRolledErrors(t, s, ctx, octx, org, slices[:2], start, currentMinute, cov, minuteCov)
+
+	if n, _ := strconv.Atoi(os.Getenv("ROLLUP_PROBE_HAMMER")); n > 0 {
+		hammerRollups(t, addr, db, org, slices, n, cov, minuteCov, start, currentMinute)
+	}
 
 	from := current.Add(-48 * time.Hour)
 	// A reader whose member list differs (one who may see only some
@@ -203,6 +219,15 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 		if err != nil {
 			t.Fatal(err)
 		}
+		liveMembers := map[string]map[string][2]uint64{}
+		for _, sl := range read {
+			if len(sl.Groups) == 0 {
+				continue
+			}
+			if liveMembers[sl.Key], err = s.ServiceTraceCountsFiltered(rctx, sl.Services, from, now, sl.Groups); err != nil {
+				t.Fatal(err)
+			}
+		}
 		SetRollupCoverage(hourCov)
 		SetMinuteRollupCoverage(minuteCov)
 		s.series, s.sliceStats = seriesCache{}, sliceStatCache{}
@@ -237,6 +262,20 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 			if rs.OpenErrorTraces != ls.OpenErrorTraces || rs.SampleTraceID != ls.SampleTraceID {
 				t.Errorf("%s %s: open errors %d (%s) from rollups, %d (%s) from spans", name, sl.Key, rs.OpenErrorTraces, rs.SampleTraceID, ls.OpenErrorTraces, ls.SampleTraceID)
 			}
+			if len(sl.Groups) == 0 {
+				continue
+			}
+			rm, ok, err := s.RolledMemberCounts(rctx, sl, from, now)
+			if err != nil || !ok {
+				t.Fatalf("%s %s: member counts not read from the rollups (ok=%v, err=%v)", name, sl.Key, ok, err)
+			}
+			lm := liveMembers[sl.Key]
+			for _, svc := range sl.Services {
+				l, r := lm[svc], rm[svc]
+				if l[0] == 0 || !within(int(r[0]), int(l[0]), 0.03) || !within(int(r[1]), int(l[1]), 0.05) {
+					t.Errorf("%s %s: %s took part in %v traces from rollups, %v from spans", name, sl.Key, svc, r, l)
+				}
+			}
 		}
 	}
 
@@ -264,7 +303,7 @@ func compareRolledErrors(t *testing.T, s *Store, ctx, octx context.Context, org 
 	recent := map[string]RollupCoverage{}
 	behind := map[string]RollupCoverage{}
 	for k, c := range hourCov {
-		c.ErrorsFrom = c.Until.Add(-24 * time.Hour)
+		c.CompleteFrom = c.Until.Add(-24 * time.Hour)
 		recent[k] = c
 	}
 	for k, c := range minuteCov {
@@ -321,4 +360,67 @@ func compareRolledErrors(t *testing.T, s *Store, ctx, octx context.Context, org 
 	}
 	rollupCoverageMap.Store(nil)
 	minuteCoverageMap.Store(nil)
+}
+
+// hammerRollups runs every rollup read and a minute roll six at a time,
+// rounds times, on a connection with cell-api's settings, and fails when
+// the server stops answering.
+func hammerRollups(t *testing.T, addr, db, org string, slices []IntegrationSlice, rounds int, hourCov, minuteCov map[string]RollupCoverage, start, now time.Time) {
+	t.Helper()
+	conn, err := clickhouse.Open(&clickhouse.Options{Addr: []string{addr}, Auth: clickhouse.Auth{Database: db},
+		Settings: clickhouse.Settings{"optimize_group_by_constant_keys": 0}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New(conn)
+	octx := imclickhouse.WithOrgFilter(context.Background(), org)
+	SetRollupCoverage(hourCov)
+	SetMinuteRollupCoverage(minuteCov)
+	reads := []func(context.Context) error{
+		func(ctx context.Context) error {
+			_, err := s.SliceTraceStats(ctx, slices, SliceQuery{From: now.Add(-48 * time.Hour), To: now})
+			return err
+		},
+		func(ctx context.Context) error {
+			_, err := s.SliceTraceStats(ctx, slices, SliceQuery{From: now.Add(-time.Hour), To: now})
+			return err
+		},
+		func(ctx context.Context) error {
+			_, _, err := s.RolledMemberCounts(ctx, slices[2], now.Add(-48*time.Hour), now)
+			return err
+		},
+		func(ctx context.Context) error {
+			_, _, err := s.RolledMemberCounts(ctx, slices[1], now.Add(-6*time.Hour), now)
+			return err
+		},
+		func(ctx context.Context) error {
+			_, _, err := s.rolledErrorStats(ctx, slices[1], start, now)
+			return err
+		},
+		func(ctx context.Context) error {
+			sl := slices[2]
+			return s.RollUpMinutes(ctx, org, sl.Key, RollupDefinition(sl.Services, sl.Groups), sl.Services, sl.Groups, now.Add(-time.Hour), now)
+		},
+	}
+	for r := 0; r < rounds; r++ {
+		var wg sync.WaitGroup
+		errs := make([]error, len(reads))
+		for i, read := range reads {
+			wg.Add(1)
+			go func(i int, read func(context.Context) error) {
+				defer wg.Done()
+				errs[i] = read(octx)
+			}(i, read)
+		}
+		wg.Wait()
+		if err := conn.Ping(context.Background()); err != nil {
+			t.Fatalf("server gone after round %d: %v (reads: %v)", r+1, err, errs)
+		}
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("round %d, read %d: %v", r+1, i, err)
+			}
+		}
+	}
+	t.Logf("%d rounds of %d rollup reads and writes at once", rounds, len(reads))
 }

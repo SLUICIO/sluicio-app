@@ -53,7 +53,7 @@ func TestPGState(t *testing.T) {
 	}
 	hour := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
 	full := State{Definition: "d1", From: hour.Add(-72 * time.Hour), Until: hour,
-		MinutesFrom: hour.Add(-24 * time.Hour), MinutesUntil: hour.Add(17 * time.Minute), ErrorsFrom: hour.Add(-24 * time.Hour)}
+		MinutesFrom: hour.Add(-24 * time.Hour), MinutesUntil: hour.Add(17 * time.Minute), CompleteFrom: hour.Add(-24 * time.Hour), Shape: RowShape}
 	bare := State{Definition: "d2", From: hour, Until: hour}
 	store := PGState{Pool: pool}
 	if err := store.Save(ctx, a, full); err != nil {
@@ -73,7 +73,7 @@ func TestPGState(t *testing.T) {
 		t.Errorf("loaded %+v, saved %+v", got[b], bare)
 	}
 	// Saving again replaces the row.
-	full.ErrorsFrom = full.From
+	full.CompleteFrom = full.From
 	if err := store.Save(ctx, a, full); err != nil {
 		t.Fatal(err)
 	}

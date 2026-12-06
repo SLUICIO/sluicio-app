@@ -110,6 +110,18 @@ func TestReadsAcrossUpgrade(t *testing.T) {
 	if rolledErrs != 0 {
 		t.Errorf("old rollup rows read as %d errors", rolledErrs)
 	}
+	// And the way the member list reads them (0018): empty, no failure.
+	var members, memberErrs map[string]uint64
+	if err := conn.QueryRow(ctx, `
+		SELECT uniqMapMerge(t), uniqMapMerge(e) FROM (
+		    SELECT MemberTraces AS t, MemberErrorTraces AS e FROM integration_hourly FINAL WHERE IntegrationId = 'i'
+		    UNION ALL SELECT MemberTraces AS t, MemberErrorTraces AS e FROM integration_minutely FINAL WHERE IntegrationId = 'i'
+		)`).Scan(&members, &memberErrs); err != nil {
+		t.Fatalf("old rollup rows are unreadable through MemberTraces: %v", err)
+	}
+	if len(members) != 0 || len(memberErrs) != 0 {
+		t.Errorf("old rollup rows read as members %v, %v", members, memberErrs)
+	}
 
 	var typ, msg, env string
 	if err := conn.QueryRow(ctx, `SELECT ExceptionType, ExceptionMessage, Environment FROM traces WHERE TraceId = 'old'`).Scan(&typ, &msg, &env); err != nil {
