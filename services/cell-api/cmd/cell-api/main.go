@@ -524,6 +524,15 @@ func main() {
 			return out, nil
 		},
 	}
+	// ROLLUP_INTERVAL shortens the tick for the nightly performance gate
+	// (deploy/loadtest): a fresh cell rebuilds its history a few
+	// integration-days a tick, and at a minute a tick a week of 32
+	// integrations takes the better part of an hour, while the open errors
+	// read the part not yet rolled from spans. Logged when set.
+	if d := envDuration("ROLLUP_INTERVAL", 0); d > 0 {
+		rollupWorker.Interval = d
+		logger.Warn("rollup tick shortened from the shipped default", "interval", d, "default", time.Minute)
+	}
 	go rollupWorker.Run(bgCtx)
 
 	// Background alerting: evaluate metric rules and deliver firings to
