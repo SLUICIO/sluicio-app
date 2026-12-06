@@ -150,6 +150,23 @@ func TestRollupLive(t *testing.T) {
 		compareRolled(t, s, ctx, octx, org, slices, w.label, w.from, currentMinute, w.g, cov, minuteCov)
 	}
 
+	// The shared read answers for every covered integration (a failure
+	// would fall back to per-batch reads unseen, so ask it directly).
+	SetRollupCoverage(cov)
+	SetMinuteRollupCoverage(minuteCov)
+	for _, w := range []struct {
+		g    rollupGrain
+		from time.Time
+	}{{hourGrain, current.Add(-48 * time.Hour)}, {minuteGrain, now.Add(-time.Hour)}} {
+		s.rolledAll = rolledAllCache{}
+		all := s.readAllRollups(octx, w.g, w.from, currentMinute, 24, true)
+		for _, sl := range slices {
+			if e, ok := all[sl.Key]; !ok || e.def != cov[sl.Key].Definition || e.stat.Traces == 0 {
+				t.Errorf("%s: shared read for %s: %+v (present %v)", w.g.table, sl.Key, e, ok)
+			}
+		}
+	}
+
 	// The third slice has no errors of its own (they are in the worker).
 	compareRolledErrors(t, s, ctx, octx, org, slices[:2], start, currentMinute, cov, minuteCov)
 
@@ -210,7 +227,7 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 		// Live first, with no coverage published, then from the rollups.
 		rollupCoverageMap.Store(nil)
 		minuteCoverageMap.Store(nil)
-		s.series, s.sliceStats = seriesCache{}, sliceStatCache{}
+		s.series, s.sliceStats, s.rolledAll = seriesCache{}, sliceStatCache{}, rolledAllCache{}
 		liveSeries, err := s.IntegrationSeries(rctx, read, from, now, 24)
 		if err != nil {
 			t.Fatal(err)
@@ -230,7 +247,7 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 		}
 		SetRollupCoverage(hourCov)
 		SetMinuteRollupCoverage(minuteCov)
-		s.series, s.sliceStats = seriesCache{}, sliceStatCache{}
+		s.series, s.sliceStats, s.rolledAll = seriesCache{}, sliceStatCache{}, rolledAllCache{}
 		for _, sl := range read {
 			if _, _, _, ok := rollupWindow(g, sl, from, now); !ok {
 				t.Fatalf("%s %s: not read from the rollups", name, sl.Key)
@@ -378,11 +395,11 @@ func hammerRollups(t *testing.T, addr, db, org string, slices []IntegrationSlice
 	SetMinuteRollupCoverage(minuteCov)
 	reads := []func(context.Context) error{
 		func(ctx context.Context) error {
-			_, err := s.SliceTraceStats(ctx, slices, SliceQuery{From: now.Add(-48 * time.Hour), To: now})
+			_, err := s.readAllRollupsOnce(ctx, hourGrain, hourCov, now.Add(-48*time.Hour).Truncate(time.Hour), now, 24)
 			return err
 		},
 		func(ctx context.Context) error {
-			_, err := s.SliceTraceStats(ctx, slices, SliceQuery{From: now.Add(-time.Hour), To: now})
+			_, err := s.readAllRollupsOnce(ctx, minuteGrain, minuteCov, now.Add(-time.Hour).Truncate(time.Minute), now, 24)
 			return err
 		},
 		func(ctx context.Context) error {

@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
+
+	imclickhouse "github.com/sluicio/sluicio-app/pkg/clickhouse"
 )
 
 // RollupMinWindow is the shortest window read from hourly rollups. Below a
@@ -289,16 +292,29 @@ func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from
 	if !ok {
 		return out, slices, nil
 	}
+	// Every integration's rows for this window in one read, shared by the
+	// batches of a dashboard pass and by every viewer of it. A read of one
+	// slice (an integration's own page) uses it when there is one but does
+	// not start it: it would read every integration to answer for one.
+	shared := s.readAllRollups(ctx, g, from, to, buckets, len(slices) > 1)
+	var todo []IntegrationSlice
+	for _, sl := range slices {
+		if e, ok := shared[sl.Key]; ok && len(sl.Services) > 0 && e.def == RollupDefinition(sl.Services, withoutEnvironment(sl.Groups)) {
+			st := e.stat
+			st.Series = append([]int(nil), e.stat.Series...)
+			out[sl.Key] = st
+			continue
+		}
+		todo = append(todo, sl)
+	}
+	if len(todo) == 0 {
+		return out, nil, nil
+	}
+
 	var rest []IntegrationSlice
 	var inner []string
 	var args []any
 	start := from.UTC().Truncate(g.unit)
-	// Whole units per bucket; what runs past the last bucket (the current
-	// unit, a window not divisible by the bucket count) is folded into it.
-	stepUnits := int64(to.Sub(start)/g.unit) / int64(buckets)
-	if stepUnits < 1 {
-		stepUnits = 1
-	}
 	// stored reads one rollup table's rows of a slice. bucket is the time
 	// the rows count under (h): their own column, or for minute rows of a
 	// day's current hour that hour, so their traces merge as one hour's.
@@ -313,13 +329,15 @@ func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from
 		    WHERE IntegrationId = ? AND Definition = ? AND %[1]s >= ? AND %[1]s < ?`, column, table, errCols, bucket))
 		args = append(args, key, key, def, from, until)
 	}
-	for _, sl := range slices {
+	for _, sl := range todo {
 		def, _, liveFrom, ok := rollupWindow(g, sl, from, to)
 		if !ok {
 			rest = append(rest, sl)
 			continue
 		}
 		stored(g.table, g.column, g.column, sl.Key, def, start, liveFrom)
+		// Covered: a slice with no rows in the window had no traffic.
+		out[sl.Key] = rollupStat{SeriesStat: SeriesStat{Series: make([]int, buckets)}, Errors: g.errors}
 		if g == hourGrain {
 			// The current hour: from the minute rollups when they reach it,
 			// else from spans.
@@ -343,13 +361,38 @@ func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from
 				args = append(args, sliceArgs...)
 			}
 		}
-		out[sl.Key] = rollupStat{SeriesStat: SeriesStat{Series: make([]int, buckets)}, Errors: g.errors}
 	}
 	if len(inner) == 0 {
 		return out, rest, nil
 	}
-	union := strings.Join(inner, "\n\t\t    UNION ALL")
+	read, err := s.mergeRollupRows(ctx, g, inner, args, start, to, buckets)
+	if err != nil {
+		return nil, nil, err
+	}
+	for k, st := range read {
+		out[k] = st
+	}
+	return out, rest, nil
+}
 
+// mergeRollupRows runs the parts of a rollup read (each a SELECT of k, h,
+// t, e, d, n and, for minute rows, le and lx) and merges them per k: the
+// totals, then the series. The series has buckets buckets of a whole
+// number of units each, from the unit of from; a bucket sums its units'
+// distinct traces. Every k a part names gets an entry, traffic or not.
+//
+// Two plain reads, per unit and per slice. Not uniqMergeResample: on
+// ClickHouse 24.8 merging stored uniq states with -Resample crashed the
+// server (Illegal instruction).
+func (s *Store) mergeRollupRows(ctx context.Context, g rollupGrain, inner []string, args []any, start, to time.Time, buckets int) (map[string]rollupStat, error) {
+	out := map[string]rollupStat{}
+	// Whole units per bucket; what runs past the last bucket (the current
+	// unit, a window not divisible by the bucket count) is folded into it.
+	stepUnits := int64(to.Sub(start)/g.unit) / int64(buckets)
+	if stepUnits < 1 {
+		stepUnits = 1
+	}
+	union := strings.Join(inner, "\n\t\t    UNION ALL")
 	errSel := ""
 	if g.errors {
 		errSel = ", max(le) AS last_at, argMaxMerge(lx) AS last"
@@ -361,7 +404,7 @@ func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from
 		)
 		GROUP BY k`, args...)
 	if err != nil {
-		return nil, nil, fmt.Errorf("integration rollups: %w", err)
+		return nil, fmt.Errorf("integration rollups: %w", err)
 	}
 	for rows.Next() {
 		var key string
@@ -375,9 +418,9 @@ func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from
 		}
 		if err := rows.Scan(dest...); err != nil {
 			rows.Close()
-			return nil, nil, err
+			return nil, err
 		}
-		st := out[key]
+		st := rollupStat{SeriesStat: SeriesStat{Series: make([]int, buckets)}, Errors: g.errors}
 		st.Traces, st.ErrorTraces, st.P95Ms, st.Samples = traces, errors, safeFloat(p95), spans
 		if g.errors && errors > 0 && lastAt.Unix() > 0 {
 			st.LastErrorAt = lastAt.UTC()
@@ -390,7 +433,7 @@ func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 
 	rows, err = s.conn.Query(ctx, `
@@ -399,7 +442,7 @@ func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from
 		)
 		GROUP BY k, h`, args...)
 	if err != nil {
-		return nil, nil, fmt.Errorf("integration rollups by %s: %w", g.column, err)
+		return nil, fmt.Errorf("integration rollups by %s: %w", g.column, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -407,7 +450,7 @@ func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from
 		var at time.Time
 		var n uint64
 		if err := rows.Scan(&key, &at, &n); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		i := int(int64(at.Sub(start)/g.unit) / stepUnits)
 		if i < 0 {
@@ -420,7 +463,174 @@ func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from
 			st.Series[i] += int(n)
 		}
 	}
-	return out, rest, rows.Err()
+	return out, rows.Err()
+}
+
+// rolledAllEntry is one shared read of every integration's rollups for a
+// window: per integration key its numbers and the definition they were
+// read for. done closes when the read finishes; a read that failed is not
+// kept.
+type rolledAllEntry struct {
+	at    time.Time
+	ttl   time.Duration
+	done  chan struct{}
+	stats map[string]rolledAll
+	err   error
+}
+
+type rolledAll struct {
+	def  string
+	stat rollupStat
+}
+
+type rolledAllCache struct {
+	mu      sync.Mutex
+	entries map[string]*rolledAllEntry
+}
+
+// readAllRollups reads, for the window, every integration whose rollups
+// cover it, in one read shared by everyone who asks for the same window
+// within sharedReadTTL. A dashboard pass asks for its integrations ten at a
+// time, and with a hundred and fifty integrations that was thirty rollup
+// reads per window and refresh, each with a part per integration; it is
+// now two, whoever asks and however many there are. Callers concurrent
+// with the read wait for it rather than starting their own. Integrations
+// whose current hour the minute rollups do not reach are left out and read
+// per batch, where their live tail is read too. So is everything when the
+// shared read fails: nil then, never an error.
+func (s *Store) readAllRollups(ctx context.Context, g rollupGrain, from, to time.Time, buckets int, mayStart bool) map[string]rolledAll {
+	src := g.coverage.Load()
+	if src == nil || len(*src) == 0 {
+		return nil
+	}
+	start := from.UTC().Truncate(g.unit)
+	end := to.UTC().Truncate(time.Minute)
+	key := fmt.Sprintf("%s|%s|%d|%d|%d", imclickhouse.TableFilterKey(ctx), g.table, start.Unix(), end.Unix(), buckets)
+	now := time.Now()
+	c := &s.rolledAll
+	c.mu.Lock()
+	if e, ok := c.entries[key]; ok {
+		select {
+		case <-e.done:
+			if now.Sub(e.at) < e.ttl {
+				c.mu.Unlock()
+				return e.stats
+			}
+		default:
+			c.mu.Unlock()
+			select {
+			case <-e.done:
+			case <-ctx.Done():
+				return nil
+			}
+			return e.stats
+		}
+	}
+	if !mayStart {
+		c.mu.Unlock()
+		return nil
+	}
+	e := &rolledAllEntry{at: now, ttl: sharedReadTTL(to.Sub(from).Round(time.Second)), done: make(chan struct{})}
+	if c.entries == nil {
+		c.entries = map[string]*rolledAllEntry{}
+	}
+	for k, old := range c.entries {
+		select {
+		case <-old.done:
+			if now.Sub(old.at) >= old.ttl {
+				delete(c.entries, k)
+			}
+		default:
+		}
+	}
+	c.entries[key] = e
+	c.mu.Unlock()
+
+	// The read serves everyone waiting for it, so the request that
+	// happened to start it hanging up does not end it.
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	e.stats, e.err = s.readAllRollupsOnce(rctx, g, *src, start, to, buckets)
+	cancel()
+	if e.err != nil {
+		e.stats = nil
+		c.mu.Lock()
+		if c.entries[key] == e {
+			delete(c.entries, key)
+		}
+		c.mu.Unlock()
+	}
+	close(e.done)
+	return e.stats
+}
+
+func (s *Store) readAllRollupsOnce(ctx context.Context, g rollupGrain, coverage map[string]RollupCoverage, start, to time.Time, buckets int) (map[string]rolledAll, error) {
+	// Parts share their time range: the integrations whose coverage ends
+	// at the same unit (nearly all of them) are one part, named by their
+	// (IntegrationId, Definition) pairs.
+	type part struct {
+		table, column, bucket string
+		from, until           time.Time
+	}
+	groups := map[part][]any{}
+	var order []part
+	defs := map[string]string{}
+	add := func(p part, key, def string) {
+		if _, ok := groups[p]; !ok {
+			order = append(order, p)
+		}
+		groups[p] = append(groups[p], key, def)
+	}
+	for key, cov := range coverage {
+		liveFrom := to.UTC().Truncate(g.unit)
+		if liveFrom.After(cov.Until) && liveFrom.Sub(cov.Until) <= g.maxLag {
+			liveFrom = cov.Until
+		}
+		if cov.Definition == "" || start.Before(cov.From) || liveFrom.After(cov.Until) || !liveFrom.After(start) {
+			continue
+		}
+		if g == hourGrain {
+			mcov, ok := coverageFor(minuteGrain.coverage, key)
+			if !ok || mcov.Definition != cov.Definition || mcov.From.After(liveFrom) || to.Sub(mcov.Until) > minuteRollupMaxLag {
+				continue
+			}
+			add(part{minuteGrain.table, minuteGrain.column, "toStartOfHour(Minute)", liveFrom, mcov.Until}, key, cov.Definition)
+		}
+		add(part{g.table, g.column, g.column, start, liveFrom}, key, cov.Definition)
+		defs[key] = cov.Definition
+	}
+	if len(order) == 0 {
+		return map[string]rolledAll{}, nil
+	}
+	errCols := ""
+	if g.errors {
+		errCols = ", LastErrorAt AS le, LastError AS lx"
+	}
+	var inner []string
+	var args []any
+	for _, p := range order {
+		pairs := groups[p]
+		inner = append(inner, fmt.Sprintf(`
+		    SELECT IntegrationId AS k, %[4]s AS h, Traces AS t, ErrorTraces AS e, Durations AS d, Spans AS n%[3]s
+		    FROM %[2]s FINAL
+		    WHERE (IntegrationId, Definition) IN (%[5]s) AND %[1]s >= ? AND %[1]s < ?`,
+			p.column, p.table, errCols, p.bucket, strings.TrimSuffix(strings.Repeat("(?, ?),", len(pairs)/2), ",")))
+		args = append(args, pairs...)
+		args = append(args, p.from, p.until)
+	}
+	read, err := s.mergeRollupRows(ctx, g, inner, args, start, to, buckets)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]rolledAll, len(defs))
+	for key, def := range defs {
+		st, ok := read[key]
+		if !ok {
+			// Covered, and no traffic in the window.
+			st = rollupStat{SeriesStat: SeriesStat{Series: make([]int, buckets)}, Errors: g.errors}
+		}
+		out[key] = rolledAll{def: def, stat: st}
+	}
+	return out, nil
 }
 
 // RolledEnvironments returns the environments a slice had spans in over

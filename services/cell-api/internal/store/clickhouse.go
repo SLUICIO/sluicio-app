@@ -29,6 +29,7 @@ type Store struct {
 	series       seriesCache
 	sliceStats   sliceStatCache
 	services     servicesCache
+	rolledAll    rolledAllCache
 }
 
 // New returns a Store backed by the given ClickHouse connection.
