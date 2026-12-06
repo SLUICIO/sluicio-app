@@ -80,17 +80,25 @@ func (h *Handlers) addMember(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusInternalServerError, "lookup failed")
 		return
 	}
+	created := false
 	if errors.Is(err, identity.ErrNotFound) {
 		user, err = h.Identity.CreateUser(r.Context(), email, name)
+		if errors.Is(err, identity.ErrUserExists) {
+			// Another request created this address between the lookup
+			// and the insert. The unique index kept it to one account;
+			// joining that account is what this request would have done
+			// had it arrived a moment later.
+			user, err = h.Identity.GetUserByEmail(r.Context(), email)
+		} else if err == nil {
+			created = true
+		}
 		if err != nil {
-			if errors.Is(err, identity.ErrUserExists) {
-				httpserver.WriteError(w, http.StatusConflict, "a user with that email already exists")
-				return
-			}
 			h.Logger.Error("add member: create user failed", "err", err)
 			httpserver.WriteError(w, http.StatusInternalServerError, "create failed")
 			return
 		}
+	}
+	if created {
 		// Set the initial password the admin entered. must_reset_password
 		// stays whatever the migration default is (false here, but we
 		// want true for invited users so they're forced to rotate). Bump
