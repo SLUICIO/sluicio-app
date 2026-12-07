@@ -30,6 +30,7 @@ import MatcherConfig from "../components/MatcherConfig";
 import { EditDrawer, TabStrip } from "../components/primitives";
 import type {
   AlertRule,
+  ExternalLink,
   IntegrationDetail,
   NotificationChannel,
   RuleDelivery,
@@ -57,6 +58,8 @@ import HealthChecks from "../components/health/HealthChecks";
 import EnvironmentScopeField, { envScopeLabel, envScopePayload, initialEnvScope, type EnvScope } from "../components/health/EnvironmentScopeField";
 import DeclaredEnvironments from "../components/integrations/DeclaredEnvironments";
 import IntegrationSources from "../components/IntegrationSources";
+import LinksEditor from "../components/links/LinksEditor";
+import { cleanLinks, linksChanged } from "../lib/externalLinks";
 import { useProductName } from "../lib/useProductName";
 
 type TimeUnit = "seconds" | "minutes" | "hours";
@@ -229,6 +232,12 @@ export default function IntegrationSettings() {
           description={integration.integration.description}
           canWrite={canWrite}
           onSaved={refresh}
+        />
+        <IntegrationLinksEditor
+          integrationId={id}
+          links={integration.links ?? []}
+          canWrite={canWrite}
+          onSaved={(links) => setIntegration((d) => (d ? { ...d, links } : d))}
         />
         </div>
       )}
@@ -1290,6 +1299,73 @@ function IntegrationDetailsEditor({
           <p className="muted" style={{ fontSize: 12 }}>
             Your role doesn't allow editing this integration.
           </p>
+        )}
+      </form>
+    </section>
+  );
+}
+
+// IntegrationLinksEditor: the integration's external links (runbook,
+// console, repository), in the order the header's Links button lists
+// them. Edited here rather than from the header, so the header only ever
+// shows links and an integration without any shows nothing.
+function IntegrationLinksEditor({
+  integrationId,
+  links,
+  canWrite,
+  onSaved,
+}: {
+  integrationId: string;
+  links: ExternalLink[];
+  canWrite: boolean;
+  onSaved: (links: ExternalLink[]) => void;
+}) {
+  const [rows, setRows] = useState<ExternalLink[]>(links);
+  const [problems, setProblems] = useState<Record<number, string>>({});
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [savedAt, setSavedAt] = useState(0);
+  useEffect(() => setRows(links), [links]);
+  const dirty = linksChanged(rows, links);
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    const cleaned = cleanLinks(rows);
+    setProblems(cleaned.problems);
+    if (Object.keys(cleaned.problems).length > 0) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const r = await api.putIntegrationLinks(integrationId, cleaned.links);
+      setSavedAt(Date.now());
+      onSaved(r.links);
+    } catch (e) {
+      setError(String((e as Error).message ?? e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="overflow-hidden rounded-lg border bg-surface-2" style={{ borderColor: "var(--border)" }}>
+      <div className="border-b border-border px-4 py-3">
+        <h2 className="text-base font-semibold">Links</h2>
+        <p className="text-xs text-muted mt-1">
+          Where people go from here: the runbook, the vendor console, the repository, the ticket queue. They open from the Links
+          button in the integration's header, in this order.
+        </p>
+      </div>
+      <form onSubmit={save} className="p-4" style={{ display: "flex", flexDirection: "column", gap: 12, maxWidth: 720 }}>
+        {error && <div className="alert alert--error">{error}</div>}
+        {rows.length === 0 && !canWrite && <p className="muted" style={{ fontSize: 13, margin: 0 }}>No links.</p>}
+        <LinksEditor rows={rows} onChange={setRows} problems={problems} disabled={!canWrite} />
+        {canWrite && (
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <button type="submit" className="btn btn--primary" disabled={saving || !dirty}>
+              {saving ? "Saving…" : "Save links"}
+            </button>
+            {savedAt > 0 && !dirty && <span className="muted" style={{ fontSize: 12 }}>Saved.</span>}
+          </div>
         )}
       </form>
     </section>

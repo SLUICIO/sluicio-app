@@ -71,6 +71,7 @@ import (
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/errordays"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/errornotify"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/eventsubs"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/extlinks"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/facetmappings"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/facetoverrides"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/identity"
@@ -386,6 +387,7 @@ func main() {
 		MessageViews:        messageViews,
 		Dashboards:          dashboardStore,
 		Tags:                tagStore,
+		ExtLinks:            extlinks.NewStore(pg),
 		Alerts:              alertStore,
 		Maintenance:         maintenance.NewStore(pg),
 		NotifyTemplates:     notifytemplates.NewStore(pg),

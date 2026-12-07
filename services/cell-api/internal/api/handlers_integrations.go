@@ -1376,6 +1376,7 @@ func (h *Handlers) getIntegration(w http.ResponseWriter, r *http.Request) {
 		"services":              matched,
 		"status":                status,
 		"tags":                  integTags,
+		"links":                 h.integrationLinks(r.Context(), middleware.OrgID(r), id),
 		"window":                tr.Window(),
 		"message_count":         messageCount,
 		"error_message_count":   errorMessageCount,

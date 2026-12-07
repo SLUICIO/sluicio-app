@@ -186,6 +186,40 @@ var summaryOverrides = map[string]string{
 	"POST /api/v1/integrations/{id}/matchers":               "Add one matcher to an integration",
 	"PUT /api/v1/integrations/{id}/matchers":                "Replace an integration's whole matcher set (and optionally rule_match) in one transaction",
 	"DELETE /api/v1/integrations/{id}/matchers/{matcherId}": "Remove one matcher from an integration",
+	// The rule would say "Update integration", which hides that these
+	// replace a whole list and that one shape serves all three subjects.
+	"PUT /api/v1/integrations/{id}/links": "Replace an integration's external links, the whole list in order",
+	"PUT /api/v1/services/{name}/links":   "Replace a service's external links, the whole list in order",
+	"PUT /api/v1/systems/{id}/links":      "Replace a system's own external links, the whole list in order",
+}
+
+// linksBody is the body of the three external-links routes.
+var linksBody = map[string]any{
+	"required": true,
+	"description": "The complete new list, in the order it is shown; [] removes every link. url must be an absolute http or https address. " +
+		"An empty label is shown as the address's host. At most 50 links; labels up to 120 characters, addresses up to 2048. Answers {links} as saved.",
+	"content": map[string]any{"application/json": map[string]any{"schema": map[string]any{
+		"type": "object", "required": []string{"links"},
+		"properties": map[string]any{"links": map[string]any{
+			"type": "array", "maxItems": 50,
+			"items": map[string]any{
+				"type": "object", "required": []string{"url"},
+				"properties": map[string]any{
+					"label": map[string]any{"type": "string", "maxLength": 120},
+					"url":   map[string]any{"type": "string", "format": "uri", "maxLength": 2048},
+				},
+			},
+		}},
+	}}},
+}
+
+// requestBodies document the body of the few routes whose shape is not
+// obvious from the path. Like summaryOverrides it is kept small: the
+// mechanical document is honest about knowing only the route table.
+var requestBodies = map[string]map[string]any{
+	"PUT /api/v1/integrations/{id}/links": linksBody,
+	"PUT /api/v1/services/{name}/links":   linksBody,
+	"PUT /api/v1/systems/{id}/links":      linksBody,
 }
 
 func summaryFor(method, p, tag string) string {
@@ -234,6 +268,9 @@ func buildDoc(routes []route) map[string]any {
 		}
 		if params := pathParams(r.Path); len(params) > 0 {
 			op["parameters"] = params
+		}
+		if body, ok := requestBodies[r.Method+" "+r.Path]; ok {
+			op["requestBody"] = body
 		}
 
 		if paths[r.Path] == nil {

@@ -71,7 +71,7 @@ func TestToolCatalogueCoversTheReadSurface(t *testing.T) {
 		"sluicio_delayed_messages", "sluicio_list_notification_channels", "sluicio_span_names",
 		"sluicio_metric_label_values", "sluicio_backtest_rule", "sluicio_proposal_options",
 		"sluicio_propose_alert_rule", "sluicio_propose_trace_completion_rule",
-		"sluicio_propose_integration_settings", "sluicio_propose_metric_source",
+		"sluicio_propose_integration_settings", "sluicio_propose_metric_source", "sluicio_propose_links",
 	} {
 		if !names[want] {
 			t.Errorf("catalogue missing %s", want)

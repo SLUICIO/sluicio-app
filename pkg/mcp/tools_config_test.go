@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -122,6 +123,31 @@ func TestProposeMetricSourceAppendsOne(t *testing.T) {
 	}
 	if added["signal"] != "metrics" || added["origin_kind"] != "service" || added["origin"] != "servicebus" {
 		t.Fatalf("the added source: %+v", added)
+	}
+}
+
+// One tool proposes the links of any of the three subjects, each as the
+// proposal kind the cell takes for it.
+func TestProposeLinksFilesTheSubjectsKind(t *testing.T) {
+	links := []any{map[string]any{"label": "Runbook", "url": "https://wiki.example.test/orders"}}
+	seen, _ := callRecording(t, "sluicio_propose_links", map[string]any{"integration_id": "i-1", "links": links, "rationale": "on-call asks for it"}, nil)
+	if b := seen[0].body; b["target_kind"] != "integration_settings" || b["target_id"] != "i-1" || b["changes"].([]any)[0].(map[string]any)["field"] != "links" {
+		t.Fatalf("integration: %+v", b)
+	}
+	seen, _ = callRecording(t, "sluicio_propose_links", map[string]any{"service_name": "orders-api", "links": links, "rationale": "on-call asks for it"}, nil)
+	b := seen[0].body
+	after := b["changes"].([]any)[0].(map[string]any)["after"].(map[string]any)
+	if b["target_kind"] != "service_links" || b["target_id"] != nil || after["service"] != "orders-api" || len(after["links"].([]any)) != 1 {
+		t.Fatalf("service: %+v", b)
+	}
+	seen, _ = callRecording(t, "sluicio_propose_links", map[string]any{"system_id": "s-1", "links": []any{}, "rationale": "the console moved"}, nil)
+	if b := seen[0].body; b["target_kind"] != "system_links" || b["target_id"] != "s-1" {
+		t.Fatalf("system: %+v", b)
+	}
+	msg, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{
+		"name": "sluicio_propose_links", "arguments": map[string]any{"service_name": "a", "system_id": "s-1", "links": links, "rationale": "x"}}})
+	if out := string(NewServer("http://127.0.0.1:9", "Bearer x").HandleMessage(msg)); !strings.Contains(out, "exactly one of") {
+		t.Fatalf("two subjects are refused: %s", out)
 	}
 }
 
