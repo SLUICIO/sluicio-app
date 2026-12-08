@@ -279,6 +279,12 @@ type FlowEdge struct {
 	// that draws them identically says something false about latency,
 	// coupling and what a failure means (issue #25).
 	Kind string `json:"kind,omitempty"`
+	// Remembered marks a call the integration's rules selected in an
+	// earlier hour but not in the window on screen: part of its shape,
+	// with no counts. LastSeenAt is the start of the last hour it was
+	// made in. Kept for as long as the hourly rollups hold (31 days).
+	Remembered bool       `json:"remembered,omitempty"`
+	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
 }
 
 // FlowSchemaRef is one schema pinned to a service, with the direction

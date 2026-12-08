@@ -577,6 +577,11 @@ export interface FlowEdge {
    *  call are different facts about a dependency; drawing them the same
    *  says something false about latency and coupling. */
   kind?: "link";
+  /** A call the integration's rules selected in an earlier hour but not
+   *  in the window on screen: part of its shape, with no counts.
+   *  last_seen_at is the start of the last hour it was made in. */
+  remembered?: boolean;
+  last_seen_at?: string;
 }
 
 // FlowSchemaRef — a schema pinned to a service with its direction

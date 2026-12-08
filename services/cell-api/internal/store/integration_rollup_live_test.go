@@ -193,6 +193,18 @@ func TestRollupLive(t *testing.T) {
 	if _, ok, _ := s.RolledEdges(octx, IntegrationSlice{Key: slices[0].Key, Services: []string{"hub", "worker", "other"}}, from, now); ok {
 		t.Error("calls for another member list came from the rollups")
 	}
+	// The known calls span every covered hour, so a window with no
+	// traffic still has the integration's shape; another member list has
+	// none (it was never rolled up).
+	known, ok, err := s.KnownEdges(octx, slices[0])
+	if err != nil || !ok || len(known) != 1 || known[0].Source != "hub" || known[0].Target != "worker" {
+		t.Errorf("known calls: %+v ok=%v err=%v", known, ok, err)
+	} else if last := known[0].LastSeen; last.Before(current.Add(-2*time.Hour)) || !last.Before(current) {
+		t.Errorf("the call was last seen in the hour starting %v, want one of the last two before %v", last, current)
+	}
+	if _, ok, _ := s.KnownEdges(octx, IntegrationSlice{Key: slices[0].Key, Services: []string{"hub", "worker", "other"}}); ok {
+		t.Error("known calls for another member list came from the rollups")
+	}
 	s.rolledAll = rolledAllCache{}
 	rolled, rest, err := s.readRollups(octx, []IntegrationSlice{partial, slices[1]}, from, now, 24)
 	if err != nil {
@@ -454,6 +466,10 @@ func hammerRollups(t *testing.T, addr, db, org string, slices []IntegrationSlice
 		},
 		func(ctx context.Context) error {
 			_, _, err := s.rolledErrorStats(ctx, slices[1], start, now)
+			return err
+		},
+		func(ctx context.Context) error {
+			_, _, err := s.KnownEdges(ctx, slices[0])
 			return err
 		},
 		func(ctx context.Context) error {

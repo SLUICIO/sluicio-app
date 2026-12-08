@@ -7,8 +7,8 @@
 // then stops distinguishing the things it exists to distinguish, which
 // is how this was reported.
 
-import { describe, expect, it } from "vitest";
-import { isBackEdge, layout, maxNameLines } from "./IntegrationFlow";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { edgeLabel, isBackEdge, layout, maxNameLines } from "./IntegrationFlow";
 import type { FlowEdge, FlowNode } from "../api/types";
 
 describe("maxNameLines", () => {
@@ -92,5 +92,25 @@ describe("isBackEdge", () => {
     const edges = [edge("a", "b"), edge("b", "c"), edge("c", "a")];
     const pos = layout(nodes, edges, 76);
     expect(edges.filter((e) => isBackEdge(pos, e))).toHaveLength(1);
+  });
+});
+
+describe("edgeLabel", () => {
+  afterEach(() => vi.useRealTimers());
+  const call = (over: Partial<FlowEdge>): FlowEdge => ({ source: "a", target: "b", call_count: 0, error_count: 0, ...over });
+
+  it("counts the calls in the window", () => {
+    expect(edgeLabel(call({ call_count: 1200 }))).toBe((1200).toLocaleString());
+    expect(edgeLabel(call({ call_count: 1 }))).toBeUndefined();
+  });
+
+  it("says when a remembered call was last made, since the window holds none", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-08T12:00:00Z"));
+    expect(edgeLabel(call({ remembered: true, last_seen_at: "2026-12-06T12:00:00Z" }))).toBe("seen 2 d ago");
+  });
+
+  it("puts the bridging map first", () => {
+    expect(edgeLabel(call({ remembered: true, last_seen_at: "2026-12-06T12:00:00Z" }), "orders-to-erp")).toBe("⇄ orders-to-erp");
   });
 });

@@ -891,6 +891,70 @@ func (s *Store) RolledEdges(ctx context.Context, sl IntegrationSlice, from, to t
 	return out, true, nil
 }
 
+// KnownEdge is a call between two of a slice's members that its hourly
+// rollups hold, with the start of the last hour it was made in.
+type KnownEdge struct {
+	Source, Target string
+	LastSeen       time.Time
+}
+
+// KnownEdges returns every call between a slice's members in all the
+// hours its rollups cover, whatever window is on screen: the shape of the
+// integration when the window holds no traffic. It follows the
+// integration's rules because the rollups do: rows are kept per
+// definition (its members and conditions), so new rules read only hours
+// rolled up under them, rebuilt in the background. The request's
+// environment narrows it like every rollup read. ok is false when the
+// rollups do not hold the slice's current definition (a reader who may
+// see only some members has another one), and there is nothing to read.
+//
+// One integration's hourly rows over at most MaxHistory: a few hundred
+// small rows, where the same answer from spans was the ninety-day
+// self-join the flow used to offer behind a button.
+func (s *Store) KnownEdges(ctx context.Context, sl IntegrationSlice) ([]KnownEdge, bool, error) {
+	if len(sl.Services) < 2 {
+		return nil, true, nil
+	}
+	cov, ok := coverageFor(hourGrain.coverage, sl.Key)
+	if !ok {
+		return nil, false, nil
+	}
+	def := RollupDefinition(sl.Services, withoutEnvironment(sl.Groups))
+	if def != cov.Definition || !cov.Until.After(cov.From) {
+		return nil, false, nil
+	}
+	rows, err := s.conn.Query(ctx, `
+		SELECT edge, max(Hour)
+		FROM (
+		    SELECT Hour, EdgeTraces FROM integration_hourly FINAL
+		    WHERE IntegrationId = ? AND Definition = ? AND Hour >= ? AND Hour < ?
+		)
+		ARRAY JOIN mapKeys(finalizeAggregation(EdgeTraces)) AS edge
+		GROUP BY edge`, sl.Key, def, cov.From, cov.Until)
+	if err != nil {
+		return nil, false, fmt.Errorf("known edges: %w", err)
+	}
+	defer rows.Close()
+	var out []KnownEdge
+	for rows.Next() {
+		var key string
+		var at time.Time
+		if err := rows.Scan(&key, &at); err != nil {
+			return nil, false, err
+		}
+		src, dst, found := strings.Cut(key, "\x1f")
+		if !found {
+			continue
+		}
+		out = append(out, KnownEdge{Source: src, Target: dst, LastSeen: at.UTC()})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Source+out[i].Target < out[j].Source+out[j].Target })
+	return out, true, nil
+}
+
 // rolledUniqMaps merges two uniqMap columns of a slice's rollup rows over
 // the window (rolledMemberParts).
 func (s *Store) rolledUniqMaps(ctx context.Context, sl IntegrationSlice, from, to time.Time, col, errCol string) (map[string]uint64, map[string]uint64, bool, error) {

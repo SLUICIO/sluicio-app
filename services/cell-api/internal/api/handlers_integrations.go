@@ -830,9 +830,20 @@ func (h *Handlers) integrationFlow(w http.ResponseWriter, r *http.Request) {
 	} else {
 		edgeRows = append(edgeRows, linkRows...)
 	}
+	// The calls this integration's rules have selected in every hour its
+	// rollups hold, so a quiet window still draws how the members connect.
+	// Read from the hourly rows, not spans: cheap enough to take on every
+	// visit, where the ninety-day self-join below is not.
+	known, _, kErr := h.Store.KnownEdges(r.Context(), flowSlice)
+	if kErr != nil {
+		h.Logger.Warn("known flow edges failed", "err", kErr)
+		known = nil
+	}
 	// Whether a historical shape COULD be shown, without paying to find
-	// out. Reported to the client so the panel can offer it.
-	historicalAvailable := len(edgeRows) == 0 && len(serviceNames) > 1
+	// out. Reported to the client so the panel can offer it. Remembered
+	// calls are that shape already; the offer stays for an integration the
+	// rollups do not cover yet and for hand-offs, which they do not hold.
+	historicalAvailable := len(edgeRows) == 0 && len(known) == 0 && len(serviceNames) > 1
 
 	// The historical fallback is opt-in, and used to be automatic.
 	//
@@ -880,6 +891,27 @@ func (h *Handlers) integrationFlow(w http.ResponseWriter, r *http.Request) {
 			ErrorCount: errorCount,
 			Kind:       e.Kind,
 		})
+	}
+	// Calls remembered from earlier hours that the window does not hold
+	// are drawn as such, with when they were last made, and no counts.
+	if !historical {
+		inWindow := make(map[[2]string]bool, len(edges))
+		for _, e := range edges {
+			if e.Kind == "" {
+				inWindow[[2]string{e.Source, e.Target}] = true
+			}
+		}
+		visible := make(map[string]bool, len(serviceNames))
+		for _, n := range serviceNames {
+			visible[n] = true
+		}
+		for _, k := range known {
+			if inWindow[[2]string{k.Source, k.Target}] || !visible[k.Source] || !visible[k.Target] {
+				continue
+			}
+			seen := k.LastSeen
+			edges = append(edges, FlowEdge{Source: k.Source, Target: k.Target, Remembered: true, LastSeenAt: &seen})
+		}
 	}
 
 	// Data-shape overlay: the schemas pinned to member services (with

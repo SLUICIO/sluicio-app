@@ -35,7 +35,7 @@ import type {
   ServiceStatus,
   TraceNodeState,
 } from "../api/types";
-import { formatNumber } from "../lib/format";
+import { formatNumber, formatRelative } from "../lib/format";
 import { traceNodeVisual } from "../lib/traceNodeVisual";
 
 interface Props {
@@ -309,6 +309,15 @@ const HIDDEN_HANDLE = { opacity: 0, width: 1, height: 1, minWidth: 0, minHeight:
 // each other, or any other cycle. Drawn like a forward hop, it ran from
 // the right edge back to the left edge along the same row, on top of the
 // forward line and behind the boxes, so only stubs of it showed.
+// edgeLabel prefers the bridging map name (the data transformation on
+// the hop), then the call count; a remembered call has no count in the
+// window, so it says when it was last made instead.
+export function edgeLabel(e: FlowEdge, mapName?: string): string | undefined {
+  if (mapName) return `⇄ ${mapName}`;
+  if (e.remembered) return e.last_seen_at ? `seen ${formatRelative(e.last_seen_at)}` : undefined;
+  return e.call_count > 1 ? formatNumber(e.call_count) : undefined;
+}
+
 export function isBackEdge(
   positions: Map<string, { x: number; y: number }>,
   e: Pick<FlowEdge, "source" | "target">,
@@ -528,13 +537,7 @@ function Inner({
           // them.
           ...(back ? { pathOptions: { offset: 28 } } : {}),
           animated: isPath,
-          // Prefer the bridging map name (the data transformation on
-          // this hop); fall back to the call count.
-          label: mapName
-            ? `⇄ ${mapName}`
-            : e.call_count > 1
-              ? formatNumber(e.call_count)
-              : undefined,
+          label: edgeLabel(e, mapName),
           labelStyle: {
             fill: mapName ? "var(--primary-ink)" : "var(--muted)",
             fontSize: 11,
@@ -549,12 +552,15 @@ function Inner({
                 ? "var(--ok)"
                 : "var(--ink-2)",
             strokeWidth: isPath ? 2 : 1.4,
-            opacity: isError || isPath ? 1 : 0.55,
+            opacity: isError || isPath ? 1 : e.remembered ? 0.4 : 0.55,
             // A hand-off is dashed. It is a real dependency and gets a
             // real edge, but a queue is not a function call: the second
             // service may run seconds or hours later, and a solid line
             // would claim a tightness that is not there.
             ...(e.kind === "link" ? { strokeDasharray: "6 4" } : {}),
+            // A remembered call is dotted and fainter: the shape is real,
+            // but nothing crossed it in the window on screen.
+            ...(e.remembered ? { strokeDasharray: "2 4" } : {}),
           },
           markerEnd: {
             type: MarkerType.ArrowClosed,
