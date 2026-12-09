@@ -3,8 +3,18 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.247 — 2026-12-09
+
+- fix(flow): the remembered shape reads only hours already in the new rollup shape (2a03651)
+- test(rollup): the live probe compares windows from where a rolled read starts (87afc32)
+- fix(flow): a message delivered within its trace is a call through the deliverer (612cc04)
+- feat(flow): the remembered graph keeps hand-offs, and no call hides behind a box (d2b503e)
+- feat(flow): an integration's graph remembers its calls when the window is quiet (1dbec18)
+- fix(deploy): demo and backup scripts find their own stack's containers (d0d969d)
+
 ## v0.11.246 — 2026-12-07
 
+- release v0.11.246 - refresh internal changelog (abe7622)
 - feat(links): external links on integrations, services and systems (8c7d609)
 - test(e2e): the Community upsell checks look for the notices as they read now (0260668)
 
