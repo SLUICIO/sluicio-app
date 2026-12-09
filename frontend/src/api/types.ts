@@ -579,7 +579,8 @@ export interface FlowEdge {
   kind?: "link";
   /** A call or hand-off the integration's rules selected in an earlier hour but not
    *  in the window on screen: part of its shape, with no counts.
-   *  last_seen_at is the start of the last hour it was made in. */
+   *  last_seen_at is the end of the last hour it was made in (or now,
+   *  for the current hour): the rollups keep hours, not minutes. */
   remembered?: boolean;
   last_seen_at?: string;
 }

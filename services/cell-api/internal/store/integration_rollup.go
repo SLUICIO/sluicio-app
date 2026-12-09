@@ -204,7 +204,8 @@ func (s *Store) rollUp(ctx context.Context, g rollupGrain, org, integrationID, d
 	// page's open errors, rolledServiceErrors). MemberTraces: the slice's
 	// traces per member (its member list, RolledMemberCounts). EdgeTraces:
 	// the slice's traces per call between members (its flow graph,
-	// RolledEdges), joined child to parent once per roll. LinkTraces: the
+	// RolledEdges), joined child to the span its call came through
+	// (callParent) once per roll. LinkTraces: the
 	// consumer traces per hand-off between members (the remembered shape,
 	// KnownEdges), read like the flow's live hand-offs: every member span
 	// carrying a link, whatever the conditions, joined to the linked span
@@ -231,7 +232,7 @@ func (s *Store) rollUp(ctx context.Context, g rollupGrain, org, integrationID, d
 		           uniqMapStateIf(map(concat(toString(p.ServiceName), '\x1f', toString(c.ServiceName)), c.TraceId),
 		                          c.StatusCode = 'Error' OR p.StatusCode = 'Error') AS ee
 		    FROM (
-		        SELECT Timestamp, TraceId, ParentSpanId, ServiceName, StatusCode, %[7]s AS env
+		        SELECT Timestamp, TraceId, `+callParent("")+` AS CallParent, ServiceName, StatusCode, %[7]s AS env
 		        FROM traces
 		        WHERE Timestamp >= ? AND Timestamp < ? AND ServiceName IN (%[9]s) AND ParentSpanId != ''%[10]s
 		    ) AS c
@@ -239,7 +240,7 @@ func (s *Store) rollUp(ctx context.Context, g rollupGrain, org, integrationID, d
 		        SELECT TraceId, SpanId, ServiceName, StatusCode
 		        FROM traces
 		        WHERE Timestamp >= ? AND Timestamp < ? AND ServiceName IN (%[9]s)
-		    ) AS p ON p.TraceId = c.TraceId AND p.SpanId = c.ParentSpanId
+		    ) AS p ON p.TraceId = c.TraceId AND p.SpanId = c.CallParent
 		    WHERE c.ServiceName != p.ServiceName
 		    GROUP BY env, t
 		) AS e ON e.env = m.env AND e.t = m.t
@@ -248,7 +249,7 @@ func (s *Store) rollUp(ctx context.Context, g rollupGrain, org, integrationID, d
 		           uniqMapState(map(concat(toString(p.ServiceName), '\x1f', toString(c.ServiceName)), c.TraceId)) AS lt
 		    FROM (
 		        SELECT Timestamp, TraceId, ServiceName, %[7]s AS env,
-		               arrayJoin(arrayZip(LinkTraceIds, LinkSpanIds)) AS link
+		               arrayJoin(`+otherTraceLinks("")+`) AS link
 		        FROM traces
 		        WHERE Timestamp >= ? AND Timestamp < ? AND ServiceName IN (%[9]s) AND notEmpty(LinkTraceIds)
 		    ) AS c

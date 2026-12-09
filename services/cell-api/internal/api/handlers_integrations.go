@@ -905,11 +905,19 @@ func (h *Handlers) integrationFlow(w http.ResponseWriter, r *http.Request) {
 		for _, n := range serviceNames {
 			visible[n] = true
 		}
+		now := time.Now().UTC()
 		for _, k := range known {
 			if inWindow[[3]string{k.Source, k.Target, k.Kind}] || !visible[k.Source] || !visible[k.Target] {
 				continue
 			}
-			seen := k.LastSeen
+			// The rollups know the hour, not the minute. Its end, capped at
+			// now, can only make the hop look more recent than it was by
+			// under an hour; its start said "1 h ago" of traffic ten
+			// minutes old.
+			seen := k.LastSeen.Add(time.Hour)
+			if seen.After(now) {
+				seen = now
+			}
 			edges = append(edges, FlowEdge{Source: k.Source, Target: k.Target, Kind: k.Kind, Remembered: true, LastSeenAt: &seen})
 		}
 	}

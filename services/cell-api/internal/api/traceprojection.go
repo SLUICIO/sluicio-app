@@ -158,14 +158,16 @@ func ProjectTraceOntoFlow(traceID string, members []string, edges []FlowEdge, ro
 	// Edges this trace actually took: a parent/child pair whose two
 	// spans sit on different member services. Derived from the trace's
 	// own parent links rather than from the aggregate edge list, so a
-	// hop the graph has never seen before still draws.
+	// hop the graph has never seen before still draws. Read through the
+	// span that delivered each one (CallParent), as the edge list is.
 	traversed := map[string]bool{}
 	for _, r := range rows {
 		child := spanService[r.SpanID]
-		if child == "" || r.ParentSpanID == "" {
+		via := r.CallParent()
+		if child == "" || via == "" {
 			continue
 		}
-		parent := spanService[r.ParentSpanID]
+		parent := spanService[via]
 		if parent == "" || parent == child {
 			continue
 		}
