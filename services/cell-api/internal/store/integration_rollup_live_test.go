@@ -64,7 +64,16 @@ func TestRollupLive(t *testing.T) {
 	// Every 5 minutes for three days: hub (route /orders or /stock) with a
 	// worker span below it; every 13th trace fails in the worker; odd
 	// traces run in test, even ones in production; durations spread.
-	now := time.Now().UTC()
+	// The spans below sit 17 s past every fifth minute. A window that
+	// starts later in such a minute holds that trace when read from the
+	// rollups (they start at the minute, see rollupWindow) and not when
+	// read from spans. now is pinned there, 41 s into a fifth minute, so
+	// the comparisons meet that boundary on every run rather than in one
+	// minute out of five.
+	now := time.Now().UTC().Truncate(5 * time.Minute).Add(41 * time.Second)
+	if now.After(time.Now()) {
+		now = now.Add(-5 * time.Minute)
+	}
 	start := now.Add(-72 * time.Hour).Truncate(time.Hour)
 	batch, err := conn.PrepareBatch(ctx, `INSERT INTO traces (Timestamp, TraceId, SpanId, ParentSpanId, SpanName, ServiceName, ResourceAttributes, SpanAttributes, StatusCode, DurationNs, OrganizationId)`)
 	if err != nil {
@@ -135,15 +144,17 @@ func TestRollupLive(t *testing.T) {
 	}
 
 	// Two days from the hourly rollups; six hours and one from the minute
-	// ones.
+	// ones. Each window starts at its unit, where a rolled read starts:
+	// the minute (or hour) of the start is counted whole by design, and a
+	// live read from the second would leave out a trace that is in it.
 	for _, w := range []struct {
 		label string
 		from  time.Time
 		g     rollupGrain
 	}{
 		{"48h", current.Add(-48 * time.Hour), hourGrain},
-		{"6h", now.Add(-6 * time.Hour), minuteGrain},
-		{"1h", now.Add(-time.Hour), minuteGrain},
+		{"6h", now.Add(-6 * time.Hour).Truncate(time.Minute), minuteGrain},
+		{"1h", now.Add(-time.Hour).Truncate(time.Minute), minuteGrain},
 	} {
 		// Rolled reads end at the last minute rolled; the live read takes
 		// the same window.
