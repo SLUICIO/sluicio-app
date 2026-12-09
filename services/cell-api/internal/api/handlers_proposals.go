@@ -36,6 +36,7 @@ import (
 	"github.com/sluicio/sluicio-app/pkg/httpserver"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/alerting"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/api/middleware"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/identity"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/proposals"
 )
 
@@ -58,9 +59,151 @@ type proposalTarget struct {
 	// snapshot returns the current value of each tunable field plus a
 	// human label for the inbox.
 	snapshot func(h *Handlers, ctx context.Context, orgID, id uuid.UUID) (map[string]json.RawMessage, string, error)
+	// snapshotOf stands in for snapshot on a kind whose target has no id
+	// to put in target_id (a service, keyed by its name): the changes
+	// name the target instead.
+	snapshotOf func(h *Handlers, ctx context.Context, orgID uuid.UUID, changes []proposals.Change) (map[string]json.RawMessage, string, error)
 	// apply writes the approved values, as the reviewer whose request r
 	// is.
 	apply func(h *Handlers, r *http.Request, id *uuid.UUID, changes []proposals.Change) error
+	// mayDecide, when set, replaces the org-wide write gate for deciding
+	// this kind: deciding is gated like making the change by hand, and
+	// for a kind owned by a team (a collector) that is the team's right,
+	// which an org viewer who edits in the team has and an org editor
+	// outside it does not.
+	mayDecide func(h *Handlers, r *http.Request, p proposals.Proposal) bool
+	// visible, when set, limits who sees a proposal of this kind at all:
+	// the inbox, its count and a single read. For a kind owned by a team
+	// (a collector), only those who can see what it changes; everything
+	// else stays visible to the whole organization, as before.
+	visible func(h *Handlers, r *http.Request, p proposals.Proposal) bool
+	// secondPerson: whoever filed a proposal of this kind cannot approve
+	// it, user or service account alike. For a kind whose proposals exist
+	// because a team requires approval (a collector change), approving
+	// your own would make the requirement nothing.
+	secondPerson bool
+	// internal: only the feature that owns the kind files its proposals
+	// (sending a collector configuration to a team that requires
+	// approval). The proposal routes and their batch refuse it, or anyone
+	// who could see the target could file one, replace the waiting one,
+	// and be the "other person" its author needs.
+	internal bool
+	// applyFor, when set, replaces apply and is given the proposal itself,
+	// for a kind that must check it is deciding the proposal its target
+	// waits on.
+	applyFor func(h *Handlers, r *http.Request, p proposals.Proposal) error
+}
+
+// applyProposal writes an approved proposal, as the reviewer whose
+// request r is.
+func (h *Handlers) applyProposal(r *http.Request, p proposals.Proposal) error {
+	t := proposalTargets[p.TargetKind]
+	if t.applyFor != nil {
+		return t.applyFor(h, r, p)
+	}
+	return t.apply(h, r, p.TargetID, p.Changes)
+}
+
+// errInternalKind refuses filing a kind only its feature files.
+func errInternalKind(kind string) error {
+	return errors.New(kind + " proposals are filed by the feature itself: send the configuration to the collector, and a team that requires approval gets the proposal")
+}
+
+// filedBy reports whether the request's principal filed the proposal.
+// A service account is compared by its own id: its requests carry no
+// user, so a check on users alone would let a pipeline token approve
+// what it proposed.
+func filedBy(pr identity.Principal, p proposals.Proposal) bool {
+	if p.ProposedByID == nil {
+		return false
+	}
+	switch p.ProposedByKind {
+	case "service_account":
+		return pr.ServiceAccountID != nil && *pr.ServiceAccountID == *p.ProposedByID
+	case "user":
+		return pr.ServiceAccountID == nil && pr.UserID != nil && *pr.UserID == *p.ProposedByID
+	}
+	return false
+}
+
+// errOwnProposal is the answer to approving a secondPerson kind you filed.
+const errOwnProposal = "a change is approved by someone other than its author"
+
+// approvesOwn reports whether approving p would be its author approving it.
+func approvesOwn(r *http.Request, p proposals.Proposal) bool {
+	t, ok := proposalTargets[p.TargetKind]
+	return ok && t.secondPerson && filedBy(middleware.Principal(r), p)
+}
+
+// proposalVisible applies the kind's visibility rule, if it has one.
+func (h *Handlers) proposalVisible(r *http.Request, p proposals.Proposal) bool {
+	if t, ok := proposalTargets[p.TargetKind]; ok && t.visible != nil {
+		return t.visible(h, r, p)
+	}
+	return true
+}
+
+// pendingProposalCount is the number of pending proposals the caller can
+// see: the organization's count less the pending proposals of kinds with
+// a visibility rule that the caller cannot see.
+func (h *Handlers) pendingProposalCount(r *http.Request, orgID uuid.UUID) (int, error) {
+	n, err := h.Proposals.PendingCount(r.Context(), orgID)
+	if err != nil {
+		return 0, err
+	}
+	for kind, t := range proposalTargets {
+		if t.visible == nil {
+			continue
+		}
+		list, err := h.Proposals.PendingOfKind(r.Context(), orgID, kind)
+		if err != nil {
+			return 0, err
+		}
+		for _, p := range list {
+			if !t.visible(h, r, p) {
+				n--
+			}
+		}
+	}
+	return n, nil
+}
+
+// proposalDecisionGate gates approving or rejecting one proposal: the
+// kind's own mayDecide when it has one, the org-wide write gate
+// otherwise. A proposal that cannot be read falls through to the default
+// gate, and the handler answers for it.
+func (h *Handlers) proposalDecisionGate(next http.HandlerFunc) http.HandlerFunc {
+	gated := h.writeAnywhere(next)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if h.Proposals != nil {
+			if id, err := uuid.Parse(r.PathValue("id")); err == nil {
+				if p, err := h.Proposals.Get(r.Context(), middleware.OrgID(r), id); err == nil {
+					if !h.proposalVisible(r, p) {
+						httpserver.WriteError(w, http.StatusNotFound, "not found")
+						return
+					}
+					if t, ok := proposalTargets[p.TargetKind]; ok && t.mayDecide != nil {
+						if !t.mayDecide(h, r, p) {
+							httpserver.WriteError(w, http.StatusForbidden, "insufficient role for this action")
+							return
+						}
+						next(w, r)
+						return
+					}
+				}
+			}
+		}
+		gated(w, r)
+	}
+}
+
+// current is the target's value of each field now, from whichever of
+// snapshot and snapshotOf the kind has.
+func (t proposalTarget) current(h *Handlers, ctx context.Context, orgID, id uuid.UUID, changes []proposals.Change) (map[string]json.RawMessage, string, error) {
+	if t.snapshotOf != nil {
+		return t.snapshotOf(h, ctx, orgID, changes)
+	}
+	return t.snapshot(h, ctx, orgID, id)
 }
 
 // alertRuleTunables are the knobs an agent may propose changing on an
@@ -226,6 +369,10 @@ func (h *Handlers) createProposal(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusBadRequest, "rationale is required — a proposal without a reason cannot be reviewed")
 		return
 	}
+	if t, ok := proposalTargets[body.TargetKind]; ok && t.internal {
+		httpserver.WriteError(w, http.StatusBadRequest, errInternalKind(body.TargetKind).Error())
+		return
+	}
 	p, status, err := h.buildProposal(r, body.TargetKind, body.TargetID, body.Changes, body.Rationale)
 	if err != nil {
 		httpserver.WriteError(w, status, err.Error())
@@ -299,7 +446,7 @@ func (h *Handlers) buildProposal(r *http.Request, kind, rawTargetID string, in [
 	if targetID != nil {
 		snapID = *targetID
 	}
-	current, snapLabel, err := target.snapshot(h, r.Context(), orgID, snapID)
+	current, snapLabel, err := target.current(h, r.Context(), orgID, snapID, in)
 	if err != nil {
 		return proposals.Proposal{}, http.StatusNotFound, errors.New("target not found")
 	}
@@ -380,7 +527,14 @@ func (h *Handlers) listProposals(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
 		return
 	}
-	pending, err := h.Proposals.PendingCount(r.Context(), orgID)
+	shown := list[:0]
+	for _, p := range list {
+		if h.proposalVisible(r, p) {
+			shown = append(shown, p)
+		}
+	}
+	list = shown
+	pending, err := h.pendingProposalCount(r, orgID)
 	if err != nil {
 		h.Logger.Warn("proposal pending count failed", "err", err)
 	}
@@ -404,7 +558,7 @@ func (h *Handlers) getProposal(w http.ResponseWriter, r *http.Request) {
 	}
 	orgID := middleware.OrgID(r)
 	p, err := h.Proposals.Get(r.Context(), orgID, id)
-	if errors.Is(err, proposals.ErrNotFound) {
+	if errors.Is(err, proposals.ErrNotFound) || (err == nil && !h.proposalVisible(r, p)) {
 		httpserver.WriteError(w, http.StatusNotFound, "not found")
 		return
 	}
@@ -418,7 +572,7 @@ func (h *Handlers) getProposal(w http.ResponseWriter, r *http.Request) {
 		if p.TargetID != nil {
 			snapID = *p.TargetID
 		}
-		if current, _, sErr := t.snapshot(h, r.Context(), orgID, snapID); sErr == nil {
+		if current, _, sErr := t.current(h, r.Context(), orgID, snapID, p.Changes); sErr == nil {
 			resp["drifted_fields"] = proposals.CheckDrift(p.Changes, current)
 		} else {
 			resp["target_missing"] = true
@@ -478,6 +632,10 @@ func (h *Handlers) decideProposal(w http.ResponseWriter, r *http.Request, decisi
 	// before the state flip: a proposal recorded as approved whose apply
 	// failed would be a lie in the audit trail.
 	if decision == "approved" {
+		if approvesOwn(r, p) {
+			httpserver.WriteError(w, http.StatusForbidden, errOwnProposal)
+			return
+		}
 		if drifted, err := h.checkProposal(r, p); err != nil {
 			if len(drifted) > 0 && !body.Force {
 				httpserver.WriteJSON(w, http.StatusConflict, map[string]any{
@@ -492,7 +650,7 @@ func (h *Handlers) decideProposal(w http.ResponseWriter, r *http.Request, decisi
 				return
 			}
 		}
-		if aErr := proposalTargets[p.TargetKind].apply(h, r, p.TargetID, p.Changes); aErr != nil {
+		if aErr := h.applyProposal(r, p); aErr != nil {
 			h.Logger.Error("apply proposal failed", "err", aErr, "proposal", id)
 			httpserver.WriteError(w, http.StatusBadRequest, "could not apply: "+aErr.Error())
 			return
@@ -541,7 +699,7 @@ func (h *Handlers) checkProposal(r *http.Request, p proposals.Proposal) ([]strin
 	if p.TargetID != nil {
 		snapID = *p.TargetID
 	}
-	current, _, err := target.snapshot(h, r.Context(), middleware.OrgID(r), snapID)
+	current, _, err := target.current(h, r.Context(), middleware.OrgID(r), snapID, p.Changes)
 	if err != nil {
 		return nil, errors.New("the target no longer exists")
 	}

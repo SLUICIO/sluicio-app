@@ -42,6 +42,7 @@ var eventTypeCatalog = []eventTypeEntry{
 	{Type: "com.sluicio.alert.resolved", Description: "A firing alert resolved (with a recovery notification)", Kind: "operational"},
 	{Type: "com.sluicio.errors.opened", Description: "Unacknowledged error traces opened on a service (the error notifier paged)", Kind: "operational"},
 	{Type: "com.sluicio.service.discovered", Description: "A service appeared in the catalog for the first time", Kind: "operational"},
+	{Type: "com.sluicio.collector.plain_secret", Description: "A collector's configuration has a secret written in plain text instead of an ${env:...} reference (the collector's team, and org-wide subscriptions)", Kind: "operational"},
 	{Type: "com.sluicio.integration.*", Description: "Integration lifecycle and config changes (created, updated, deleted, matchers, teams, profile)", Kind: "config"},
 	{Type: "com.sluicio.service.*", Description: "Service-level config changes (system flag, tags, teams, metadata)", Kind: "config"},
 	{Type: "com.sluicio.system.*", Description: "System entity changes", Kind: "config"},
@@ -119,6 +120,34 @@ func (h *Handlers) canManageSubscriptionScope(r *http.Request, groupID *uuid.UUI
 	return true, ""
 }
 
+// collectorEventType is the event that names a team's collector and where
+// its configuration holds a secret.
+const collectorEventType = "com.sluicio.collector.plain_secret"
+
+// inTeamOrOrgAdmin: an org admin, or a member of the team. A team's
+// collectors are visible to exactly these (collectorScope), so their
+// events and deliveries are too.
+func (h *Handlers) inTeamOrOrgAdmin(r *http.Request, groupID uuid.UUID) bool {
+	if middleware.Principal(r).ReadRole().CanAdmin() {
+		return true
+	}
+	_, member := h.callerGroupRoles(r)[groupID]
+	return member
+}
+
+// refuseCollectorEventsOutsideTeam: a team subscription that would receive
+// collector events is set up by the team or an org admin. An org editor
+// may manage any team's subscriptions, but outside the team the
+// collectors are not theirs to see, and a subscription pointed at their
+// own webhook would show them.
+func (h *Handlers) refuseCollectorEventsOutsideTeam(w http.ResponseWriter, r *http.Request, groupID *uuid.UUID, filters []string) bool {
+	if groupID == nil || !eventsubs.MatchesAny(collectorEventType, filters) || h.inTeamOrOrgAdmin(r, *groupID) {
+		return false
+	}
+	httpserver.WriteError(w, http.StatusForbidden, "a team's collector events go to subscriptions its members or an org admin set up: leave out "+collectorEventType)
+	return true
+}
+
 // listEventSubscriptions: GET /api/v1/event-subscriptions  (authed)
 // Everyone sees the org list (like channels — they're configuration,
 // not data); manage rights are stamped per row.
@@ -170,6 +199,9 @@ func (h *Handlers) createEventSubscription(w http.ResponseWriter, r *http.Reques
 		httpserver.WriteError(w, http.StatusBadRequest, errMsg)
 		return
 	}
+	if h.refuseCollectorEventsOutsideTeam(w, r, groupID, filters) {
+		return
+	}
 	enabled := true
 	if body.Enabled != nil {
 		enabled = *body.Enabled
@@ -215,6 +247,9 @@ func (h *Handlers) updateEventSubscription(w http.ResponseWriter, r *http.Reques
 		httpserver.WriteError(w, http.StatusBadRequest, errMsg)
 		return
 	}
+	if h.refuseCollectorEventsOutsideTeam(w, r, existing.GroupID, filters) {
+		return
+	}
 	enabled := existing.Enabled
 	if body.Enabled != nil {
 		enabled = *body.Enabled
@@ -238,6 +273,15 @@ func (h *Handlers) listEventDeliveries(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
 		httpserver.WriteError(w, http.StatusBadRequest, "invalid subscription id")
+		return
+	}
+	// A team subscription's deliveries name the team's collectors and
+	// services: read by the team and org admins, like what they describe.
+	if sub, err := h.EventSubs.Get(r.Context(), middleware.OrgID(r), id); err != nil {
+		httpserver.WriteError(w, http.StatusNotFound, "subscription not found")
+		return
+	} else if sub.GroupID != nil && !h.inTeamOrOrgAdmin(r, *sub.GroupID) {
+		httpserver.WriteError(w, http.StatusNotFound, "subscription not found")
 		return
 	}
 	deliveries, err := h.EventSubs.RecentDeliveries(r.Context(), middleware.OrgID(r), id, 50)

@@ -30,9 +30,13 @@ import ServiceMessagesTab from "../components/ServiceMessagesTab";
 import ServiceFlowGraph from "../components/ServiceFlowGraph";
 import CreateTraceAlertDrawer from "../components/CreateTraceAlertDrawer";
 import TagPicker from "../components/tags/TagPicker";
+import ExternalLinks from "../components/links/ExternalLinks";
+import LinksEditor from "../components/links/LinksEditor";
+import { cleanLinks, linksChanged } from "../lib/externalLinks";
 import Sparkline from "../components/metrics/Sparkline";
 import type {
   AlertInstance,
+  ExternalLink,
   AlertRule,
   RuleDelivery,
   CreateTagRequest,
@@ -437,6 +441,9 @@ export default function ServiceDetail() {
           <EnvironmentPicker serviceName={name} />
           {meta?.runbook_url && (
             <a className="btn ghost" href={meta.runbook_url} target="_blank" rel="noreferrer">Runbook ↗</a>
+          )}
+          {data && (
+            <ExternalLinks buttonClass="btn ghost" links={data.links ?? []} />
           )}
           <button className="btn ghost" onClick={refresh}>↻ Re-evaluate</button>
           {canWrite && (data?.stats.error_trace_count ?? 0) > 0 && !data?.error_ack && !showClear && (
@@ -1502,6 +1509,13 @@ function ServiceEdit({
     }
   };
 
+  // External links: saved with the rest of the form, shown in the header.
+  const savedLinks = useMemo(() => data.links ?? [], [data.links]);
+  const [linkRows, setLinkRows] = useState<ExternalLink[]>(savedLinks);
+  const [linkProblems, setLinkProblems] = useState<Record<number, string>>({});
+  useEffect(() => setLinkRows(savedLinks), [savedLinks]);
+  const linksDirty = linksChanged(linkRows, savedLinks);
+
   // notification channels routed from this service's checks (union).
   const initialChannels = useMemo(() => {
     const ids = new Set<string>();
@@ -1517,13 +1531,21 @@ function ServiceEdit({
     owner !== (meta?.owner ?? "") ||
     onCall !== (meta?.on_call ?? "") ||
     repository !== (meta?.repository ?? "") ||
-    runbookURL !== (meta?.runbook_url ?? "");
+    runbookURL !== (meta?.runbook_url ?? "") ||
+    linksDirty;
 
   const save = async () => {
+    const cleaned = cleanLinks(linkRows);
+    setLinkProblems(cleaned.problems);
+    if (Object.keys(cleaned.problems).length > 0) {
+      setErr("A link needs an http or https address.");
+      return;
+    }
     setSaving(true);
     setErr(null);
     try {
       await api.updateServiceMetadata(name, { description, team, owner, on_call: onCall, repository, runbook_url: runbookURL });
+      if (linksDirty) await api.putServiceLinks(name, cleaned.links);
       // Route the chosen channels onto every health check of this service.
       const next = [...selectedChannels];
       await Promise.all(rules.map((r) => api.updateAlertRule(r.id, { ...alertRuleInput(r), channel_ids: next })));
@@ -1583,6 +1605,10 @@ function ServiceEdit({
             <div className="svc-field">
               <label className="svc-field-label">Runbook URL</label>
               <input className="svc-input mono" value={runbookURL} onChange={(e) => setRunbookURL(e.target.value)} placeholder="https://…" />
+            </div>
+            <div className="svc-field col-2">
+              <label className="svc-field-label">Links <span className="hint">the console, the repository, the ticket queue; they open from the Links button{data.is_system ? " and show on its system" : ""}</span></label>
+              <LinksEditor rows={linkRows} onChange={setLinkRows} problems={linkProblems} inputClass="svc-input" />
             </div>
             <div className="svc-field col-2">
               <label className="svc-field-label">Tags <span className="hint">searchable across {productName}{tagsSaving ? " · saving…" : ""}</span></label>

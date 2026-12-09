@@ -271,11 +271,16 @@ func (h *Handlers) getSystem(w http.ResponseWriter, r *http.Request) {
 	}
 	dto := systemWithBadge(sy)
 	dto.Status = systemRollupStatus(statuses, checkedSystems[id], firingSystems[id])
+	// A service marked as a system brings its links along: the system
+	// shows its own links and those of its visible members.
+	links, memberLinks := h.systemLinks(r, id, canSee)
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{
-		"window":     tr.Window(),
-		"can_manage": h.canManageSystem(r, id),
-		"system":     dto,
-		"members":    members,
+		"window":       tr.Window(),
+		"can_manage":   h.canManageSystem(r, id),
+		"system":       dto,
+		"members":      members,
+		"links":        links,
+		"member_links": memberLinks,
 	})
 }
 

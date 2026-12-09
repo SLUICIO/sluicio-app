@@ -28,6 +28,7 @@ import (
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/alerting"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/api/middleware"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/catalog"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/extlinks"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/identity"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/integrations"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/proposals"
@@ -46,6 +47,7 @@ func TestProposalsThatAuthorConfiguration(t *testing.T) {
 		Proposals:       proposals.NewStore(pool),
 		TraceCompletion: tracecompletion.NewStore(pool),
 		Catalog:         catalog.NewStore(pool),
+		ExtLinks:        extlinks.NewStore(pool),
 		Resolver:        integrations.NewResolver(ints, time.Minute),
 		AuthMW:          &middleware.Resolver{Identity: idStore},
 		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -235,7 +237,7 @@ func TestProposalsThatAuthorConfiguration(t *testing.T) {
 			t.Fatalf("a firing instance makes it firing: %v", s)
 		}
 
-		if code, opts := do(viewer, http.MethodGet, "/api/v1/proposals/options", nil); code != http.StatusOK || len(opts["proposal_kinds"].([]any)) != 5 {
+		if code, opts := do(viewer, http.MethodGet, "/api/v1/proposals/options", nil); code != http.StatusOK || len(opts["proposal_kinds"].([]any)) != 7 {
 			t.Fatalf("options: %d %v", code, opts["proposal_kinds"])
 		}
 		if code, _ := do(viewer, http.MethodGet, "/api/v1/notification-routing", nil); code != http.StatusOK {
@@ -434,6 +436,70 @@ func TestProposalsThatAuthorConfiguration(t *testing.T) {
 		code, res = do(admin, http.MethodPost, "/api/v1/proposals/batches/"+out["batch_id"].(string)+"/reject", nil)
 		if code != http.StatusOK || len(res["rejected"].([]any)) != 2 {
 			t.Fatalf("reject: %d %v", code, res)
+		}
+	})
+
+	t.Run("links of an integration, a service and a system are proposed and applied", func(t *testing.T) {
+		runbook := []any{map[string]any{"label": "Runbook", "url": "https://wiki.example.test/orders"}}
+		approve := func(out map[string]any) {
+			t.Helper()
+			if code, res := do(admin, http.MethodPost, "/api/v1/proposals/"+out["id"].(string)+"/approve", nil); code != http.StatusOK {
+				t.Fatalf("approve: %d %v", code, res)
+			}
+		}
+
+		if code, _ := file(viewer, map[string]any{"target_kind": proposalIntegrationSetting, "target_id": integID.String(),
+			"changes": []any{map[string]any{"field": "links", "after": []any{map[string]any{"url": "javascript:alert(1)"}}}}}); code != http.StatusBadRequest {
+			t.Fatalf("a link that is not http or https is refused when filed: %d", code)
+		}
+		code, out := file(viewer, map[string]any{"target_kind": proposalIntegrationSetting, "target_id": integID.String(),
+			"changes": []any{map[string]any{"field": "links", "after": runbook}}})
+		if code != http.StatusCreated {
+			t.Fatalf("file: %d %v", code, out)
+		}
+		if before := out["changes"].([]any)[0].(map[string]any)["before"]; len(before.([]any)) != 0 {
+			t.Fatalf("before is the integration's links, none: %v", before)
+		}
+		approve(out)
+		if got, _ := h.ExtLinks.ListForIntegration(ctx, org, integID); len(got) != 1 || got[0].URL != "https://wiki.example.test/orders" {
+			t.Fatalf("the integration's links: %+v", got)
+		}
+
+		svc := map[string]any{"service": "order-publisher", "links": runbook}
+		code, out = file(viewer, map[string]any{"target_kind": proposalServiceLinks, "changes": []any{map[string]any{"field": "links", "after": svc}}})
+		if code != http.StatusCreated || out["target_label"] != "order-publisher" {
+			t.Fatalf("file: %d %v", code, out)
+		}
+		if code, _ := file(viewer, map[string]any{"target_kind": proposalServiceLinks, "changes": []any{map[string]any{"field": "links", "after": svc}}}); code != http.StatusConflict {
+			t.Fatalf("a second pending proposal for the same service's links is one proposal: %d", code)
+		}
+		approve(out)
+		if got, _ := h.ExtLinks.ListForService(ctx, org, "order-publisher"); len(got) != 1 || got[0].Label != "Runbook" {
+			t.Fatalf("the service's links: %+v", got)
+		}
+
+		// A system with a member, so a viewer sees it.
+		if _, err := pool.Exec(ctx, `INSERT INTO services (organization_id, service_name) VALUES ($1, 'sap-erp') ON CONFLICT DO NOTHING`, org); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Catalog.SetServiceSystem(ctx, org, "sap-erp", true, "sap"); err != nil {
+			t.Fatal(err)
+		}
+		var sysID uuid.UUID
+		if err := pool.QueryRow(ctx, `SELECT system_id FROM services WHERE organization_id = $1 AND service_name = 'sap-erp'`, org).Scan(&sysID); err != nil {
+			t.Fatal(err)
+		}
+		code, out = file(viewer, map[string]any{"target_kind": proposalSystemLinks, "target_id": sysID.String(),
+			"changes": []any{map[string]any{"field": "links", "after": runbook}}})
+		if code != http.StatusCreated {
+			t.Fatalf("file: %d %v", code, out)
+		}
+		// Someone edits the system's links by hand meanwhile.
+		if err := h.ExtLinks.ReplaceForSystem(ctx, org, sysID, []extlinks.Link{{URL: "https://sap.example.test"}}); err != nil {
+			t.Fatal(err)
+		}
+		if code, _ := do(admin, http.MethodPost, "/api/v1/proposals/"+out["id"].(string)+"/approve", nil); code != http.StatusConflict {
+			t.Fatalf("a hand edit since filing stops the approval: %d", code)
 		}
 	})
 }

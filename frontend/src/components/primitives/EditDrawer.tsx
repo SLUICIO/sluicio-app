@@ -25,8 +25,9 @@ interface EditDrawerProps {
   // mount), and means animations on open/close are predictable.
   title: ReactNode;
   // narrow ≈ 480px (Tags), medium ≈ 640px (Metadata fields, simple),
-  // wide ≈ 880px (Schemas, Maps — needs room for CodeMirror).
-  width?: "narrow" | "medium" | "wide";
+  // wide ≈ 880px (Schemas, Maps — needs room for CodeMirror), full ≈
+  // 1400px (OTelFlow's editor: a canvas beside its configuration).
+  width?: "narrow" | "medium" | "wide" | "full";
   // Called when the user hits Esc, clicks the backdrop, or clicks the
   // header close button. If `dirty` is true, we confirm before
   // dismissing — see below.
@@ -43,6 +44,7 @@ const WIDTHS: Record<NonNullable<EditDrawerProps["width"]>, number> = {
   narrow: 480,
   medium: 640,
   wide: 880,
+  full: 1400,
 };
 
 export default function EditDrawer({
@@ -105,11 +107,13 @@ export default function EditDrawer({
   }, []);
 
   return createPortal(
-    <div className="edit-drawer-root" role="dialog" aria-modal="true" aria-label={typeof title === "string" ? title : undefined}>
-      <div
-        className="edit-drawer-backdrop"
-        onClick={requestClose}
-      />
+    <div
+      className="edit-drawer-root"
+      role="dialog"
+      aria-modal="true"
+      aria-label={typeof title === "string" ? title : undefined}
+    >
+      <div className="edit-drawer-backdrop" onClick={requestClose} />
       <aside
         className={`edit-drawer-panel edit-drawer-panel--${width}`}
         ref={panelRef}

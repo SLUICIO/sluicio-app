@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/erroracks"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/extlinks"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/integrations"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/tags"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/tracecompletion"
@@ -34,8 +35,14 @@ type IntegrationSummary struct {
 	// catalog membership, so members are always reported even with no traffic
 	// in the window (a "quiet" integration still lists its services).
 	// ServiceCount == len(Services).
-	Services       []string `json:"services"`
-	UnhealthyCount int      `json:"unhealthy_count"`
+	Services []string `json:"services"`
+	// UnhealthyCount is the members whose firing check speaks for the
+	// integration (unhealthyMembers), whether or not they emitted.
+	UnhealthyCount int `json:"unhealthy_count"`
+	// CheckFiring: a check bound to the integration itself fires. Not a
+	// service, so UnhealthyCount cannot say it; without it an integration
+	// can read "unhealthy" with nothing to show why.
+	CheckFiring bool `json:"check_firing"`
 	// TraceCount is the total number of distinct traces seen across
 	// every matched service in the listed window — i.e. the number
 	// of messages / units of work that flowed through the
@@ -131,6 +138,9 @@ type ServiceSummary struct {
 	// the frontend can render an empty cell without branching, matching
 	// IntegrationSummary.
 	Tags []tags.Tag `json:"tags"`
+	// Links are the service's external links, omitted when it has none
+	// to keep the list light.
+	Links []extlinks.Link `json:"links,omitempty"`
 	// Status is a coarse, human-readable health label computed by the
 	// API. One of: "ok", "errors", "quiet", "unhealthy".
 	Status string `json:"status"`
@@ -180,8 +190,11 @@ type ServiceDetail struct {
 	// single "kind": the detail page shows all of them.
 	ServiceFacets []ServiceFacetRef `json:"service_facets"`
 	// Tags attached to the service. Always present (possibly empty).
-	Tags        []tags.Tag    `json:"tags"`
-	RecentSpans []SpanSummary `json:"recent_spans"`
+	Tags []tags.Tag `json:"tags"`
+	// Links are the service's external links in their saved order.
+	// Always present (possibly empty).
+	Links       []extlinks.Link `json:"links"`
+	RecentSpans []SpanSummary   `json:"recent_spans"`
 	// ErrorAck is the current "clear errors" acknowledgement, if the
 	// team has cleared this service's errors. nil when not cleared.
 	ErrorAck *erroracks.Ack `json:"error_ack,omitempty"`
@@ -272,6 +285,12 @@ type FlowEdge struct {
 	// that draws them identically says something false about latency,
 	// coupling and what a failure means (issue #25).
 	Kind string `json:"kind,omitempty"`
+	// Remembered marks a call or hand-off the integration's rules selected
+	// in an earlier hour but not in the window on screen: part of its shape,
+	// with no counts. LastSeenAt is the end of the last hour it was made
+	// in (the rollups keep hours), or now if that hour is the current one. Kept for as long as the hourly rollups hold (31 days).
+	Remembered bool       `json:"remembered,omitempty"`
+	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
 }
 
 // FlowSchemaRef is one schema pinned to a service, with the direction

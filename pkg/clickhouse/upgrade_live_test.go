@@ -134,6 +134,16 @@ func TestReadsAcrossUpgrade(t *testing.T) {
 	if len(members) != 0 || len(memberErrs) != 0 {
 		t.Errorf("old rollup rows read as members %v, %v", members, memberErrs)
 	}
+	// And the way the remembered flow (0023) reads hand-offs: none.
+	var links uint64
+	if err := conn.QueryRow(ctx, `
+		SELECT count() FROM (SELECT LinkTraces FROM integration_hourly FINAL WHERE IntegrationId = 'i')
+		ARRAY JOIN mapKeys(finalizeAggregation(LinkTraces)) AS edge`).Scan(&links); err != nil {
+		t.Fatalf("old rollup rows are unreadable through LinkTraces: %v", err)
+	}
+	if links != 0 {
+		t.Errorf("old rollup rows read as %d hand-offs", links)
+	}
 
 	var typ, msg, env string
 	if err := conn.QueryRow(ctx, `SELECT ExceptionType, ExceptionMessage, Environment FROM traces WHERE TraceId = 'old'`).Scan(&typ, &msg, &env); err != nil {
@@ -148,5 +158,20 @@ func TestReadsAcrossUpgrade(t *testing.T) {
 	}
 	if recEnv != "staging" {
 		t.Errorf("old row's record environment: %q", recEnv)
+	}
+	// The collector a row came through (0021): an old row has none, in
+	// every table that carries it.
+	for _, table := range []string{"traces", "logs", "metrics"} {
+		var n uint64
+		if err := conn.QueryRow(ctx, `SELECT count() FROM `+table+` WHERE CollectorId != ''`).Scan(&n); err != nil {
+			t.Fatalf("%s: CollectorId is unreadable across the upgrade: %v", table, err)
+		}
+		if n != 0 {
+			t.Errorf("%s: %d rows read with a collector they never had", table, n)
+		}
+	}
+	var collector string
+	if err := conn.QueryRow(ctx, `SELECT CollectorId FROM traces WHERE TraceId = 'old'`).Scan(&collector); err != nil || collector != "" {
+		t.Errorf("old row's collector: %q %v", collector, err)
 	}
 }

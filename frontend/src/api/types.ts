@@ -109,6 +109,7 @@ export interface ServiceSummary {
   // possibly empty); other endpoints that build a service summary may
   // omit it, so it's optional here.
   tags?: Tag[];
+  links?: ExternalLink[];
   status: ServiceStatus;
   // Custom metadata (field key → value), for the Services-list metadata
   // filter. Populated by the services list endpoint.
@@ -457,6 +458,7 @@ export interface ServiceDetailResponse {
   integrations: IntegrationRef[];
   // Tags attached to the service. Always present (possibly empty).
   tags?: Tag[];
+  links?: ExternalLink[];
   recent_spans: SpanSummary[];
   // Current "clear errors" acknowledgement, if the team has cleared
   // this service's errors. Absent when not cleared.
@@ -575,6 +577,12 @@ export interface FlowEdge {
    *  call are different facts about a dependency; drawing them the same
    *  says something false about latency and coupling. */
   kind?: "link";
+  /** A call or hand-off the integration's rules selected in an earlier hour but not
+   *  in the window on screen: part of its shape, with no counts.
+   *  last_seen_at is the end of the last hour it was made in (or now,
+   *  for the current hour): the rollups keep hours, not minutes. */
+  remembered?: boolean;
+  last_seen_at?: string;
 }
 
 // FlowSchemaRef — a schema pinned to a service with its direction
@@ -816,7 +824,12 @@ export interface Integration {
   // Member service names (persisted catalog membership) — present on the list
   // endpoint, independent of window traffic.
   services?: string[];
+  // Members whose firing check speaks for the integration, whether or
+  // not they emitted in the window.
   unhealthy_count?: number;
+  // A check bound to the integration itself is firing. Not a service, so
+  // unhealthy_count cannot say it.
+  check_firing?: boolean;
   trace_count?: number;
   error_trace_count?: number;
   // Distinct traces that breached a trace-completion SLA in the window.
@@ -944,6 +957,8 @@ export interface IntegrationDetail {
   // on the create response (which the frontend follows up with an
   // explicit attach for any preselected tags).
   tags?: Tag[];
+  // External links in their saved order (runbook, console, repository).
+  links?: ExternalLink[];
   window?: Window;
   // Integration-level distinct trace counts over the window. Unlike
   // summing per-service trace_count, a trace spanning two of the
@@ -1007,6 +1022,18 @@ export interface SystemMetadataResponse {
 // Tags — flat, org-scoped vocabulary attachable to integrations and
 // services. v1 carries only name + slug + color; categories may be
 // added later as a separate field. See docs/tags.md.
+// ExternalLink is a link to somewhere outside Sluicio: a runbook, a vendor
+// console, a repository. An empty label shows the URL's host.
+export interface ExternalLink {
+  label: string;
+  url: string;
+}
+
+// MemberLink is a member service's link, shown on its system.
+export interface MemberLink extends ExternalLink {
+  service: string;
+}
+
 export interface Tag {
   id: string;
   organization_id: string;
@@ -1048,6 +1075,7 @@ export interface IntegrationStats {
   service_count?: number;
   services?: string[];
   unhealthy_count?: number;
+  check_firing?: boolean;
   trace_count?: number;
   error_trace_count?: number;
   delayed_trace_count?: number;
@@ -3171,6 +3199,10 @@ export interface SystemDetailResponse {
   window: string;
   system: System;
   members: ServiceSummary[];
+  // The system's own links, and those of its member services: a service
+  // made into a system keeps showing its links here.
+  links?: ExternalLink[];
+  member_links?: MemberLink[];
 }
 
 // "Since last visit" digest — RBAC-filtered per user.
@@ -3537,6 +3569,15 @@ export interface CollectorHealth {
   components?: Record<string, CollectorHealth>;
 }
 
+export interface CollectorDrift {
+  deployment_id: string;
+  paths: { path: string; kind: "missing" | "changed" | "added" | "removed" }[];
+  checked_at: string;
+  // The baseline is a configuration someone accepted after the rollout.
+  accepted_at?: string;
+  accepted_by?: string;
+}
+
 export interface Collector {
   id: string;
   group_id: string;
@@ -3555,6 +3596,16 @@ export interface Collector {
   last_seen_at: string;
   config_hash?: string;
   config_received_at?: string;
+  // Who owns the configuration: Sluicio, or the team's own pipeline (then
+  // Sluicio sends nothing from its UI and offers changes as a diff).
+  config_owner?: "sluicio" | "pipeline";
+  // Whether it still runs what was last rolled out to it, and nothing
+  // changed since; absent when not applicable. Paths only, never values.
+  drift?: CollectorDrift;
+  // Where its configuration as written holds a secret in plain text
+  // instead of an ${env:...} reference, since plain_secrets_at. Paths only.
+  plain_secrets?: string[];
+  plain_secrets_at?: string;
 }
 
 export interface CollectorsResponse {
@@ -3576,6 +3627,131 @@ export interface CollectorDetailResponse {
   config_storage: boolean;
   // The caller may remove this collector (team admins, org admins).
   can_manage: boolean;
+  // The caller may send it a configuration, and it takes one.
+  can_push: boolean;
+  // A change waits for approval before it is sent (Enterprise).
+  require_approval: boolean;
+  // The collector puts its own id on the data it carries.
+  stamped?: boolean;
+}
+
+export type DeploymentStatus =
+  | "proposed"
+  | "pending"
+  | "held"
+  | "sent"
+  | "applying"
+  | "applied"
+  | "failed"
+  | "superseded"
+  | "ended";
+
+export interface CollectorDeployment {
+  id: string;
+  collector_id: string;
+  hash: string;
+  status: DeploymentStatus;
+  error_message?: string;
+  message?: string;
+  created_by_name?: string;
+  via: string;
+  proposal_id?: string;
+  // State of the proposal a proposed deployment waits on.
+  proposal_state?: string;
+  // A time-limited change: its length, when it ends (set once applied),
+  // and how it ended (expired, ended).
+  duration_seconds?: number;
+  expires_at?: string;
+  ended_at?: string;
+  ended_reason?: string;
+  // A change made from an Advisor suggestion, and what it drops.
+  advisor_suggestion_id?: string;
+  advisor_class?: string;
+  advisor_target?: { metric?: string; service?: string; below?: string };
+  rolled_back_from?: string;
+  created_at: string;
+  sent_at?: string;
+  finished_at?: string;
+}
+
+// An Advisor suggestion applied to one collector (stage 3).
+export interface AdvisorPipelineSkip {
+  pipeline: string;
+  reason: string;
+}
+// A Prometheus scrape job a metric is dropped in, instead of a filter in
+// the pipelines it feeds.
+export interface AdvisorScrapeJob {
+  receiver: string;
+  job: string;
+}
+export interface AdvisorCollectorRow {
+  collector: Collector;
+  changed: string[];
+  skipped: AdvisorPipelineSkip[];
+  already_dropped: boolean;
+  scrape_jobs?: AdvisorScrapeJob[];
+  unavailable?: string;
+  // The collector stamps its data; carried is how much of this telemetry
+  // came through it in the last 24 hours (absent when unknown).
+  stamped?: boolean;
+  carried?: number;
+}
+// One OTTL condition of a trim and the context it is written in: a whole
+// metric, one series of it (datapoint), a log record or a span.
+export interface TrimCondition {
+  context: "metric" | "datapoint" | "log_record" | "span";
+  condition: string;
+}
+export interface AdvisorCollectorChange {
+  before: string;
+  config: string;
+  changed: string[];
+  skipped: AdvisorPipelineSkip[];
+  already_dropped: boolean;
+  scrape_jobs?: AdvisorScrapeJob[];
+  unavailable?: string;
+}
+
+// What an applied Advisor change did to its metric's volume (stage 3).
+export interface MetricEffectWindow {
+  from: string;
+  to: string;
+  rows: number;
+  per_hour: number;
+}
+export interface CollectorDeploymentEffect {
+  // What the change drops: a metric, or "<service>'s logs below WARN".
+  subject: string;
+  applied: boolean;
+  // With the collector stamped: what came through this collector alone.
+  collector_effect?: CollectorDeploymentEffect["effect"];
+  effect?: {
+    applied_at: string;
+    ready: boolean;
+    before: MetricEffectWindow;
+    after: MetricEffectWindow;
+    change_pct?: number;
+  };
+}
+
+export interface CollectorValidation {
+  valid: boolean;
+  diagnostics: { severity: string; message: string; path?: string; line?: number; hint?: string }[] | null;
+  checked_version?: string;
+}
+
+export interface CollectorSendResult {
+  deployment: CollectorDeployment;
+  delivered?: boolean;
+  proposal?: { id: string };
+  validation?: CollectorValidation | null;
+}
+
+export interface CollectorDeploymentDiff {
+  deployment: CollectorDeployment;
+  before: string;
+  after: string;
 }
 
 export interface CollectorConfigFile {

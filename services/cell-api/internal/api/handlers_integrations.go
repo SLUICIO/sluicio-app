@@ -256,7 +256,6 @@ func (h *Handlers) buildIntegrationSummaries(
 		h.Logger.Warn("firing health services failed", "err", err)
 		firingScopes = map[string]alerting.ServiceFiring{}
 	}
-	firingServices := alerting.AnyFiring(firingScopes)
 	// Integration-scoped firing health checks (e.g. a log/metric/failed-trace
 	// rule bound to the integration itself). These make the integration
 	// unhealthy on their own — a member service isn't necessarily involved.
@@ -368,7 +367,6 @@ func (h *Handlers) buildIntegrationSummaries(
 	for _, integ := range rows {
 		matchers := matchersByIntegration[integ.ID]
 		matchedNames := make([]string, 0)
-		unhealthy := 0
 		memberActive := false
 		var traces, errors uint64
 		// Window traffic from the member services that emitted in the
@@ -380,9 +378,6 @@ func (h *Handlers) buildIntegrationSummaries(
 			}
 			memberActive = true
 			effErr := h.effectiveErrorCount(r.Context(), svc.ServiceName, svc.ErrorTraceCount, tr.From, tr.To, errAcks)
-			if computeServiceStatus(effErr, firingServices[svc.ServiceName]) == "unhealthy" {
-				unhealthy++
-			}
 			traces += svc.TraceCount
 			errors += effErr
 		}
@@ -529,7 +524,8 @@ func (h *Handlers) buildIntegrationSummaries(
 			Status:            integrationRollupStatus(health),
 			ServiceCount:      len(matchedNames),
 			Services:          matchedNames,
-			UnhealthyCount:    unhealthy,
+			UnhealthyCount:    unhealthyMembers(matchedNames, firingScopes, health.Slice),
+			CheckFiring:       health.IntegrationFiring,
 			TraceCount:        traces,
 			ErrorTraceCount:   errors,
 			DelayedTraceCount: delayed,
@@ -830,9 +826,21 @@ func (h *Handlers) integrationFlow(w http.ResponseWriter, r *http.Request) {
 	} else {
 		edgeRows = append(edgeRows, linkRows...)
 	}
+	// The calls and hand-offs this integration's rules have selected in
+	// every hour its rollups hold, so a quiet window still draws how the
+	// members connect.
+	// Read from the hourly rows, not spans: cheap enough to take on every
+	// visit, where the ninety-day self-join below is not.
+	known, _, kErr := h.Store.KnownEdges(r.Context(), flowSlice)
+	if kErr != nil {
+		h.Logger.Warn("known flow edges failed", "err", kErr)
+		known = nil
+	}
 	// Whether a historical shape COULD be shown, without paying to find
-	// out. Reported to the client so the panel can offer it.
-	historicalAvailable := len(edgeRows) == 0 && len(serviceNames) > 1
+	// out. Reported to the client so the panel can offer it. Remembered
+	// edges are that shape already; the offer stays for an integration the
+	// rollups do not cover yet.
+	historicalAvailable := len(edgeRows) == 0 && len(known) == 0 && len(serviceNames) > 1
 
 	// The historical fallback is opt-in, and used to be automatic.
 	//
@@ -880,6 +888,34 @@ func (h *Handlers) integrationFlow(w http.ResponseWriter, r *http.Request) {
 			ErrorCount: errorCount,
 			Kind:       e.Kind,
 		})
+	}
+	// Calls and hand-offs remembered from earlier hours that the window
+	// does not hold are drawn as such, with when they were last made, and
+	// no counts.
+	if !historical {
+		inWindow := make(map[[3]string]bool, len(edges))
+		for _, e := range edges {
+			inWindow[[3]string{e.Source, e.Target, e.Kind}] = true
+		}
+		visible := make(map[string]bool, len(serviceNames))
+		for _, n := range serviceNames {
+			visible[n] = true
+		}
+		now := time.Now().UTC()
+		for _, k := range known {
+			if inWindow[[3]string{k.Source, k.Target, k.Kind}] || !visible[k.Source] || !visible[k.Target] {
+				continue
+			}
+			// The rollups know the hour, not the minute. Its end, capped at
+			// now, can only make the hop look more recent than it was by
+			// under an hour; its start said "1 h ago" of traffic ten
+			// minutes old.
+			seen := k.LastSeen.Add(time.Hour)
+			if seen.After(now) {
+				seen = now
+			}
+			edges = append(edges, FlowEdge{Source: k.Source, Target: k.Target, Kind: k.Kind, Remembered: true, LastSeenAt: &seen})
+		}
 	}
 
 	// Data-shape overlay: the schemas pinned to member services (with
@@ -1376,6 +1412,7 @@ func (h *Handlers) getIntegration(w http.ResponseWriter, r *http.Request) {
 		"services":              matched,
 		"status":                status,
 		"tags":                  integTags,
+		"links":                 h.integrationLinks(r.Context(), middleware.OrgID(r), id),
 		"window":                tr.Window(),
 		"message_count":         messageCount,
 		"error_message_count":   errorMessageCount,
@@ -2305,6 +2342,7 @@ func (h *Handlers) integrationStats(w http.ResponseWriter, r *http.Request) {
 			"service_count":       s.ServiceCount,
 			"services":            s.Services,
 			"unhealthy_count":     s.UnhealthyCount,
+			"check_firing":        s.CheckFiring,
 			"trace_count":         s.TraceCount,
 			"error_trace_count":   s.ErrorTraceCount,
 			"delayed_trace_count": s.DelayedTraceCount,

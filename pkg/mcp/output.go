@@ -143,6 +143,14 @@ var serviceSummaryItem = map[string]any{
 	"upstream_count":   intOut("Distinct callers in the dependency graph."),
 	"downstream_count": intOut("Distinct callees."),
 	"tags":             arrOf("Tags applied to the service.", map[string]any{"slug": strOut("Tag slug."), "name": strOut("Tag name.")}),
+	"links":            arrOf("External links the team keeps for the service: runbook, console, repository. Absent when none.", linkItem),
+}
+
+// linkItem is one external link of an integration, service or system.
+// Sluicio does not fetch what is behind it.
+var linkItem = map[string]any{
+	"label": strOut("What the link is, as the team named it. Empty means show the URL's host."),
+	"url":   strOut("An http or https address."),
 }
 
 // unhealthyEntityItem is an integration or system grouped with the
@@ -246,7 +254,13 @@ var (
 		}),
 		"members":    arrOf("Member services with their own health over the window.", serviceSummaryItem),
 		"can_manage": boolOut("Whether the calling token could edit this system."),
-		"window":     windowOut,
+		"links":      arrOf("The system's own external links, in their order: vendor console, support, runbook.", linkItem),
+		"member_links": arrOf("External links of its member services, shown with the service they belong to.", map[string]any{
+			"service": strOut("The member service the link belongs to."),
+			"label":   strOut("What the link is. Empty means show the URL's host."),
+			"url":     strOut("An http or https address."),
+		}),
+		"window": windowOut,
 	}, "system")
 
 	systemTypesOut = outSchema(map[string]any{
@@ -394,6 +408,7 @@ var (
 		}),
 		"status":                strOut("Rolled-up status across members."),
 		"tags":                  arrOf("Tags applied.", map[string]any{"slug": strOut("Tag slug."), "name": strOut("Tag name.")}),
+		"links":                 arrOf("External links the team keeps for the integration, in their order: runbook, vendor console, repository, ticket queue. Point a person at these rather than guessing where to go.", linkItem),
 		"message_count":         intOut("Messages (traces) in the window."),
 		"error_message_count":   intOut("Failed messages in the window."),
 		"delayed_message_count": intOut("Messages that breached a completion SLA."),

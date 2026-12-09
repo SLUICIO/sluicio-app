@@ -6,7 +6,7 @@
 // Unhealthy must outrank error volume.
 
 import { describe, expect, it } from "vitest";
-import { pickAttentionTarget, pickNeedsAttention } from "./needsAttention";
+import { attentionReasons, pickAttentionTarget, pickNeedsAttention } from "./needsAttention";
 import type { Integration, ServiceStatus, System } from "../api/types";
 
 function integ(
@@ -89,5 +89,34 @@ describe("pickAttentionTarget", () => {
     // reader can act on.
     const bad = { id: "i2", name: "Billing", status: "unhealthy" } as unknown as Integration;
     expect(pickAttentionTarget([bad], [sys({ status: "unhealthy" })])?.kind).toBe("integration");
+  });
+});
+
+describe("attentionReasons", () => {
+  const target = (over: Partial<Integration>) =>
+    pickAttentionTarget([{ ...integ("GL posting", "unhealthy", 0, 0), ...over }], [])!;
+
+  it("names a check on the integration instead of two zeros", () => {
+    // The reported card: "0 error traces · 0 unhealthy services" under a
+    // red border, while a check bound to the integration was firing.
+    expect(attentionReasons(target({ check_firing: true }))).toEqual(["a check on the integration is firing"]);
+  });
+
+  it("lists only the reasons that hold, unhealthy services first", () => {
+    expect(attentionReasons(target({ unhealthy_count: 3, check_firing: true, error_trace_count: 1 }))).toEqual([
+      "3 unhealthy services",
+      "a check on the integration is firing",
+      "1 error trace",
+    ]);
+    expect(attentionReasons(target({ status: "errors", delayed_trace_count: 2 }))).toEqual(["2 delayed traces"]);
+  });
+
+  it("still says something when the cause is out of the caller's sight", () => {
+    expect(attentionReasons(target({}))).toEqual(["a health check is firing"]);
+  });
+
+  it("keeps the system wording", () => {
+    const got = pickAttentionTarget([], [{ id: "s", name: "Web", status: "unhealthy" } as unknown as System])!;
+    expect(attentionReasons(got)).toEqual(["system · a bound health check is firing"]);
   });
 });

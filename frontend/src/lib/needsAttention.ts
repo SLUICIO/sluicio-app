@@ -28,8 +28,13 @@ export interface AttentionTarget {
   name: string;
   /** Where the KPI's "open →" link goes. */
   href: string;
+  /** The target's status, which the reasons below explain. */
+  status?: string;
   errorTraceCount: number;
   unhealthyCount: number;
+  /** A check bound to the integration itself is firing. */
+  checkFiring: boolean;
+  delayedTraceCount: number;
 }
 
 function systemSeverity(s: System): number {
@@ -61,8 +66,11 @@ export function pickAttentionTarget(
       id: worstIntegration.id,
       name: worstIntegration.name,
       href: `/integrations/${worstIntegration.id}`,
+      status: worstIntegration.status,
       errorTraceCount: worstIntegration.error_trace_count ?? 0,
       unhealthyCount: worstIntegration.unhealthy_count ?? 0,
+      checkFiring: worstIntegration.check_firing ?? false,
+      delayedTraceCount: worstIntegration.delayed_trace_count ?? 0,
     };
   }
   if (worstSystem) {
@@ -71,8 +79,11 @@ export function pickAttentionTarget(
       id: worstSystem.id,
       name: worstSystem.name,
       href: `/systems/${worstSystem.id}`,
+      status: worstSystem.status,
       errorTraceCount: 0,
       unhealthyCount: 0,
+      checkFiring: false,
+      delayedTraceCount: 0,
     };
   }
   return undefined;
@@ -95,4 +106,29 @@ export function pickNeedsAttention(integrations: Integration[]): Integration | u
     return undefined;
   }
   return top;
+}
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/**
+ * Why the target needs attention, as the KPI's subtitle reads it.
+ *
+ * It used to print "N error traces · N unhealthy services" whatever the
+ * cause, so an integration made unhealthy by a check bound to it, or by
+ * delayed traces, read "0 error traces · 0 unhealthy services" under a
+ * red border. Only the reasons that hold are listed.
+ */
+export function attentionReasons(t: AttentionTarget): string[] {
+  if (t.kind === "system") return ["system · a bound health check is firing"];
+  const out: string[] = [];
+  if (t.unhealthyCount > 0) out.push(plural(t.unhealthyCount, "unhealthy service", "unhealthy services"));
+  if (t.checkFiring) out.push("a check on the integration is firing");
+  if (t.errorTraceCount > 0) out.push(plural(t.errorTraceCount, "error trace", "error traces"));
+  if (t.delayedTraceCount > 0) out.push(plural(t.delayedTraceCount, "delayed trace", "delayed traces"));
+  if (out.length > 0) return out;
+  // A cause the caller cannot see, such as a firing check on a member
+  // service outside their access.
+  return [t.status === "unhealthy" ? "a health check is firing" : "open errors in the window"];
 }
