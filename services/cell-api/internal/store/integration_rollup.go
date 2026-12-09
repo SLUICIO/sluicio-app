@@ -932,9 +932,12 @@ type KnownEdge struct {
 // integration's rules because the rollups do: rows are kept per
 // definition (its members and conditions), so new rules read only hours
 // rolled up under them, rebuilt in the background. The request's
-// environment narrows it like every rollup read. ok is false when the
+// environment narrows it like every rollup read. Only hours in the current
+// row shape are read (from CompleteFrom): an hour rolled before an upgrade
+// has no hand-offs and the old reading of calls, and would draw a shape
+// the cell no longer draws until it is rebuilt. ok is false when the
 // rollups do not hold the slice's current definition (a reader who may
-// see only some members has another one), and there is nothing to read.
+// see only some members has another one), or no hour of it is complete.
 //
 // One integration's hourly rows over at most MaxHistory: a few hundred
 // small rows, where the same answer from spans was the ninety-day
@@ -948,7 +951,11 @@ func (s *Store) KnownEdges(ctx context.Context, sl IntegrationSlice) ([]KnownEdg
 		return nil, false, nil
 	}
 	def := RollupDefinition(sl.Services, withoutEnvironment(sl.Groups))
-	if def != cov.Definition || !cov.Until.After(cov.From) {
+	from := cov.CompleteFrom
+	if from.Before(cov.From) {
+		from = cov.From
+	}
+	if def != cov.Definition || cov.CompleteFrom.IsZero() || !cov.Until.After(from) {
 		return nil, false, nil
 	}
 	rows, err := s.conn.Query(ctx, `
@@ -960,7 +967,7 @@ func (s *Store) KnownEdges(ctx context.Context, sl IntegrationSlice) ([]KnownEdg
 		ARRAY JOIN arrayConcat(
 		    arrayMap(k -> ('', k), mapKeys(finalizeAggregation(EdgeTraces))),
 		    arrayMap(k -> (?, k), mapKeys(finalizeAggregation(LinkTraces)))) AS edge
-		GROUP BY edge.1, edge.2`, sl.Key, def, cov.From, cov.Until, EdgeKindLink)
+		GROUP BY edge.1, edge.2`, sl.Key, def, from, cov.Until, EdgeKindLink)
 	if err != nil {
 		return nil, false, fmt.Errorf("known edges: %w", err)
 	}

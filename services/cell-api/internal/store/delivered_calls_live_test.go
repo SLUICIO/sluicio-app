@@ -172,4 +172,16 @@ func TestDeliveredCallsLive(t *testing.T) {
 	if want := ":extractor-dapr>loader-dapr :extractor>extractor-dapr :loader-dapr>loader link:loader>archiver"; err != nil || !ok || strings.Join(got, " ") != want {
 		t.Errorf("remembered: %s (ok %v err %v), want %s", strings.Join(got, " "), ok, err, want)
 	}
+
+	// After an upgrade the older hours are in an old shape until rebuilt,
+	// newest first: only the rebuilt ones are remembered, and with none
+	// rebuilt there is nothing to remember.
+	SetRollupCoverage(map[string]RollupCoverage{key: {Definition: def, From: since, Until: current, CompleteFrom: hour.Add(time.Hour)}})
+	if known, ok, err := s.KnownEdges(octx, sl); err != nil || !ok || len(known) != 0 {
+		t.Errorf("remembered from hours not yet rebuilt: %+v (ok %v err %v)", known, ok, err)
+	}
+	SetRollupCoverage(map[string]RollupCoverage{key: {Definition: def, From: since, Until: current, CompleteFrom: current}})
+	if _, ok, _ := s.KnownEdges(octx, sl); ok {
+		t.Error("remembered with no hour rebuilt")
+	}
 }
