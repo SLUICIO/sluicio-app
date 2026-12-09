@@ -59,6 +59,10 @@ type proposalTarget struct {
 	// snapshot returns the current value of each tunable field plus a
 	// human label for the inbox.
 	snapshot func(h *Handlers, ctx context.Context, orgID, id uuid.UUID) (map[string]json.RawMessage, string, error)
+	// snapshotOf stands in for snapshot on a kind whose target has no id
+	// to put in target_id (a service, keyed by its name): the changes
+	// name the target instead.
+	snapshotOf func(h *Handlers, ctx context.Context, orgID uuid.UUID, changes []proposals.Change) (map[string]json.RawMessage, string, error)
 	// apply writes the approved values, as the reviewer whose request r
 	// is.
 	apply func(h *Handlers, r *http.Request, id *uuid.UUID, changes []proposals.Change) error
@@ -191,6 +195,15 @@ func (h *Handlers) proposalDecisionGate(next http.HandlerFunc) http.HandlerFunc 
 		}
 		gated(w, r)
 	}
+}
+
+// current is the target's value of each field now, from whichever of
+// snapshot and snapshotOf the kind has.
+func (t proposalTarget) current(h *Handlers, ctx context.Context, orgID, id uuid.UUID, changes []proposals.Change) (map[string]json.RawMessage, string, error) {
+	if t.snapshotOf != nil {
+		return t.snapshotOf(h, ctx, orgID, changes)
+	}
+	return t.snapshot(h, ctx, orgID, id)
 }
 
 // alertRuleTunables are the knobs an agent may propose changing on an
@@ -433,7 +446,7 @@ func (h *Handlers) buildProposal(r *http.Request, kind, rawTargetID string, in [
 	if targetID != nil {
 		snapID = *targetID
 	}
-	current, snapLabel, err := target.snapshot(h, r.Context(), orgID, snapID)
+	current, snapLabel, err := target.current(h, r.Context(), orgID, snapID, in)
 	if err != nil {
 		return proposals.Proposal{}, http.StatusNotFound, errors.New("target not found")
 	}
@@ -559,7 +572,7 @@ func (h *Handlers) getProposal(w http.ResponseWriter, r *http.Request) {
 		if p.TargetID != nil {
 			snapID = *p.TargetID
 		}
-		if current, _, sErr := t.snapshot(h, r.Context(), orgID, snapID); sErr == nil {
+		if current, _, sErr := t.current(h, r.Context(), orgID, snapID, p.Changes); sErr == nil {
 			resp["drifted_fields"] = proposals.CheckDrift(p.Changes, current)
 		} else {
 			resp["target_missing"] = true
@@ -686,7 +699,7 @@ func (h *Handlers) checkProposal(r *http.Request, p proposals.Proposal) ([]strin
 	if p.TargetID != nil {
 		snapID = *p.TargetID
 	}
-	current, _, err := target.snapshot(h, r.Context(), middleware.OrgID(r), snapID)
+	current, _, err := target.current(h, r.Context(), middleware.OrgID(r), snapID, p.Changes)
 	if err != nil {
 		return nil, errors.New("the target no longer exists")
 	}

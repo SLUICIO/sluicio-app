@@ -3,8 +3,14 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.246 — 2026-12-07
+
+- feat(links): external links on integrations, services and systems (8c7d609)
+- test(e2e): the Community upsell checks look for the notices as they read now (0260668)
+
 ## v0.11.245 — 2026-12-06
 
+- release v0.11.245 - refresh internal changelog (1ba2b30)
 - fix(catalog): a service whose telemetry arrives late is found by the next pass (501979d)
 - fix(environments): a full page load reads the integration's environment (affa791)
 

@@ -167,6 +167,10 @@ func (s *Store) Clone(ctx context.Context, orgID, srcID uuid.UUID, opt CloneOpti
 		{"metadata", `
 			INSERT INTO integration_metadata (integration_id, field_id, value)
 			SELECT $1, field_id, value FROM integration_metadata WHERE integration_id = $2`, true},
+		{"links", `
+			INSERT INTO external_links (organization_id, integration_id, label, url, position)
+			SELECT organization_id, $1, label, url, position
+			FROM external_links WHERE integration_id = $2`, true},
 		{"sources", `
 			INSERT INTO integration_sources (integration_id, signal, origin_kind, origin, conditions, metric_names, position)
 			SELECT $1, signal, origin_kind, origin, conditions, metric_names, position

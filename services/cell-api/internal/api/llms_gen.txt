@@ -232,6 +232,7 @@ Machine spec: /api/v1/openapi.json · Interactive: /api/docs · AI agents: prefe
 - GET /api/v1/integrations/{id}/tags — List integrations
 - POST /api/v1/integrations/{id}/tags/{tagId} — Create integration
 - DELETE /api/v1/integrations/{id}/tags/{tagId} — Delete integration
+- PUT /api/v1/integrations/{id}/links — Replace an integration's external links, the whole list in order
 - GET /api/v1/integrations/{id}/completion-rules — List integrations
 - GET /api/v1/integrations/{id}/completion-counts — List integrations
 - POST /api/v1/integrations/{id}/completion-status — Create integration
@@ -484,6 +485,7 @@ Machine spec: /api/v1/openapi.json · Interactive: /api/docs · AI agents: prefe
 - GET /api/v1/services/{name}/tags — List services
 - POST /api/v1/services/{name}/tags/{tagId} — Create service
 - DELETE /api/v1/services/{name}/tags/{tagId} — Delete service
+- PUT /api/v1/services/{name}/links — Replace a service's external links, the whole list in order
 
 ## settings
 - GET /api/v1/settings/groups/{id}/collector-settings — List settings
@@ -557,6 +559,7 @@ Machine spec: /api/v1/openapi.json · Interactive: /api/docs · AI agents: prefe
 - GET /api/v1/systems/{id}/delete-impact — List systems
 - POST /api/v1/systems/{id}/services — Create system
 - DELETE /api/v1/systems/{id}/services/{name} — Delete system
+- PUT /api/v1/systems/{id}/links — Replace a system's own external links, the whole list in order
 - GET /api/v1/systems/{id}/shares — List systems
 - POST /api/v1/systems/{id}/shares — Create system
 - DELETE /api/v1/systems/{id}/shares/{shareId} — Delete system

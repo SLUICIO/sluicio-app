@@ -24,6 +24,10 @@ export function proposalKindLabel(kind: string): string {
       return "Change a completion rule";
     case "collector_config":
       return "Collector configuration";
+    case "service_links":
+      return "Service links";
+    case "system_links":
+      return "System links";
     default:
       return kind.replace(/_/g, " ");
   }
@@ -95,7 +99,16 @@ export function diffValue(v: unknown): { text: string; block: boolean } {
   if (Array.isArray(v) && v.every((x) => x === null || typeof x !== "object")) {
     return { text: v.length === 0 ? "none" : v.map(String).join(", "), block: false };
   }
+  // External links read as links, one per line, whether a list of them
+  // or a service's {service, links}.
+  const links = linkList(v) ?? linkList((v as { links?: unknown }).links);
+  if (links) return { text: links.length === 0 ? "none" : links.join("\n"), block: links.length > 0 };
   return { text: JSON.stringify(v, null, 2), block: true };
+}
+
+function linkList(v: unknown): string[] | null {
+  if (!Array.isArray(v) || !v.every((x) => x && typeof x === "object" && typeof (x as { url?: unknown }).url === "string")) return null;
+  return (v as { label?: string; url: string }[]).map((l) => (l.label ? `${l.label}: ${l.url}` : l.url));
 }
 
 /** A list of proposals as the inbox shows it: each on its own, or the

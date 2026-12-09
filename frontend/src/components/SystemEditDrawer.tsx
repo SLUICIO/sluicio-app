@@ -8,14 +8,20 @@
 
 import { useState } from "react";
 import { api } from "../api/client";
-import type { System } from "../api/types";
+import type { ExternalLink, System } from "../api/types";
 import EditDrawer from "./primitives/EditDrawer";
 import SearchableSelect from "./SearchableSelect";
 import SystemTypePicker from "./SystemTypePicker";
 import PublicBadgeControl from "./PublicBadgeControl";
+import LinksEditor from "./links/LinksEditor";
+import { cleanLinks, linksChanged } from "../lib/externalLinks";
 
 interface Props {
   system: System;
+  /** The system's own external links. */
+  links: ExternalLink[];
+  /** How many links its member services bring, edited on each service. */
+  memberLinkCount: number;
   /** Services not yet members — the attach picker's options. */
   attachable: string[];
   canWrite: boolean;
@@ -24,10 +30,12 @@ interface Props {
   onSaved: () => void;
 }
 
-export default function SystemEditDrawer({ system, attachable, canWrite, onClose, onSaved }: Props) {
+export default function SystemEditDrawer({ system, links, memberLinkCount, attachable, canWrite, onClose, onSaved }: Props) {
   const [name, setName] = useState(system.name);
   const [typeKey, setTypeKey] = useState(system.type_key);
   const [description, setDescription] = useState(system.description ?? "");
+  const [linkRows, setLinkRows] = useState<ExternalLink[]>(links);
+  const [linkProblems, setLinkProblems] = useState<Record<number, string>>({});
   const [attachName, setAttachName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -36,16 +44,23 @@ export default function SystemEditDrawer({ system, attachable, canWrite, onClose
     name !== system.name ||
     typeKey !== system.type_key ||
     description !== (system.description ?? "");
+  const linksDirty = linksChanged(linkRows, links);
 
   const saveDetails = async () => {
+    const cleaned = cleanLinks(linkRows);
+    setLinkProblems(cleaned.problems);
+    if (Object.keys(cleaned.problems).length > 0) return;
     setBusy(true);
     setError(null);
     try {
-      await api.updateSystem(system.id, {
-        name: name.trim() || system.name,
-        type_key: typeKey.trim().toLowerCase(),
-        description: description.trim(),
-      });
+      if (dirty) {
+        await api.updateSystem(system.id, {
+          name: name.trim() || system.name,
+          type_key: typeKey.trim().toLowerCase(),
+          description: description.trim(),
+        });
+      }
+      if (linksDirty) await api.putSystemLinks(system.id, cleaned.links);
       onSaved();
       onClose();
     } catch (e) {
@@ -72,7 +87,7 @@ export default function SystemEditDrawer({ system, attachable, canWrite, onClose
   };
 
   return (
-    <EditDrawer title={`Edit system · ${system.name}`} width="medium" onClose={onClose} dirty={dirty}>
+    <EditDrawer title={`Edit system · ${system.name}`} width="medium" onClose={onClose} dirty={dirty || linksDirty}>
       <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
         {error && <div className="alert alert--error">{error}</div>}
 
@@ -98,11 +113,19 @@ export default function SystemEditDrawer({ system, attachable, canWrite, onClose
               disabled={!canWrite}
             />
           </label>
+          <div style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 13 }}>
+            Links
+            <span className="muted" style={{ fontSize: 12 }}>
+              The runbook, the vendor console, support. They open from the Links button on the system.
+              {memberLinkCount > 0 && <> The {memberLinkCount} link{memberLinkCount === 1 ? "" : "s"} of member services are edited on each service.</>}
+            </span>
+            <LinksEditor rows={linkRows} onChange={setLinkRows} problems={linkProblems} disabled={!canWrite} inputClass="svc-input" />
+          </div>
           {canWrite && (
             <button
               className="btn primary"
               onClick={saveDetails}
-              disabled={busy || !dirty}
+              disabled={busy || !(dirty || linksDirty)}
               style={{ alignSelf: "flex-start" }}
             >
               {busy ? "Saving…" : "Save changes"}

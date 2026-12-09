@@ -49,6 +49,10 @@ Start from a working [server deployment](../server/README.md), then:
 # 2. Add to /etc/sluicio/sluicio.env:
 #      DEMO_INGEST_KEY=<the key from step 1>
 #      DEMO_SEED_INTERVAL=15s        # optional
+#      SLUICIO_COMPOSE_PROJECT=server  # the demo stack's compose project
+#    snapshot.sh and reseed.sh find the demo's containers by this project.
+#    Without it they refuse to run when the host has more than one Sluicio
+#    stack, rather than dump or reset another stack's database.
 #    Keep ingest auth ON — never INGEST_ALLOW_ANONYMOUS on a public host.
 
 # 3. Bring the stack up with the demo overlay:

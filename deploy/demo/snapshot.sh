@@ -40,7 +40,28 @@ if [[ -z "$RUNTIME" ]]; then
         exit 1
     fi
 fi
-PG="$("$RUNTIME" ps --filter 'name=postgres' --format '{{.Names}}' | head -n1)"
+# find_ctr SERVICE prints the one running container of this stack's
+# SERVICE. Containers are found by their compose labels, not by a name
+# containing "postgres": a host can run several Sluicio stacks, and the
+# first match by name may be another stack's. With SLUICIO_COMPOSE_PROJECT
+# set (the compose project, e.g. "server" for a stack started from
+# deploy/server) only that project counts; without it, more than one
+# match is refused rather than guessed.
+find_ctr() {
+    local args=(ps --filter "label=com.docker.compose.service=$1" --format '{{.Names}}')
+    if [[ -n "${SLUICIO_COMPOSE_PROJECT:-}" ]]; then
+        args+=(--filter "label=com.docker.compose.project=$SLUICIO_COMPOSE_PROJECT")
+    fi
+    local found n
+    found="$("$RUNTIME" "${args[@]}")"
+    n=$(printf '%s\n' "$found" | grep -c . || true)
+    if (( n > 1 )); then
+        echo "$(basename "$0"): $n running $1 containers ($(printf '%s' "$found" | tr '\n' ' ')). Set SLUICIO_COMPOSE_PROJECT in $ENV_FILE to this stack's compose project." >&2
+        return 1
+    fi
+    printf '%s' "$found"
+}
+PG="$(find_ctr postgres)"
 if [[ -z "$PG" ]]; then
     echo "snapshot: no running postgres container found" >&2
     exit 1
@@ -56,10 +77,10 @@ TS="$DEMO_DIR/golden-$(date -u +%FT%H%M%SZ).sql.gz"
     pg_dump -U "$POSTGRES_USER" -d controlplane --no-owner --clean --if-exists \
     | gzip -9 > "$TS"
 
-# Guard against promoting a broken/empty dump. A curated demo org gzips
-# well past this; a sparse just-bootstrapped cell may not — override with
-# MIN_GOLDEN_BYTES if you knowingly want a minimal golden.
-MIN_GOLDEN_BYTES="${MIN_GOLDEN_BYTES:-50000}"
+# Guard against promoting a broken dump: a pg_dump that failed gzips to
+# a few hundred bytes, while the schema alone is tens of KB (a curated
+# demo org was 45 KB in December 2026). Override with MIN_GOLDEN_BYTES.
+MIN_GOLDEN_BYTES="${MIN_GOLDEN_BYTES:-10000}"
 SIZE=$(wc -c < "$TS")
 if (( SIZE < MIN_GOLDEN_BYTES )); then
     echo "snapshot: dump is $SIZE bytes (< $MIN_GOLDEN_BYTES) — refusing to promote it to golden." >&2

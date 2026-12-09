@@ -2921,6 +2921,70 @@
         ]
       }
     },
+    "/api/v1/integrations/{id}/links": {
+      "put": {
+        "operationId": "put_api_v1_integrations_id_links",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "links": {
+                    "items": {
+                      "properties": {
+                        "label": {
+                          "maxLength": 120,
+                          "type": "string"
+                        },
+                        "url": {
+                          "format": "uri",
+                          "maxLength": 2048,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "url"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 50,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "links"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "description": "The complete new list, in the order it is shown; [] removes every link. url must be an absolute http or https address. An empty label is shown as the address's host. At most 50 links; labels up to 120 characters, addresses up to 2048. Answers {links} as saved.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          }
+        },
+        "summary": "Replace an integration's external links, the whole list in order",
+        "tags": [
+          "integrations"
+        ]
+      }
+    },
     "/api/v1/integrations/{id}/matchers": {
       "post": {
         "operationId": "post_api_v1_integrations_id_matchers",
@@ -6209,6 +6273,70 @@
         ]
       }
     },
+    "/api/v1/services/{name}/links": {
+      "put": {
+        "operationId": "put_api_v1_services_name_links",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "links": {
+                    "items": {
+                      "properties": {
+                        "label": {
+                          "maxLength": 120,
+                          "type": "string"
+                        },
+                        "url": {
+                          "format": "uri",
+                          "maxLength": 2048,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "url"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 50,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "links"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "description": "The complete new list, in the order it is shown; [] removes every link. url must be an absolute http or https address. An empty label is shown as the address's host. At most 50 links; labels up to 120 characters, addresses up to 2048. Answers {links} as saved.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          }
+        },
+        "summary": "Replace a service's external links, the whole list in order",
+        "tags": [
+          "services"
+        ]
+      }
+    },
     "/api/v1/services/{name}/logs": {
       "get": {
         "operationId": "get_api_v1_services_name_logs",
@@ -8352,6 +8480,70 @@
           }
         },
         "summary": "Update system",
+        "tags": [
+          "systems"
+        ]
+      }
+    },
+    "/api/v1/systems/{id}/links": {
+      "put": {
+        "operationId": "put_api_v1_systems_id_links",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "links": {
+                    "items": {
+                      "properties": {
+                        "label": {
+                          "maxLength": 120,
+                          "type": "string"
+                        },
+                        "url": {
+                          "format": "uri",
+                          "maxLength": 2048,
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "url"
+                      ],
+                      "type": "object"
+                    },
+                    "maxItems": 50,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "links"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "description": "The complete new list, in the order it is shown; [] removes every link. url must be an absolute http or https address. An empty label is shown as the address's host. At most 50 links; labels up to 120 characters, addresses up to 2048. Answers {links} as saved.",
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          }
+        },
+        "summary": "Replace a system's own external links, the whole list in order",
         "tags": [
           "systems"
         ]
