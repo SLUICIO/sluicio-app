@@ -257,3 +257,34 @@ func TestBoundsSpanTheWholeTrace(t *testing.T) {
 		t.Errorf("ended: got %v, want %v", p.Ended, want)
 	}
 }
+
+// The reported dapr trace on its own integration: the loader's consumer
+// span is parented on the publish span and links to its sidecar's
+// delivery span in the same trace. The message went through the sidecar,
+// and the trace must say so rather than claim a direct call.
+func TestDeliveredMessageTraversesTheDeliverer(t *testing.T) {
+	members := []string{"extractor", "extractor-dapr", "loader-dapr", "loader"}
+	edges := []FlowEdge{
+		{Source: "extractor", Target: "extractor-dapr"},
+		{Source: "extractor-dapr", Target: "loader-dapr"},
+		{Source: "loader-dapr", Target: "loader"},
+	}
+	process := span("loader", "process", "publish", 3, 10, "STATUS_CODE_OK")
+	process.LinkTraceIDs, process.LinkSpanIDs = []string{"t1"}, []string{"deliver"}
+	rows := []store.SpanRow{
+		span("extractor", "send", "", 0, 20, "STATUS_CODE_OK"),
+		span("extractor-dapr", "publish", "send", 1, 5, "STATUS_CODE_OK"),
+		span("loader-dapr", "deliver", "publish", 2, 5, "STATUS_CODE_OK"),
+		process,
+	}
+	p := ProjectTraceOntoFlow("t1", members, edges, rows)
+	want := []string{"extractor-dapr|loader-dapr", "extractor|extractor-dapr", "loader-dapr|loader"}
+	if len(p.TraversedEdges) != len(want) {
+		t.Fatalf("traversed %v, want %v", p.TraversedEdges, want)
+	}
+	for i := range want {
+		if p.TraversedEdges[i] != want[i] {
+			t.Fatalf("traversed %v, want %v", p.TraversedEdges, want)
+		}
+	}
+}
