@@ -8,7 +8,7 @@
 // is how this was reported.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { edgeLabel, isBackEdge, layout, maxNameLines } from "./IntegrationFlow";
+import { edgeDash, edgeLabel, isBackEdge, layout, maxNameLines, runsBehindBox } from "./IntegrationFlow";
 import type { FlowEdge, FlowNode } from "../api/types";
 
 describe("maxNameLines", () => {
@@ -112,5 +112,48 @@ describe("edgeLabel", () => {
 
   it("puts the bridging map first", () => {
     expect(edgeLabel(call({ remembered: true, last_seen_at: "2026-12-06T12:00:00Z" }), "orders-to-erp")).toBe("⇄ orders-to-erp");
+  });
+});
+
+describe("edgeDash", () => {
+  const hop = (over: Partial<FlowEdge>): FlowEdge => ({ source: "a", target: "b", call_count: 0, error_count: 0, ...over });
+
+  it("draws a call solid and a hand-off dashed", () => {
+    expect(edgeDash(hop({}))).toBeUndefined();
+    expect(edgeDash(hop({ kind: "link" }))).toBe("6 4");
+  });
+
+  it("dots a remembered hop, and keeps a remembered hand-off apart from a remembered call", () => {
+    const call = edgeDash(hop({ remembered: true }));
+    const link = edgeDash(hop({ remembered: true, kind: "link" }));
+    expect(call).toBe("2 4");
+    expect(link).not.toBe(call);
+    expect(link).not.toBe(edgeDash(hop({ kind: "link" })));
+  });
+});
+
+describe("runsBehindBox", () => {
+  // The reported integration: the extractor's sidecar calls both the
+  // loader's sidecar and the loader, and the sidecar hands off to the
+  // loader, so all four sit in a row.
+  const names = ["extractor", "extractor-dapr", "loader-dapr", "loader"];
+  const nodes: FlowNode[] = names.map((service_name) => ({ service_name, trace_count: 20, error_trace_count: 0 }));
+  const e = (source: string, target: string, kind?: "link"): FlowEdge => ({ source, target, call_count: 20, error_count: 0, kind });
+  const edges = [
+    e("extractor", "extractor-dapr"),
+    e("extractor-dapr", "loader-dapr"),
+    e("extractor-dapr", "loader"),
+    e("loader-dapr", "loader", "link"),
+  ];
+  const pos = layout(nodes, edges, 60);
+
+  it("routes a call past the box it would run behind", () => {
+    expect(runsBehindBox(pos, e("extractor-dapr", "loader"), 60)).toBe(true);
+  });
+
+  it("leaves hops to the next column straight", () => {
+    expect(runsBehindBox(pos, e("extractor", "extractor-dapr"), 60)).toBe(false);
+    expect(runsBehindBox(pos, e("extractor-dapr", "loader-dapr"), 60)).toBe(false);
+    expect(runsBehindBox(pos, e("loader-dapr", "loader"), 60)).toBe(false);
   });
 });

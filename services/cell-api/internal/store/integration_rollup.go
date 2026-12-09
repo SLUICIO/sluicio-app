@@ -204,10 +204,14 @@ func (s *Store) rollUp(ctx context.Context, g rollupGrain, org, integrationID, d
 	// page's open errors, rolledServiceErrors). MemberTraces: the slice's
 	// traces per member (its member list, RolledMemberCounts). EdgeTraces:
 	// the slice's traces per call between members (its flow graph,
-	// RolledEdges), joined child to parent once per roll.
+	// RolledEdges), joined child to parent once per roll. LinkTraces: the
+	// consumer traces per hand-off between members (the remembered shape,
+	// KnownEdges), read like the flow's live hand-offs: every member span
+	// carrying a link, whatever the conditions, joined to the linked span
+	// in the same window.
 	q := fmt.Sprintf(`
-		INSERT INTO %[1]s (OrganizationId, IntegrationId, Definition, Environment, %[2]s, Traces, ErrorTraces, Durations, Spans, ServiceErrors, MemberTraces, MemberErrorTraces, EdgeTraces, EdgeErrorTraces%[3]s, BuiltAt)
-		SELECT ?, ?, ?, m.env, m.t, m.tr, m.er, m.du, m.sp, m.se, m.mt, m.me, e.et, e.ee%[5]s, now64(3)
+		INSERT INTO %[1]s (OrganizationId, IntegrationId, Definition, Environment, %[2]s, Traces, ErrorTraces, Durations, Spans, ServiceErrors, MemberTraces, MemberErrorTraces, EdgeTraces, EdgeErrorTraces, LinkTraces%[3]s, BuiltAt)
+		SELECT ?, ?, ?, m.env, m.t, m.tr, m.er, m.du, m.sp, m.se, m.mt, m.me, e.et, e.ee, l.lt%[5]s, now64(3)
 		FROM (
 		    SELECT env, %[4]s(Timestamp) AS t,
 		           uniqStateIf(TraceId, s) AS tr, uniqStateIf(TraceId, s AND StatusCode = 'Error') AS er,
@@ -239,6 +243,23 @@ func (s *Store) rollUp(ctx context.Context, g rollupGrain, org, integrationID, d
 		    WHERE c.ServiceName != p.ServiceName
 		    GROUP BY env, t
 		) AS e ON e.env = m.env AND e.t = m.t
+		LEFT JOIN (
+		    SELECT c.env AS env, %[4]s(c.Timestamp) AS t,
+		           uniqMapState(map(concat(toString(p.ServiceName), '\x1f', toString(c.ServiceName)), c.TraceId)) AS lt
+		    FROM (
+		        SELECT Timestamp, TraceId, ServiceName, %[7]s AS env,
+		               arrayJoin(arrayZip(LinkTraceIds, LinkSpanIds)) AS link
+		        FROM traces
+		        WHERE Timestamp >= ? AND Timestamp < ? AND ServiceName IN (%[9]s) AND notEmpty(LinkTraceIds)
+		    ) AS c
+		    INNER JOIN (
+		        SELECT DISTINCT TraceId, SpanId, ServiceName
+		        FROM traces
+		        WHERE Timestamp >= ? AND Timestamp < ? AND ServiceName IN (%[9]s)
+		    ) AS p ON p.TraceId = c.link.1 AND p.SpanId = c.link.2
+		    WHERE c.ServiceName != p.ServiceName
+		    GROUP BY env, t
+		) AS l ON l.env = m.env AND l.t = m.t
 		SETTINGS max_threads = 1, join_algorithm = 'auto', max_bytes_in_join = 268435456`,
 		g.table, g.column, cols, g.startOf, out, sel, env, inSlice, in, traceGate)
 	args := []any{org, integrationID, def}
@@ -251,6 +272,10 @@ func (s *Store) rollUp(ctx context.Context, g rollupGrain, org, integrationID, d
 	args = append(args, from, to)
 	args = append(args, anyStrings(services)...)
 	args = append(args, gateArgs...)
+	args = append(args, from.Add(-rollupPad), to)
+	args = append(args, anyStrings(services)...)
+	args = append(args, from, to)
+	args = append(args, anyStrings(services)...)
 	args = append(args, from.Add(-rollupPad), to)
 	args = append(args, anyStrings(services)...)
 	if err := s.conn.Exec(ctx, q, args...); err != nil {
@@ -891,14 +916,16 @@ func (s *Store) RolledEdges(ctx context.Context, sl IntegrationSlice, from, to t
 	return out, true, nil
 }
 
-// KnownEdge is a call between two of a slice's members that its hourly
-// rollups hold, with the start of the last hour it was made in.
+// KnownEdge is a call or hand-off between two of a slice's members that
+// its hourly rollups hold, with the start of the last hour it was made
+// in. Kind is EdgeKindLink for a hand-off and empty for a call.
 type KnownEdge struct {
 	Source, Target string
+	Kind           string
 	LastSeen       time.Time
 }
 
-// KnownEdges returns every call between a slice's members in all the
+// KnownEdges returns every call and hand-off between a slice's members in all the
 // hours its rollups cover, whatever window is on screen: the shape of the
 // integration when the window holds no traffic. It follows the
 // integration's rules because the rollups do: rows are kept per
@@ -924,34 +951,45 @@ func (s *Store) KnownEdges(ctx context.Context, sl IntegrationSlice) ([]KnownEdg
 		return nil, false, nil
 	}
 	rows, err := s.conn.Query(ctx, `
-		SELECT edge, max(Hour)
+		SELECT edge.1, edge.2, max(Hour)
 		FROM (
-		    SELECT Hour, EdgeTraces FROM integration_hourly FINAL
+		    SELECT Hour, EdgeTraces, LinkTraces FROM integration_hourly FINAL
 		    WHERE IntegrationId = ? AND Definition = ? AND Hour >= ? AND Hour < ?
 		)
-		ARRAY JOIN mapKeys(finalizeAggregation(EdgeTraces)) AS edge
-		GROUP BY edge`, sl.Key, def, cov.From, cov.Until)
+		ARRAY JOIN arrayConcat(
+		    arrayMap(k -> ('', k), mapKeys(finalizeAggregation(EdgeTraces))),
+		    arrayMap(k -> (?, k), mapKeys(finalizeAggregation(LinkTraces)))) AS edge
+		GROUP BY edge.1, edge.2`, sl.Key, def, cov.From, cov.Until, EdgeKindLink)
 	if err != nil {
 		return nil, false, fmt.Errorf("known edges: %w", err)
 	}
 	defer rows.Close()
 	var out []KnownEdge
 	for rows.Next() {
-		var key string
+		var kind, key string
 		var at time.Time
-		if err := rows.Scan(&key, &at); err != nil {
+		if err := rows.Scan(&kind, &key, &at); err != nil {
 			return nil, false, err
 		}
 		src, dst, found := strings.Cut(key, "\x1f")
 		if !found {
 			continue
 		}
-		out = append(out, KnownEdge{Source: src, Target: dst, LastSeen: at.UTC()})
+		out = append(out, KnownEdge{Source: src, Target: dst, Kind: kind, LastSeen: at.UTC()})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, err
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Source+out[i].Target < out[j].Source+out[j].Target })
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Source != b.Source {
+			return a.Source < b.Source
+		}
+		if a.Target != b.Target {
+			return a.Target < b.Target
+		}
+		return a.Kind < b.Kind
+	})
 	return out, true, nil
 }
 
