@@ -64,9 +64,18 @@ func TestRollupLive(t *testing.T) {
 	// Every 5 minutes for three days: hub (route /orders or /stock) with a
 	// worker span below it; every 13th trace fails in the worker; odd
 	// traces run in test, even ones in production; durations spread.
-	now := time.Now().UTC()
+	// The spans below sit 17 s past every fifth minute. A window that
+	// starts later in such a minute holds that trace when read from the
+	// rollups (they start at the minute, see rollupWindow) and not when
+	// read from spans. now is pinned there, 41 s into a fifth minute, so
+	// the comparisons meet that boundary on every run rather than in one
+	// minute out of five.
+	now := time.Now().UTC().Truncate(5 * time.Minute).Add(41 * time.Second)
+	if now.After(time.Now()) {
+		now = now.Add(-5 * time.Minute)
+	}
 	start := now.Add(-72 * time.Hour).Truncate(time.Hour)
-	batch, err := conn.PrepareBatch(ctx, `INSERT INTO traces (Timestamp, TraceId, SpanId, ParentSpanId, SpanName, ServiceName, ResourceAttributes, SpanAttributes, StatusCode, DurationNs, OrganizationId)`)
+	batch, err := conn.PrepareBatch(ctx, `INSERT INTO traces (Timestamp, TraceId, SpanId, ParentSpanId, SpanName, ServiceName, ResourceAttributes, SpanAttributes, StatusCode, DurationNs, OrganizationId, LinkTraceIds, LinkSpanIds)`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,10 +98,17 @@ func TestRollupLive(t *testing.T) {
 		// 17 s past the tick, so no span sits on a minute boundary, where a
 		// live read (inclusive) and a rolled one (exclusive) would differ.
 		at := ts.Add(17 * time.Second)
-		if err := batch.Append(at, trace, "h", "", "receive", "hub", env, map[string]string{"http.route": route}, "Ok", dur, org); err != nil {
+		if err := batch.Append(at, trace, "h", "", "receive", "hub", env, map[string]string{"http.route": route}, "Ok", dur, org, []string{}, []string{}); err != nil {
 			t.Fatal(err)
 		}
-		if err := batch.Append(at.Add(time.Millisecond), trace, "w", "h", "work", "worker", env, map[string]string{}, status, dur/2, org); err != nil {
+		// Every fourth worker span also picks up the previous trace's
+		// message: a hand-off from hub to worker, on spans already
+		// counted, so no other number moves.
+		linkTraces, linkSpans := []string{}, []string{}
+		if i%4 == 0 && i > 0 {
+			linkTraces, linkSpans = []string{fmt.Sprintf("rollup-%d", i-1)}, []string{"h"}
+		}
+		if err := batch.Append(at.Add(time.Millisecond), trace, "w", "h", "work", "worker", env, map[string]string{}, status, dur/2, org, linkTraces, linkSpans); err != nil {
 			t.Fatal(err)
 		}
 		i++
@@ -135,15 +151,17 @@ func TestRollupLive(t *testing.T) {
 	}
 
 	// Two days from the hourly rollups; six hours and one from the minute
-	// ones.
+	// ones. Each window starts at its unit, where a rolled read starts:
+	// the minute (or hour) of the start is counted whole by design, and a
+	// live read from the second would leave out a trace that is in it.
 	for _, w := range []struct {
 		label string
 		from  time.Time
 		g     rollupGrain
 	}{
 		{"48h", current.Add(-48 * time.Hour), hourGrain},
-		{"6h", now.Add(-6 * time.Hour), minuteGrain},
-		{"1h", now.Add(-time.Hour), minuteGrain},
+		{"6h", now.Add(-6 * time.Hour).Truncate(time.Minute), minuteGrain},
+		{"1h", now.Add(-time.Hour).Truncate(time.Minute), minuteGrain},
 	} {
 		// Rolled reads end at the last minute rolled; the live read takes
 		// the same window.
@@ -192,6 +210,29 @@ func TestRollupLive(t *testing.T) {
 	}
 	if _, ok, _ := s.RolledEdges(octx, IntegrationSlice{Key: slices[0].Key, Services: []string{"hub", "worker", "other"}}, from, now); ok {
 		t.Error("calls for another member list came from the rollups")
+	}
+	// The known calls and hand-offs span every covered hour, so a window
+	// with no traffic still has the integration's shape, the same one the
+	// live reads draw; another member list has none (it was never rolled
+	// up).
+	known, ok, err := s.KnownEdges(octx, slices[0])
+	if err != nil || !ok || len(known) != 2 ||
+		known[0] != (KnownEdge{Source: "hub", Target: "worker", LastSeen: known[0].LastSeen}) ||
+		known[1] != (KnownEdge{Source: "hub", Target: "worker", Kind: EdgeKindLink, LastSeen: known[1].LastSeen}) {
+		t.Errorf("known calls: %+v ok=%v err=%v", known, ok, err)
+	} else {
+		for _, k := range known {
+			if k.LastSeen.Before(current.Add(-2*time.Hour)) || !k.LastSeen.Before(current) {
+				t.Errorf("%+v was last seen in the hour starting %v, want one of the last two before %v", k, k.LastSeen, current)
+			}
+		}
+	}
+	liveLinks, err := s.ServiceLinkEdges(octx, slices[0].Services, start, current)
+	if err != nil || len(liveLinks) != 1 || liveLinks[0].Source != "hub" || liveLinks[0].Target != "worker" {
+		t.Errorf("live hand-offs: %+v err=%v", liveLinks, err)
+	}
+	if _, ok, _ := s.KnownEdges(octx, IntegrationSlice{Key: slices[0].Key, Services: []string{"hub", "worker", "other"}}); ok {
+		t.Error("known calls for another member list came from the rollups")
 	}
 	s.rolledAll = rolledAllCache{}
 	rolled, rest, err := s.readRollups(octx, []IntegrationSlice{partial, slices[1]}, from, now, 24)
@@ -454,6 +495,10 @@ func hammerRollups(t *testing.T, addr, db, org string, slices []IntegrationSlice
 		},
 		func(ctx context.Context) error {
 			_, _, err := s.rolledErrorStats(ctx, slices[1], start, now)
+			return err
+		},
+		func(ctx context.Context) error {
+			_, _, err := s.KnownEdges(ctx, slices[0])
 			return err
 		},
 		func(ctx context.Context) error {

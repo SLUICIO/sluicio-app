@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import ServicesTable from "../components/ServicesTable";
-import type { AlertInstance, AlertRule, MetadataField, ServiceSummary, System } from "../api/types";
+import type { AlertInstance, AlertRule, ExternalLink, MemberLink, MetadataField, ServiceSummary, System } from "../api/types";
 import { formatRelative } from "../lib/format";
 import { usePageTitle } from "../lib/usePageTitle";
 import { useCurrentUser } from "../lib/useCurrentUser";
@@ -20,6 +20,7 @@ import { systemDeleteConfirm } from "../lib/deleteConfirm";
 import StatusPip from "../components/primitives/StatusPip";
 import { pipForStatus } from "../components/primitives/pipForStatus";
 import SystemEditDrawer from "../components/SystemEditDrawer";
+import ExternalLinks from "../components/links/ExternalLinks";
 import { useAutoRefresh } from "../lib/autoRefresh";
 
 export default function SystemDetail() {
@@ -44,6 +45,8 @@ export default function SystemDetail() {
   const [metaValues, setMetaValues] = useState<Record<string, string>>({});
   const [metaSaving, setMetaSaving] = useState(false);
   const [metaSaved, setMetaSaved] = useState(false);
+  const [links, setLinks] = useState<ExternalLink[]>([]);
+  const [memberLinks, setMemberLinks] = useState<MemberLink[]>([]);
 
   usePageTitle(system ? `System · ${system.name}` : "System");
 
@@ -56,6 +59,8 @@ export default function SystemDetail() {
       .then((r) => {
         setSystem(r.system);
         setMembers(r.members ?? []);
+        setLinks(r.links ?? []);
+        setMemberLinks(r.member_links ?? []);
         setServerCanManage(r.can_manage ?? null);
       })
       .catch((e) => !quiet && setError(String(e.message ?? e)))
@@ -208,17 +213,22 @@ export default function SystemDetail() {
             {system.description ? <> · {system.description}</> : null}
           </p>
         </div>
-        {canWrite && (
-          <div className="toolbar">
-            {system.type_key && members.length > 0 && (
-              <button className="btn" onClick={applyChecks} disabled={busy} title="Apply this type's starter health checks to every member service">
-                Apply {system.type_key} checks to members
-              </button>
-            )}
-            <button className="btn" onClick={() => setEditing(true)} disabled={busy}>Edit</button>
-            <button className="btn btn--danger" onClick={remove} disabled={busy}>Delete</button>
-          </div>
-        )}
+        <div className="toolbar">
+          {/* A service made into a system brings its links: the list
+              holds the system's own and its members', by service. */}
+          <ExternalLinks links={links} memberLinks={memberLinks} />
+          {canWrite && (
+            <>
+              {system.type_key && members.length > 0 && (
+                <button className="btn" onClick={applyChecks} disabled={busy} title="Apply this type's starter health checks to every member service">
+                  Apply {system.type_key} checks to members
+                </button>
+              )}
+              <button className="btn" onClick={() => setEditing(true)} disabled={busy}>Edit</button>
+              <button className="btn btn--danger" onClick={remove} disabled={busy}>Delete</button>
+            </>
+          )}
+        </div>
       </div>
 
       {error && <div className="alert alert--error">{error}</div>}
@@ -371,6 +381,8 @@ export default function SystemDetail() {
       {editing && (
         <SystemEditDrawer
           system={system}
+          links={links}
+          memberLinkCount={memberLinks.length}
           attachable={attachable}
           canWrite={canWrite}
           onClose={() => setEditing(false)}

@@ -2182,6 +2182,48 @@ const (
 	EdgeKindLink = "link"
 )
 
+// callParent is the SQL for the span a span's call came through: its
+// parent, unless it links to a span in its own trace, which then
+// delivered it. A message consumer often takes the message's context as
+// its parent (the publish span, per the messaging conventions) and records
+// the span that handed the message over as a link. With a sidecar or a
+// broker client in between, both sit in the same trace, and reading the
+// parent drew a direct call from the publisher to the consumer beside the
+// real path through the deliverer, and the last step as a hand-off: one
+// message, two edges, one of them dashed as if a queue stood there. A link
+// into another trace is a hand-off and stays one (otherTraceLinks).
+//
+// alias qualifies the columns ("child" gives child.TraceId), empty for none.
+func callParent(alias string) string {
+	if alias != "" {
+		alias += "."
+	}
+	return strings.NewReplacer("$", alias).Replace(
+		"if(has($LinkTraceIds, $TraceId), $LinkSpanIds[indexOf($LinkTraceIds, $TraceId)], $ParentSpanId)")
+}
+
+// otherTraceLinks is the SQL for a span's links into other traces, as
+// (trace, span) pairs: its hand-offs. A link into its own trace is the
+// delivery callParent follows, not a hand-off.
+func otherTraceLinks(alias string) string {
+	if alias != "" {
+		alias += "."
+	}
+	return strings.NewReplacer("$", alias).Replace(
+		"arrayFilter(l -> l.1 != $TraceId, arrayZip($LinkTraceIds, $LinkSpanIds))")
+}
+
+// CallParent is callParent for a span already read: the span its call
+// came through.
+func (r SpanRow) CallParent() string {
+	for i, t := range r.LinkTraceIDs {
+		if t == r.TraceID && i < len(r.LinkSpanIDs) {
+			return r.LinkSpanIDs[i]
+		}
+	}
+	return r.ParentSpanID
+}
+
 // ServiceEdges returns the set of cross-service edges (parent→child
 // span service hops) observed in the supplied range, restricted to
 // the supplied service allowlist. Same-service hops are dropped —
@@ -2246,7 +2288,7 @@ func (s *Store) ServiceEdges(ctx context.Context, services []string, from, to ti
 		FROM traces AS child
 		INNER JOIN traces AS parent
 		    ON parent.TraceId = child.TraceId
-		    AND parent.SpanId = child.ParentSpanId
+		    AND parent.SpanId = `+callParent("child")+`
 		WHERE child.Timestamp >= ? AND child.Timestamp <= ?
 		    AND parent.Timestamp >= ? AND parent.Timestamp <= ?
 		    AND child.ServiceName IN (%s)
@@ -2308,7 +2350,7 @@ func (s *Store) ServiceNeighbors(ctx context.Context, serviceName string, from, 
 	if serviceName == "" {
 		return nil, nil
 	}
-	const q = `
+	q := `
 		SELECT
 		    if(parent.ServiceName = ?, 'downstream', 'upstream') AS direction,
 		    if(parent.ServiceName = ?, child.ServiceName, parent.ServiceName) AS service_name,
@@ -2317,7 +2359,7 @@ func (s *Store) ServiceNeighbors(ctx context.Context, serviceName string, from, 
 		FROM traces AS child
 		INNER JOIN traces AS parent
 		    ON parent.TraceId = child.TraceId
-		    AND parent.SpanId = child.ParentSpanId
+		    AND parent.SpanId = ` + callParent("child") + `
 		WHERE child.Timestamp >= ? AND child.Timestamp <= ?
 		    AND parent.Timestamp >= ? AND parent.Timestamp <= ?
 		    AND (parent.ServiceName = ? OR child.ServiceName = ?)
@@ -2440,7 +2482,7 @@ func (s *Store) ServiceLinkEdges(ctx context.Context, services []string, from, t
 		    toUInt64(uniqExactIf(consumer.TraceId, consumer.StatusCode = 'Error' OR producer.StatusCode = 'Error')) AS error_count
 		FROM (
 		    SELECT TraceId, ServiceName, StatusCode,
-		           arrayJoin(arrayZip(LinkTraceIds, LinkSpanIds)) AS link
+		           arrayJoin(`+otherTraceLinks("")+`) AS link
 		    FROM traces
 		    WHERE Timestamp >= ? AND Timestamp <= ?
 		      AND ServiceName IN (%s)
@@ -2485,7 +2527,7 @@ func (s *Store) ServiceLinkNeighbors(ctx context.Context, serviceName string, fr
 	if serviceName == "" {
 		return nil, nil
 	}
-	const q = `
+	q := `
 		SELECT
 		    if(producer.ServiceName = ?, 'downstream', 'upstream') AS direction,
 		    if(producer.ServiceName = ?, consumer.ServiceName, producer.ServiceName) AS service_name,
@@ -2493,7 +2535,7 @@ func (s *Store) ServiceLinkNeighbors(ctx context.Context, serviceName string, fr
 		    toUInt64(uniqExactIf(consumer.TraceId, consumer.StatusCode = 'Error' OR producer.StatusCode = 'Error')) AS error_count
 		FROM (
 		    SELECT TraceId, ServiceName, StatusCode,
-		           arrayJoin(arrayZip(LinkTraceIds, LinkSpanIds)) AS link
+		           arrayJoin(` + otherTraceLinks("") + `) AS link
 		    FROM traces
 		    WHERE Timestamp >= ? AND Timestamp <= ? AND notEmpty(LinkTraceIds)
 		) AS consumer
@@ -2626,7 +2668,7 @@ func (s *Store) TracesLinkingTo(ctx context.Context, traceIDs []string, notBefor
 		    FROM traces
 		    WHERE hasAny(LinkTraceIds, [` + list + `])` + timeClause + `
 		)
-		WHERE link.1 IN (` + list + `)
+		WHERE link.1 IN (` + list + `) AND link.1 != TraceId
 		GROUP BY links_to, links_to_span, TraceId
 	`
 	rows, err := s.conn.Query(ctx, sql, args...)
@@ -2663,7 +2705,7 @@ func (s *Store) LinksFrom(ctx context.Context, traceIDs []string) (map[string][]
 		args = append(args, id)
 	}
 	sql := `
-		SELECT TraceId, arrayDistinct(groupArrayArray(LinkTraceIds))
+		SELECT TraceId, arrayFilter(t -> t != TraceId, arrayDistinct(groupArrayArray(LinkTraceIds)))
 		FROM traces
 		WHERE TraceId IN (` + strings.Join(ph, ",") + `)
 		  AND notEmpty(LinkTraceIds)

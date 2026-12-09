@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -26,6 +27,7 @@ import (
 
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/alerting"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/api/middleware"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/extlinks"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/integrations"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/proposals"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/tracecompletion"
@@ -38,6 +40,8 @@ const (
 	proposalNewCompletionRule  = "new_completion_rule"
 	proposalIntegrationSetting = "integration_settings"
 	proposalCompletionRule     = "completion_rule"
+	proposalServiceLinks       = "service_links"
+	proposalSystemLinks        = "system_links"
 )
 
 // completionRuleFields are what a completion_rule proposal may change on
@@ -65,6 +69,7 @@ var integrationSettingFields = map[string]bool{
 	"notify_unacknowledged_errors": true,
 	"declared_environments":        true,
 	"sources":                      true,
+	"links":                        true,
 }
 
 func init() {
@@ -158,6 +163,7 @@ func init() {
 			}
 			put("declared_environments", envs)
 			put("sources", sourcesAsInput(sources))
+			put("links", h.integrationLinks(ctx, orgID, id))
 			return out, integ.Integration.Name, nil
 		},
 		apply: func(h *Handlers, r *http.Request, id *uuid.UUID, changes []proposals.Change) error {
@@ -173,6 +179,8 @@ func init() {
 					err = h.replayAsReviewer(r, http.MethodPut, base+"/declared-environments", wrapJSON("environments", c.After))
 				case "sources":
 					err = h.replayAsReviewer(r, http.MethodPut, base+"/sources", wrapJSON("sources", c.After))
+				case "links":
+					err = h.replayAsReviewer(r, http.MethodPut, base+"/links", wrapJSON("links", c.After))
 				default:
 					err = fmt.Errorf("field %q is not proposable on an integration", c.Field)
 				}
@@ -394,8 +402,25 @@ func checkIntegrationSetting(c proposals.Change) error {
 				return fmt.Errorf("sources: %w", err)
 			}
 		}
+	case "links":
+		if _, err := checkLinks(c.After); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// checkLinks refuses a links list PUT /links would refuse.
+func checkLinks(raw json.RawMessage) ([]extlinks.Link, error) {
+	var v []extlinks.Link
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return nil, errors.New("links: a list of {label, url}")
+	}
+	links, err := extlinks.Normalize(v)
+	if err != nil {
+		return nil, fmt.Errorf("links: %w", err)
+	}
+	return links, nil
 }
 
 // matchersAsInput is an integration's matchers in the shape
@@ -467,4 +492,103 @@ func (h *Handlers) ruleScopeName(r *http.Request, rule alerting.AlertRule) strin
 		return rule.ServiceName
 	}
 	return "the whole cell"
+}
+
+// serviceLinksValue is the one change of a service_links proposal. A
+// service has no id for target_id, so the change names it; before and
+// after both carry the name, so the drift check compares like for like.
+type serviceLinksValue struct {
+	Service string          `json:"service"`
+	Links   []extlinks.Link `json:"links"`
+}
+
+func parseServiceLinks(changes []proposals.Change) (serviceLinksValue, error) {
+	var v serviceLinksValue
+	if len(changes) != 1 {
+		return v, errors.New("a service_links proposal carries one change, links")
+	}
+	if err := json.Unmarshal(changes[0].After, &v); err != nil {
+		return v, errors.New("links: {service, links: [{label, url}]}")
+	}
+	v.Service = strings.TrimSpace(v.Service)
+	if v.Service == "" {
+		return v, errors.New("links: the service is required")
+	}
+	return v, nil
+}
+
+func init() {
+	// A service's links. Repeats collapse on the dedup key rather than
+	// superseding, since there is no target_id to supersede on.
+	proposalTargets[proposalServiceLinks] = proposalTarget{
+		fields: map[string]bool{"links": true},
+		check: func(h *Handlers, r *http.Request, _ *uuid.UUID, changes []proposals.Change) (string, string, error) {
+			v, err := parseServiceLinks(changes)
+			if err != nil {
+				return "", "", err
+			}
+			if !h.canSeeService(r, v.Service) {
+				return "", "", errors.New("service not found")
+			}
+			if _, err := checkLinks(mustJSON(v.Links)); err != nil {
+				return "", "", err
+			}
+			return v.Service, "service_links:" + v.Service, nil
+		},
+		snapshotOf: func(h *Handlers, ctx context.Context, orgID uuid.UUID, changes []proposals.Change) (map[string]json.RawMessage, string, error) {
+			v, err := parseServiceLinks(changes)
+			if err != nil {
+				return nil, "", err
+			}
+			now := serviceLinksValue{Service: v.Service, Links: h.serviceLinks(ctx, orgID, v.Service)}
+			return map[string]json.RawMessage{"links": mustJSON(now)}, v.Service, nil
+		},
+		apply: func(h *Handlers, r *http.Request, _ *uuid.UUID, changes []proposals.Change) error {
+			v, err := parseServiceLinks(changes)
+			if err != nil {
+				return err
+			}
+			return h.replayAsReviewer(r, http.MethodPut, "/api/v1/services/"+url.PathEscape(v.Service)+"/links",
+				mustJSON(linksInput{Links: v.Links}))
+		},
+	}
+
+	proposalTargets[proposalSystemLinks] = proposalTarget{
+		fields:      map[string]bool{"links": true},
+		needsTarget: true,
+		check: func(h *Handlers, r *http.Request, id *uuid.UUID, changes []proposals.Change) (string, string, error) {
+			sy, ok, err := h.Catalog.GetSystem(r.Context(), middleware.OrgID(r), *id)
+			if err != nil || !ok || !h.canSeeSystemID(r, *id) {
+				return "", "", errors.New("system not found")
+			}
+			if _, err := checkLinks(changes[0].After); err != nil {
+				return "", "", err
+			}
+			return sy.Name, "", nil
+		},
+		snapshot: func(h *Handlers, ctx context.Context, orgID, id uuid.UUID) (map[string]json.RawMessage, string, error) {
+			sy, ok, err := h.Catalog.GetSystem(ctx, orgID, id)
+			if err != nil {
+				return nil, "", err
+			}
+			if !ok {
+				return nil, "", errors.New("system not found")
+			}
+			links := []extlinks.Link{}
+			if h.ExtLinks != nil {
+				if links, err = h.ExtLinks.ListForSystem(ctx, orgID, id); err != nil {
+					return nil, "", err
+				}
+			}
+			return map[string]json.RawMessage{"links": mustJSON(links)}, sy.Name, nil
+		},
+		apply: func(h *Handlers, r *http.Request, id *uuid.UUID, changes []proposals.Change) error {
+			return h.replayAsReviewer(r, http.MethodPut, "/api/v1/systems/"+id.String()+"/links", wrapJSON("links", changes[0].After))
+		},
+	}
+}
+
+func mustJSON(v any) json.RawMessage {
+	b, _ := json.Marshal(v)
+	return b
 }

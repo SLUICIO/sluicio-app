@@ -571,6 +571,8 @@ code, .mono {
   border-color: var(--accent);
   text-decoration: none;
 }
+/* A row in the "+N more" list of external links. */
+.ext-link-row:hover { background: var(--surface-3); }
 /* Severity variants on `.badge` — used by anything that wants a
  * coloured pill matching alert severities (delayed-trace flags,
  * firings counts, etc.). Mirrors the `.m-rule-badge.sev-*` rules. */

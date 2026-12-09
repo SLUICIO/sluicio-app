@@ -253,8 +253,33 @@ func exportSystems(ctx context.Context, tx pgx.Tx, org string, b *Bundle, fieldK
 			return err
 		}
 	}
+	for i, id := range sysIDs {
+		links, err := exportLinks(ctx, tx, `SELECT label, url FROM external_links WHERE system_id=$1 ORDER BY position`, id)
+		if err != nil {
+			return err
+		}
+		out[i].Links = links
+	}
 	b.Sections.Systems = out
 	return nil
+}
+
+// exportLinks reads one subject's external links in their saved order.
+func exportLinks(ctx context.Context, tx pgx.Tx, q string, args ...any) ([]Link, error) {
+	rows, err := tx.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Link
+	for rows.Next() {
+		var l Link
+		if err := rows.Scan(&l.Label, &l.URL); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
 }
 
 func exportFacets(ctx context.Context, tx pgx.Tx, org string, b *Bundle) error {
@@ -575,6 +600,11 @@ func exportIntegrations(ctx context.Context, tx pgx.Tx, org string, b *Bundle, t
 		if err := srows.Err(); err != nil {
 			return err
 		}
+		links, err := exportLinks(ctx, tx, `SELECT label, url FROM external_links WHERE integration_id=$1 ORDER BY position`, iid)
+		if err != nil {
+			return err
+		}
+		b.Sections.Integrations[i].Links = links
 	}
 	return nil
 }
@@ -702,6 +732,32 @@ func exportServiceConfig(ctx context.Context, tx pgx.Tx, org string, b *Bundle, 
 	}
 	trows.Close()
 	if err := trows.Err(); err != nil {
+		return err
+	}
+
+	lrows, err := tx.Query(ctx, `
+		SELECT service_name, label, url FROM external_links
+		WHERE organization_id=$1 AND service_name IS NOT NULL
+		ORDER BY service_name, position`, org)
+	if err != nil {
+		return err
+	}
+	for lrows.Next() {
+		var svc string
+		var l Link
+		if err := lrows.Scan(&svc, &l.Label, &l.URL); err != nil {
+			lrows.Close()
+			return err
+		}
+		n := len(b.Sections.ServiceLinks)
+		if n == 0 || b.Sections.ServiceLinks[n-1].ServiceName != svc {
+			b.Sections.ServiceLinks = append(b.Sections.ServiceLinks, ServiceLinks{ServiceName: svc})
+			n++
+		}
+		b.Sections.ServiceLinks[n-1].Links = append(b.Sections.ServiceLinks[n-1].Links, l)
+	}
+	lrows.Close()
+	if err := lrows.Err(); err != nil {
 		return err
 	}
 

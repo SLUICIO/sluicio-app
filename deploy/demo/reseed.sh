@@ -41,7 +41,27 @@ if [[ -z "$RUNTIME" ]]; then
         exit 1
     fi
 fi
-find_ctr() { "$RUNTIME" ps --filter "name=$1" --format '{{.Names}}' | head -n1; }
+# find_ctr SERVICE prints the one running container of this stack's
+# SERVICE. Containers are found by their compose labels, not by a name
+# containing "postgres": a host can run several Sluicio stacks, and the
+# first match by name may be another stack's. With SLUICIO_COMPOSE_PROJECT
+# set (the compose project, e.g. "server" for a stack started from
+# deploy/server) only that project counts; without it, more than one
+# match is refused rather than guessed.
+find_ctr() {
+    local args=(ps --filter "label=com.docker.compose.service=$1" --format '{{.Names}}')
+    if [[ -n "${SLUICIO_COMPOSE_PROJECT:-}" ]]; then
+        args+=(--filter "label=com.docker.compose.project=$SLUICIO_COMPOSE_PROJECT")
+    fi
+    local found n
+    found="$("$RUNTIME" "${args[@]}")"
+    n=$(printf '%s\n' "$found" | grep -c . || true)
+    if (( n > 1 )); then
+        echo "$(basename "$0"): $n running $1 containers ($(printf '%s' "$found" | tr '\n' ' ')). Set SLUICIO_COMPOSE_PROJECT in $ENV_FILE to this stack's compose project." >&2
+        return 1
+    fi
+    printf '%s' "$found"
+}
 PG="$(find_ctr postgres)"
 CH="$(find_ctr clickhouse)"
 API="$(find_ctr cell-api)"

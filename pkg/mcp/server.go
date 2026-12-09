@@ -470,7 +470,7 @@ func buildTools(s *Server) []tool {
 			}},
 		{Name: "sluicio_list_systems", Output: listSystemsOut, Description: "List systems (RabbitMQ, Kafka, etc.) — entities spanning member services — with rolled-up health.", Schema: objSchema(nil),
 			Call: func(a map[string]any) (string, error) { return s.get("/api/v1/systems", nil) }},
-		{Name: "sluicio_get_system", Output: getSystemOut, Description: "Get one system by id, including its member services and their health.", Schema: objSchema(map[string]any{"id": strProp("The system id (uuid) from sluicio_list_systems.")}, "id"),
+		{Name: "sluicio_get_system", Output: getSystemOut, Description: "Get one system by id, including its member services and their health, and its external links and those of its members.", Schema: objSchema(map[string]any{"id": strProp("The system id (uuid) from sluicio_list_systems.")}, "id"),
 			Call: func(a map[string]any) (string, error) {
 				id := argStr(a, "id")
 				if id == "" {
@@ -531,7 +531,7 @@ func buildTools(s *Server) []tool {
 			"limit":         map[string]any{"type": "integer", "description": "Max traces to return (1-1000). Default 100."},
 		}),
 			Call: s.searchTraces},
-		{Name: "sluicio_get_integration", Output: getIntegrationOut, Description: "Get one integration by id: its matchers, member services with per-service health over the window, its metric and log sources (evidence from non-member services such as a broker's queue), tags, aggregate status, its health checks with where each stands now (health_checks: rules and states, as sluicio_list_alert_rules) and its trace-completion rules (completion_rules, as sluicio_list_completion_rules). Use an id from sluicio_list_integrations.", Schema: objSchema(map[string]any{
+		{Name: "sluicio_get_integration", Output: getIntegrationOut, Description: "Get one integration by id: its matchers, member services with per-service health over the window, its metric and log sources (evidence from non-member services such as a broker's queue), tags, external links (runbook, console, repository), aggregate status, its health checks with where each stands now (health_checks: rules and states, as sluicio_list_alert_rules) and its trace-completion rules (completion_rules, as sluicio_list_completion_rules). Use an id from sluicio_list_integrations.", Schema: objSchema(map[string]any{
 			"id":          strProp("The integration id (uuid)."),
 			"window":      strProp("Time window for the per-service stats, e.g. 1h, 24h. Default 24h."),
 			"environment": envProp,

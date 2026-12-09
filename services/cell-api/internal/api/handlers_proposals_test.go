@@ -97,7 +97,7 @@ func TestProposalTargetsAreComplete(t *testing.T) {
 		if len(target.fields) == 0 {
 			t.Errorf("%s: no proposable fields declared", kind)
 		}
-		if target.snapshot == nil {
+		if target.snapshot == nil && target.snapshotOf == nil {
 			t.Errorf("%s: no snapshot func — the drift check has nothing to compare against", kind)
 		}
 		if target.apply == nil {

@@ -367,10 +367,15 @@ export default function IntegrationDetailPage() {
                               ? "No traces in the selected range — showing services and hops discovered historically."
                               : "Click a service to inspect. Red borders mean a service is unhealthy (a failing health check)."}
                         </p>
+                        {!flow?.trace && !flow?.historical && flow?.edges.some((e) => e.remembered) && (
+                          <p className="text-xs text-muted">
+                            Dotted hops are remembered from earlier traffic: nothing crossed them in this range.
+                          </p>
+                        )}
                       </div>
                       <div className="text-xs text-muted">
                         {flow
-                          ? `${flow.nodes.length} services · ${flow.edges.length} hops`
+                          ? flowSummary(flow)
                           : ""}
                       </div>
                     </div>
@@ -652,4 +657,12 @@ function deriveStats(data: IntegrationDetail | null): DerivedStats {
     serviceCount: (data.services ?? []).length,
     unhealthy,
   };
+}
+
+// flowSummary counts the hops the range holds apart from the ones only
+// remembered, so "3 hops" never claims traffic the range did not have.
+function flowSummary(flow: FlowResponse): string {
+  const remembered = flow.edges.filter((e) => e.remembered).length;
+  const live = flow.edges.length - remembered;
+  return `${flow.nodes.length} services · ${live} hops` + (remembered ? ` · ${remembered} remembered` : "");
 }

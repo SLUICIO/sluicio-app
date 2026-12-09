@@ -296,7 +296,7 @@ func configTools(s *Server) []tool {
 				return s.post("/api/v1/integrations/"+url.PathEscape(id)+"/completion-rules/dry-run", nil, body)
 			}},
 		{Name: "sluicio_propose_changes", Output: proposeBatchOut, Annotations: proposeAnnotations,
-			Description: "File several proposals as ONE batch with one rationale, reviewed and approved together: setting up a cell's alerting (channels on every check, the start span of every completion rule) is one review instead of dozens. Nothing changes until a human approves. Each item is {target_kind, target_id, changes: [{field, after}]} with the kinds and fields of sluicio_proposal_options: alert_rule (a check's threshold, severity, for_window, enabled, channel_ids, environment_mode, environments), completion_rule (an existing completion rule's fields), integration_settings, new_alert_rule (no target_id; one change, field rule), new_completion_rule (target_id the integration; one change, field rule). At most 100 items, one item per target. Every item is checked when filed and an invalid one refuses the whole batch, naming it. On approval the cell checks every target for edits made since, then applies the items in order, stopping at the first that fails.",
+			Description: "File several proposals as ONE batch with one rationale, reviewed and approved together: setting up a cell's alerting (channels on every check, the start span of every completion rule) is one review instead of dozens. Nothing changes until a human approves. Each item is {target_kind, target_id, changes: [{field, after}]} with the kinds and fields of sluicio_proposal_options: alert_rule (a check's threshold, severity, for_window, enabled, channel_ids, environment_mode, environments), completion_rule (an existing completion rule's fields), integration_settings, new_alert_rule (no target_id; one change, field rule), new_completion_rule (target_id the integration; one change, field rule), service_links (no target_id; one change, field links, after {service, links}), system_links (target_id the system; one change, field links). At most 100 items, one item per target. Every item is checked when filed and an invalid one refuses the whole batch, naming it. On approval the cell checks every target for edits made since, then applies the items in order, stopping at the first that fails.",
 			Schema: objSchema(map[string]any{
 				"items": map[string]any{"type": "array", "description": "The proposals: [{target_kind, target_id, changes: [{field, after}]}].",
 					"items": map[string]any{"type": "object"}},
@@ -314,13 +314,14 @@ func configTools(s *Server) []tool {
 				return s.post("/api/v1/proposals/batch", nil, map[string]any{"rationale": rationale, "items": items})
 			}},
 		{Name: "sluicio_propose_integration_settings", Output: proposeOut, Annotations: proposeAnnotations,
-			Description: "Propose changes to an integration's settings. Nothing changes until a human who may edit the integration approves. Each field you send REPLACES that setting whole, so read the current value with sluicio_get_integration first and send the complete new one: matchers (the full list, as [{attribute, operator, value, match_group}]; for example add a not_equals condition to exclude unrouted traffic), notify_unacknowledged_errors (true or false), declared_environments (list of names), sources (the full list of metric and log sources; sluicio_propose_metric_source adds one for you). The reviewer sees today's value beside yours.",
+			Description: "Propose changes to an integration's settings. Nothing changes until a human who may edit the integration approves. Each field you send REPLACES that setting whole, so read the current value with sluicio_get_integration first and send the complete new one: matchers (the full list, as [{attribute, operator, value, match_group}]; for example add a not_equals condition to exclude unrouted traffic), notify_unacknowledged_errors (true or false), declared_environments (list of names), sources (the full list of metric and log sources; sluicio_propose_metric_source adds one for you), links (the full list of external links, as [{label, url}]; sluicio_propose_links does the same for services and systems). The reviewer sees today's value beside yours.",
 			Schema: objSchema(map[string]any{
 				"integration_id":               strProp("The integration (uuid)."),
 				"matchers":                     map[string]any{"type": "array", "description": "The complete new matcher list."},
 				"notify_unacknowledged_errors": map[string]any{"type": "boolean", "description": "Notify through the integration's profile when its services record errors nobody acknowledged."},
 				"declared_environments":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "The environments the integration is expected to run in."},
 				"sources":                      map[string]any{"type": "array", "description": "The complete new list of metric and log sources."},
+				"links":                        linksProp,
 				"rationale":                    strProp("Why, citing what you observed. Shown verbatim to the reviewer. Required."),
 			}, "integration_id", "rationale"),
 			Call: func(a map[string]any) (string, error) {
@@ -333,17 +334,55 @@ func configTools(s *Server) []tool {
 					return "", fmt.Errorf("rationale is required — a proposal without a reason cannot be reviewed")
 				}
 				changes := []map[string]any{}
-				for _, f := range []string{"matchers", "notify_unacknowledged_errors", "declared_environments", "sources"} {
+				for _, f := range []string{"matchers", "notify_unacknowledged_errors", "declared_environments", "sources", "links"} {
 					if v, ok := a[f]; ok && v != nil {
 						changes = append(changes, map[string]any{"field": f, "after": v})
 					}
 				}
 				if len(changes) == 0 {
-					return "", fmt.Errorf("propose at least one of: matchers, notify_unacknowledged_errors, declared_environments, sources")
+					return "", fmt.Errorf("propose at least one of: matchers, notify_unacknowledged_errors, declared_environments, sources, links")
 				}
 				return s.post("/api/v1/proposals", nil, map[string]any{
 					"target_kind": "integration_settings", "target_id": id, "rationale": rationale, "changes": changes,
 				})
+			}},
+		{Name: "sluicio_propose_links", Output: proposeOut, Annotations: proposeAnnotations,
+			Description: "Propose the external links of an integration, a service or a system: its runbook, vendor console, repository or wiki. Nothing changes until a human who may edit it approves. links REPLACES the whole list, in order, so read the current links first (sluicio_get_integration, sluicio_list_services or sluicio_get_system) and send the complete new list; [] removes every link. Each link is {label, url}: url an absolute http or https address, label optional (the address's host is shown without one). A system also shows its member services' links; those are proposed on the service. The reviewer sees today's links beside yours.",
+			Schema: objSchema(map[string]any{
+				"integration_id": strProp("The integration (uuid). Give exactly one of integration_id, service_name and system_id."),
+				"service_name":   strProp("The service, by name."),
+				"system_id":      strProp("The system (uuid)."),
+				"links":          linksProp,
+				"rationale":      strProp("Why, citing what you observed. Shown verbatim to the reviewer. Required."),
+			}, "links", "rationale"),
+			Call: func(a map[string]any) (string, error) {
+				rationale := argStr(a, "rationale")
+				if rationale == "" {
+					return "", fmt.Errorf("rationale is required — a proposal without a reason cannot be reviewed")
+				}
+				links, ok := a["links"].([]any)
+				if !ok {
+					return "", fmt.Errorf("links is required, as a list of {label, url}; [] removes every link")
+				}
+				integ, svc, sys := argStr(a, "integration_id"), argStr(a, "service_name"), argStr(a, "system_id")
+				var kind, target string
+				var after any = links
+				switch {
+				case integ != "" && svc == "" && sys == "":
+					kind, target = "integration_settings", integ
+				case svc != "" && integ == "" && sys == "":
+					kind, after = "service_links", map[string]any{"service": svc, "links": links}
+				case sys != "" && integ == "" && svc == "":
+					kind, target = "system_links", sys
+				default:
+					return "", fmt.Errorf("give exactly one of integration_id, service_name and system_id")
+				}
+				body := map[string]any{"target_kind": kind, "rationale": rationale,
+					"changes": []map[string]any{{"field": "links", "after": after}}}
+				if target != "" {
+					body["target_id"] = target
+				}
+				return s.post("/api/v1/proposals", nil, body)
 			}},
 		{Name: "sluicio_propose_metric_source", Output: proposeOut, Annotations: proposeAnnotations,
 			Description: "Propose adding one metric or log source to an integration: telemetry from a service or system that is NOT a member, such as a broker's queue or a Service Bus subscription, as evidence for its checks. It reads the integration's current sources and proposes the list with yours added, so the reviewer sees exactly one addition. Narrow it with conditions (e.g. the subscription name; find values with sluicio_metric_label_values) and metric_names globs.",
@@ -416,4 +455,13 @@ func sourceAsInput(src map[string]any) map[string]any {
 		out["metric_names"] = []any{}
 	}
 	return out
+}
+
+// linksProp is a whole list of external links, as PUT .../links takes it.
+var linksProp = map[string]any{
+	"type": "array", "description": "The complete new list of external links, in order: [{label, url}]. url is an absolute http or https address; label is optional.",
+	"items": map[string]any{"type": "object", "properties": map[string]any{
+		"label": map[string]any{"type": "string"},
+		"url":   map[string]any{"type": "string"},
+	}, "required": []string{"url"}},
 }

@@ -60,14 +60,17 @@ type Sections struct {
 	AccessPolicies  []AccessPolicy    `json:"access_policies,omitempty"`
 	ServiceMetadata []ServiceMetadata `json:"service_metadata,omitempty"`
 	ServiceTags     []ServiceTag      `json:"service_tags,omitempty"`
-	ServiceSchemas  []ServiceSchema   `json:"service_schemas,omitempty"`
-	MessageViews    []MessageView     `json:"message_views,omitempty"`
-	Templates       []Template        `json:"monitoring_templates,omitempty"`
-	Channels        []Channel         `json:"notification_channels,omitempty"`
-	Profiles        []Profile         `json:"notification_profiles,omitempty"`
-	AlertRules      []AlertRule       `json:"alert_rules,omitempty"`
-	Dashboards      []Dashboard       `json:"dashboards,omitempty"`
-	CellSettings    []CellSetting     `json:"cell_settings,omitempty"`
+	// ServiceLinks are the services' external links; omitted when none,
+	// so older bundles stay byte-identical.
+	ServiceLinks   []ServiceLinks  `json:"service_links,omitempty"`
+	ServiceSchemas []ServiceSchema `json:"service_schemas,omitempty"`
+	MessageViews   []MessageView   `json:"message_views,omitempty"`
+	Templates      []Template      `json:"monitoring_templates,omitempty"`
+	Channels       []Channel       `json:"notification_channels,omitempty"`
+	Profiles       []Profile       `json:"notification_profiles,omitempty"`
+	AlertRules     []AlertRule     `json:"alert_rules,omitempty"`
+	Dashboards     []Dashboard     `json:"dashboards,omitempty"`
+	CellSettings   []CellSetting   `json:"cell_settings,omitempty"`
 	// PayloadLinks is the organization's list of link attributes. Absent
 	// when the organization never changed the defaults, so the target
 	// keeps its own; an empty list means every attribute was removed.
@@ -140,6 +143,9 @@ type System struct {
 	BadgePublic bool   `json:"badge_public"`
 	// Metadata values keyed by metadata-field key.
 	Metadata map[string]string `json:"metadata,omitempty"`
+	// Links are the system's own external links, in order; omitted when
+	// none, so older bundles stay byte-identical.
+	Links []Link `json:"links,omitempty"`
 }
 
 type ServiceFacet struct {
@@ -198,6 +204,15 @@ type Integration struct {
 	// Sources (#43): metric and log sources, a system origin by name;
 	// omitted when none, so older bundles stay byte-identical.
 	Sources []IntegrationSource `json:"sources,omitempty"`
+	// Links are the integration's external links, in order; omitted when
+	// none, so older bundles stay byte-identical.
+	Links []Link `json:"links,omitempty"`
+}
+
+// Link is an external link: a runbook, a console, a repository.
+type Link struct {
+	Label string `json:"label,omitempty"`
+	URL   string `json:"url"`
 }
 
 // IntegrationSource is an integration's metric or log source. Origin is
@@ -253,6 +268,12 @@ type ServiceMetadata struct {
 	Repository  string            `json:"repository,omitempty"`
 	RunbookURL  string            `json:"runbook_url,omitempty"`
 	Extras      map[string]string `json:"extras,omitempty"` // field key → value
+}
+
+// ServiceLinks is one service's external links, in order.
+type ServiceLinks struct {
+	ServiceName string `json:"service_name"`
+	Links       []Link `json:"links"`
 }
 
 type ServiceTag struct {

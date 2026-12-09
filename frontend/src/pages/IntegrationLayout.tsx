@@ -25,6 +25,7 @@ import IntegrationTabs from "../components/IntegrationTabs";
 import CloneIntegrationButton from "../components/integrations/CloneIntegrationButton";
 import TagChip from "../components/tags/TagChip";
 import TagPicker from "../components/tags/TagPicker";
+import ExternalLinks from "../components/links/ExternalLinks";
 import { useAutoRefresh } from "../lib/autoRefresh";
 import { useBreadcrumbLeaf } from "../lib/breadcrumb";
 import { integrationDeleteConfirm } from "../lib/deleteConfirm";
@@ -152,6 +153,7 @@ function IntegrationShell({ id }: { id: string }) {
             // Runtime controls (pause/restart) intentionally omitted:
             // Sluicio is an observability tool, not a control plane.
             <div style={{ display: "flex", gap: 8 }}>
+              <ExternalLinks links={detail.links ?? []} />
               {/* display: contents, so it takes no room while empty and
                   its buttons line up with the rest when a tab fills it. */}
               <div ref={setTabActions} style={{ display: "contents" }} />

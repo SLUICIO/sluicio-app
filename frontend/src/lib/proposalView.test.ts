@@ -11,6 +11,15 @@ describe("proposal view", () => {
     expect(isCreateProposal("integration_settings")).toBe(false);
     expect(proposalKindLabel("completion_rule")).toBe("Change a completion rule");
     expect(isCreateProposal("completion_rule")).toBe(false);
+    expect(proposalKindLabel("service_links")).toBe("Service links");
+    expect(proposalKindLabel("system_links")).toBe("System links");
+  });
+
+  it("shows external links as links, also a service's", () => {
+    const links = [{ label: "Runbook", url: "https://wiki.example.test/orders" }, { label: "", url: "https://git.example.test" }];
+    expect(diffValue(links)).toEqual({ text: "Runbook: https://wiki.example.test/orders\nhttps://git.example.test", block: true });
+    expect(diffValue({ service: "orders-api", links: [] })).toEqual({ text: "none", block: false });
+    expect(diffValue({ service: "orders-api", links: links.slice(0, 1) }).text).toBe("Runbook: https://wiki.example.test/orders");
   });
 
   // A batch is reviewed together: its items sit in one group, in the

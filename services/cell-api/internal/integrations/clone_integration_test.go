@@ -53,7 +53,7 @@ func newCloneDB(t *testing.T) (*pgxpool.Pool, uuid.UUID) {
 	return pool, org
 }
 
-func TestCloneCarriesColumnsFiltersProfileAndSources(t *testing.T) {
+func TestCloneCarriesColumnsFiltersProfileSourcesAndLinks(t *testing.T) {
 	ctx := context.Background()
 	pool, org := newCloneDB(t)
 	store := integrations.NewStore(pool)
@@ -76,6 +76,12 @@ func TestCloneCarriesColumnsFiltersProfileAndSources(t *testing.T) {
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO integration_sources (integration_id, signal, origin_kind, origin, conditions, metric_names, position)
 		VALUES ($1, 'metrics', 'service', 'rabbitmq-prod', '[{"attribute":"rabbitmq.queue.name","operator":"equals","value":"orders"}]'::jsonb, ARRAY['rabbitmq.queue.*'], 0)`, src.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO external_links (organization_id, integration_id, label, url, position)
+		VALUES ($1, $2, 'Runbook', 'https://wiki.example.com/orders', 0),
+		       ($1, $2, '', 'https://console.example.com', 1)`, org, src.ID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -103,6 +109,15 @@ func TestCloneCarriesColumnsFiltersProfileAndSources(t *testing.T) {
 	if origin != "rabbitmq-prod" || len(names) != 1 || names[0] != "rabbitmq.queue.*" {
 		t.Errorf("cloned source: %s %v", origin, names)
 	}
+	var links []string
+	if err := pool.QueryRow(ctx, `
+		SELECT array_agg(label || ' ' || url ORDER BY position)
+		FROM external_links WHERE integration_id = $1`, clone.ID).Scan(&links); err != nil {
+		t.Fatalf("the clone has no links: %v", err)
+	}
+	if strings.Join(links, "|") != "Runbook https://wiki.example.com/orders| https://console.example.com" {
+		t.Errorf("cloned links, in order: %q", links)
+	}
 }
 
 // Every column of integrations and every table that points at one is
@@ -122,7 +137,7 @@ func TestCloneAccountsForEveryColumnAndTable(t *testing.T) {
 	}
 	tables := map[string]string{
 		"integration_matchers": "copied", "integration_tags": "copied", "integration_metadata": "copied",
-		"integration_sources": "copied", "alert_rules": "copied (health checks)",
+		"integration_sources": "copied", "external_links": "copied", "alert_rules": "copied (health checks)",
 		"group_access_policies":       "copied for an admin only",
 		"integration_services":        "never: the reconciler derives it from the matchers",
 		"integration_detected_facets": "never: detected from the clone's own telemetry",

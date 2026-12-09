@@ -109,6 +109,7 @@ export interface ServiceSummary {
   // possibly empty); other endpoints that build a service summary may
   // omit it, so it's optional here.
   tags?: Tag[];
+  links?: ExternalLink[];
   status: ServiceStatus;
   // Custom metadata (field key → value), for the Services-list metadata
   // filter. Populated by the services list endpoint.
@@ -457,6 +458,7 @@ export interface ServiceDetailResponse {
   integrations: IntegrationRef[];
   // Tags attached to the service. Always present (possibly empty).
   tags?: Tag[];
+  links?: ExternalLink[];
   recent_spans: SpanSummary[];
   // Current "clear errors" acknowledgement, if the team has cleared
   // this service's errors. Absent when not cleared.
@@ -575,6 +577,12 @@ export interface FlowEdge {
    *  call are different facts about a dependency; drawing them the same
    *  says something false about latency and coupling. */
   kind?: "link";
+  /** A call or hand-off the integration's rules selected in an earlier hour but not
+   *  in the window on screen: part of its shape, with no counts.
+   *  last_seen_at is the end of the last hour it was made in (or now,
+   *  for the current hour): the rollups keep hours, not minutes. */
+  remembered?: boolean;
+  last_seen_at?: string;
 }
 
 // FlowSchemaRef — a schema pinned to a service with its direction
@@ -944,6 +952,8 @@ export interface IntegrationDetail {
   // on the create response (which the frontend follows up with an
   // explicit attach for any preselected tags).
   tags?: Tag[];
+  // External links in their saved order (runbook, console, repository).
+  links?: ExternalLink[];
   window?: Window;
   // Integration-level distinct trace counts over the window. Unlike
   // summing per-service trace_count, a trace spanning two of the
@@ -1007,6 +1017,18 @@ export interface SystemMetadataResponse {
 // Tags — flat, org-scoped vocabulary attachable to integrations and
 // services. v1 carries only name + slug + color; categories may be
 // added later as a separate field. See docs/tags.md.
+// ExternalLink is a link to somewhere outside Sluicio: a runbook, a vendor
+// console, a repository. An empty label shows the URL's host.
+export interface ExternalLink {
+  label: string;
+  url: string;
+}
+
+// MemberLink is a member service's link, shown on its system.
+export interface MemberLink extends ExternalLink {
+  service: string;
+}
+
 export interface Tag {
   id: string;
   organization_id: string;
@@ -3171,6 +3193,10 @@ export interface SystemDetailResponse {
   window: string;
   system: System;
   members: ServiceSummary[];
+  // The system's own links, and those of its member services: a service
+  // made into a system keeps showing its links here.
+  links?: ExternalLink[];
+  member_links?: MemberLink[];
 }
 
 // "Since last visit" digest — RBAC-filtered per user.

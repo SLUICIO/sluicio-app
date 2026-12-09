@@ -35,7 +35,7 @@ import type {
   ServiceStatus,
   TraceNodeState,
 } from "../api/types";
-import { formatNumber } from "../lib/format";
+import { formatNumber, formatRelative } from "../lib/format";
 import { traceNodeVisual } from "../lib/traceNodeVisual";
 
 interface Props {
@@ -304,6 +304,27 @@ const nodeTypes = { service: ServiceNode };
 
 const HIDDEN_HANDLE = { opacity: 0, width: 1, height: 1, minWidth: 0, minHeight: 0, border: "none" };
 
+// edgeDash is the stroke pattern of a hop. A hand-off is dashed: it is a
+// real dependency and gets a real edge, but a queue is not a function
+// call, the second service may run seconds or hours later, and a solid
+// line would claim a tightness that is not there. A remembered hop is
+// dotted (and fainter): the shape is real, but nothing crossed it in the
+// window on screen. A remembered hand-off keeps its dashes between the
+// dots, so it still reads as a hand-off.
+export function edgeDash(e: FlowEdge): string | undefined {
+  if (e.remembered) return e.kind === "link" ? "6 3 2 3" : "2 4";
+  return e.kind === "link" ? "6 4" : undefined;
+}
+
+// edgeLabel prefers the bridging map name (the data transformation on
+// the hop), then the call count; a remembered call has no count in the
+// window, so it says when it was last made instead.
+export function edgeLabel(e: FlowEdge, mapName?: string): string | undefined {
+  if (mapName) return `⇄ ${mapName}`;
+  if (e.remembered) return e.last_seen_at ? `seen ${formatRelative(e.last_seen_at)}` : undefined;
+  return e.call_count > 1 ? formatNumber(e.call_count) : undefined;
+}
+
 // isBackEdge says whether a hop runs to a service the layout placed in
 // the same or an earlier column: the return leg of two services calling
 // each other, or any other cycle. Drawn like a forward hop, it ran from
@@ -316,6 +337,27 @@ export function isBackEdge(
   const s = positions.get(e.source);
   const t = positions.get(e.target);
   return !!s && !!t && t.x <= s.x;
+}
+
+// runsBehindBox says whether a forward hop that skips a column would pass
+// through a box in between: a service that calls both the next one and
+// the one after it, in a chain drawn on one row. The straight line ran
+// behind the middle box and its label sat on the next hop's, so the call
+// was not in the picture at all. Such a hop is drawn under the row, like
+// a hop that runs back.
+export function runsBehindBox(
+  positions: Map<string, { x: number; y: number }>,
+  e: Pick<FlowEdge, "source" | "target">,
+  nodeH: number,
+): boolean {
+  const s = positions.get(e.source);
+  const t = positions.get(e.target);
+  if (!s || !t || t.x <= s.x) return false;
+  const onRow = (y: number) => Math.abs(y - s.y) < nodeH || Math.abs(y - t.y) < nodeH;
+  for (const [name, p] of positions) {
+    if (name !== e.source && name !== e.target && p.x > s.x && p.x < t.x && onRow(p.y)) return true;
+  }
+  return false;
 }
 
 // ── Layout ──────────────────────────────────────────────────────────
@@ -516,7 +558,7 @@ function Inner({
         const key = `${e.source}|${e.target}`;
         const isPath = highlightEdges?.has(key) ?? false;
         const mapName = mapForEdge.get(key);
-        const back = isBackEdge(positions, e);
+        const back = isBackEdge(positions, e) || runsBehindBox(positions, e, nodeH);
         return {
           id: key,
           source: e.source,
@@ -528,13 +570,7 @@ function Inner({
           // them.
           ...(back ? { pathOptions: { offset: 28 } } : {}),
           animated: isPath,
-          // Prefer the bridging map name (the data transformation on
-          // this hop); fall back to the call count.
-          label: mapName
-            ? `⇄ ${mapName}`
-            : e.call_count > 1
-              ? formatNumber(e.call_count)
-              : undefined,
+          label: edgeLabel(e, mapName),
           labelStyle: {
             fill: mapName ? "var(--primary-ink)" : "var(--muted)",
             fontSize: 11,
@@ -549,12 +585,8 @@ function Inner({
                 ? "var(--ok)"
                 : "var(--ink-2)",
             strokeWidth: isPath ? 2 : 1.4,
-            opacity: isError || isPath ? 1 : 0.55,
-            // A hand-off is dashed. It is a real dependency and gets a
-            // real edge, but a queue is not a function call: the second
-            // service may run seconds or hours later, and a solid line
-            // would claim a tightness that is not there.
-            ...(e.kind === "link" ? { strokeDasharray: "6 4" } : {}),
+            opacity: isError || isPath ? 1 : e.remembered ? 0.4 : 0.55,
+            ...(edgeDash(e) ? { strokeDasharray: edgeDash(e) } : {}),
           },
           markerEnd: {
             type: MarkerType.ArrowClosed,
@@ -568,7 +600,7 @@ function Inner({
           },
         };
       }),
-    [rawEdges, highlightEdges, mapForEdge, positions],
+    [rawEdges, highlightEdges, mapForEdge, positions, nodeH],
   );
 
   // Auto-fit whenever the data shape changes.

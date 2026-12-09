@@ -150,6 +150,8 @@ image pulls.
 | `/usr/local/bin/sluicio-pg-backup` | Daily backup script |
 | `/etc/cron.d/sluicio-pg-backup` | Cron entry that calls the above |
 
+The backup script finds the Postgres container by its compose labels. On a host that runs more than one Sluicio stack, set `SLUICIO_COMPOSE_PROJECT` in `/etc/sluicio/sluicio.env` to this stack's compose project (`server` for a stack started from `deploy/server`); without it the script refuses to guess which database to dump.
+
 ## Verifying the install
 
 ```sh

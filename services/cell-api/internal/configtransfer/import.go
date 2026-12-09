@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/alerting"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/extlinks"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/payloadlinks"
 )
 
@@ -73,7 +74,7 @@ func Import(ctx context.Context, tx pgx.Tx, orgID string, b *Bundle, opts Option
 		{"notification_profiles", r.importProfiles(b.Sections.Profiles)},
 		{"integrations", r.importIntegrations(b.Sections.Integrations)},
 		{"access_policies", r.importPolicies(b.Sections.AccessPolicies)},
-		{"service_config", r.importServiceConfig(b.Sections.ServiceMetadata, b.Sections.ServiceTags, b.Sections.ServiceSchemas)},
+		{"service_config", r.importServiceConfig(b.Sections.ServiceMetadata, b.Sections.ServiceTags, b.Sections.ServiceSchemas, b.Sections.ServiceLinks)},
 		{"message_views", r.importMessageViews(b.Sections.MessageViews)},
 		{"monitoring_templates", r.importTemplates(b.Sections.Templates)},
 		{"alert_rules", r.importAlertRules(b.Sections.AlertRules)},
@@ -467,6 +468,12 @@ func (r *resolver) importSystems(systems []System) func() error {
 					}
 				}
 			}
+			// Like metadata: a bundle without links leaves the target's alone.
+			if len(s.Links) > 0 {
+				if err := r.replaceLinks("system_id", id, s.Links); err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	}
@@ -814,6 +821,9 @@ func (r *resolver) importIntegrations(integrations []Integration) func() error {
 					return err
 				}
 			}
+			if err := r.replaceLinks("integration_id", id, in.Links); err != nil {
+				return err
+			}
 			if _, err := r.tx.Exec(r.ctx, `DELETE FROM integration_metadata WHERE integration_id=$1`, id); err != nil {
 				return err
 			}
@@ -891,7 +901,7 @@ func (r *resolver) importPolicies(policies []AccessPolicy) func() error {
 	}
 }
 
-func (r *resolver) importServiceConfig(meta []ServiceMetadata, tags []ServiceTag, schemas []ServiceSchema) func() error {
+func (r *resolver) importServiceConfig(meta []ServiceMetadata, tags []ServiceTag, schemas []ServiceSchema, links []ServiceLinks) func() error {
 	return func() error {
 		sec := r.rep.section("service_config")
 		defer r.rep.save("service_config", sec)
@@ -947,6 +957,11 @@ func (r *resolver) importServiceConfig(meta []ServiceMetadata, tags []ServiceTag
 			}
 			if ct.RowsAffected() > 0 {
 				sec.Created++
+			}
+		}
+		for _, l := range links {
+			if err := r.replaceLinks("service_name", l.ServiceName, l.Links); err != nil {
+				return err
 			}
 		}
 		for _, s := range schemas {
@@ -1260,6 +1275,33 @@ func (r *resolver) importPayloadLinks(links *[]PayloadLink) func() error {
 		sec.Updated++
 		return nil
 	}
+}
+
+// replaceLinks sets one subject's external links to the bundle's, in
+// order. column is one of the three subject columns, named by the caller
+// in this file. The links go through the same check as the API, so a
+// hand-edited bundle cannot plant a javascript: link.
+func (r *resolver) replaceLinks(column string, subject any, links []Link) error {
+	in := make([]extlinks.Link, 0, len(links))
+	for _, l := range links {
+		in = append(in, extlinks.Link{Label: l.Label, URL: l.URL})
+	}
+	norm, err := extlinks.Normalize(in)
+	if err != nil {
+		return &ValidationError{Msg: fmt.Sprintf("links of %v: %v", subject, err)}
+	}
+	if _, err := r.tx.Exec(r.ctx,
+		`DELETE FROM external_links WHERE organization_id=$1 AND `+column+`=$2`, r.org, subject); err != nil {
+		return err
+	}
+	for pos, l := range norm {
+		if _, err := r.tx.Exec(r.ctx,
+			`INSERT INTO external_links (organization_id, `+column+`, label, url, position) VALUES ($1,$2,$3,$4,$5)`,
+			r.org, subject, l.Label, l.URL, pos); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func deref(s *string) string {

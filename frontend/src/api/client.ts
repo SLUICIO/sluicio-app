@@ -155,6 +155,7 @@ import type {
   ServiceFacetsListResponse,
   ServiceWidgetsResponse,
   Tag,
+  ExternalLink,
   TagWithUsage,
   TraceChainResponse,
   TraceDetailResponse,
@@ -314,6 +315,13 @@ export const api = {
   updateSystem: (id: string, body: { name: string; type_key: string; description?: string }) =>
     put<System>(`/systems/${encodeURIComponent(id)}`, body),
   deleteSystem: (id: string) => del(`/systems/${encodeURIComponent(id)}`),
+  // External links: the whole list is saved at once, in order.
+  putSystemLinks: (id: string, links: ExternalLink[]) =>
+    put<{ links: ExternalLink[] }>(`/systems/${encodeURIComponent(id)}/links`, { links }),
+  putIntegrationLinks: (id: string, links: ExternalLink[]) =>
+    put<{ links: ExternalLink[] }>(`/integrations/${encodeURIComponent(id)}/links`, { links }),
+  putServiceLinks: (name: string, links: ExternalLink[]) =>
+    put<{ links: ExternalLink[] }>(`/services/${encodeURIComponent(name)}/links`, { links }),
   // How many health checks a delete would take with it, for the confirm.
   systemDeleteImpact: (id: string) =>
     get<{ health_checks: number }>(`/systems/${encodeURIComponent(id)}/delete-impact`),
