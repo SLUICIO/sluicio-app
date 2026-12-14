@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -107,7 +108,6 @@ func TestDeliveredCallsLive(t *testing.T) {
 	if want := "loader>archiver=6"; err != nil || edgeSet(links) != want {
 		t.Errorf("hand-offs: %s (err %v), want %s", edgeSet(links), err, want)
 	}
-
 	neighbours := func(rows []ServiceNeighborRow) string {
 		var out []string
 		for _, r := range rows {
@@ -183,5 +183,43 @@ func TestDeliveredCallsLive(t *testing.T) {
 	SetRollupCoverage(map[string]RollupCoverage{key: {Definition: def, From: since, Until: current, CompleteFrom: current}})
 	if _, ok, _ := s.KnownEdges(octx, sl); ok {
 		t.Error("remembered with no hour rebuilt")
+	}
+
+	envsBefore, err := s.ServiceEnvironments(octx, from, to)
+	if err != nil || len(envsBefore["archiver"]) != 1 || envsBefore["archiver"][0].Messages != 6 {
+		t.Fatalf("archiver's environments: %+v (err %v), want one with 6 messages", envsBefore["archiver"], err)
+	}
+
+	// A seventh hand-off: the flow, the Services list and every other
+	// reader of the same window keep the shared answer until its TTL; the
+	// members in another order are the same question, another
+	// organization is not.
+	b2, err := conn.PrepareBatch(ctx, `INSERT INTO traces (Timestamp, TraceId, SpanId, ParentSpanId, SpanName, ServiceName, StatusCode, DurationNs, OrganizationId, LinkTraceIds, LinkSpanIds)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b2.Append(hour.Add(30*time.Minute), "arc-msg-0b", "archive", "", "archive orders", "archiver", "Ok", uint64(time.Millisecond), org, []string{"msg-0"}, []string{"process"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b2.Send(); err != nil {
+		t.Fatal(err)
+	}
+	reversed := slices.Clone(members)
+	slices.Reverse(reversed)
+	if shared, err := s.ServiceLinkEdges(octx, reversed, from, to); err != nil || edgeSet(shared) != "loader>archiver=6" {
+		t.Errorf("shared hand-offs: %s (err %v), want the shared loader>archiver=6", edgeSet(shared), err)
+	}
+	if fresh, err := s.serviceLinkEdges(octx, members, from, to); err != nil || edgeSet(fresh) != "loader>archiver=7" {
+		t.Errorf("unshared hand-offs: %s (err %v), want loader>archiver=7", edgeSet(fresh), err)
+	}
+	other := imclickhouse.WithOrgFilter(ctx, "99999999-2222-3333-4444-555555555555")
+	if theirs, err := s.ServiceLinkEdges(other, members, from, to); err != nil || len(theirs) != 0 {
+		t.Errorf("another organization was answered with this one's hand-offs: %s (err %v)", edgeSet(theirs), err)
+	}
+	if envs, err := s.ServiceEnvironments(octx, from, to); err != nil || envs["archiver"][0].Messages != 6 {
+		t.Errorf("shared environments: archiver %+v (err %v), want the shared 6 messages", envs["archiver"], err)
+	}
+	if envs, err := s.ServiceEnvironments(other, from, to); err != nil || len(envs) != 0 {
+		t.Errorf("another organization was answered with this one's environments: %v (err %v)", envs, err)
 	}
 }

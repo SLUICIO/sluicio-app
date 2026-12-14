@@ -5,50 +5,9 @@ package store
 import (
 	"context"
 	"fmt"
-	"maps"
 	"strings"
-	"sync"
 	"time"
 )
-
-type envStatEntry struct {
-	at    time.Time
-	ttl   time.Duration
-	stats map[string]SliceStat
-}
-
-// envStatCache shares the list's per-environment numbers the way
-// sliceStatCache shares its rows.
-type envStatCache struct {
-	mu      sync.Mutex
-	entries map[string]envStatEntry
-}
-
-func (c *envStatCache) lookup(key string, now time.Time) (map[string]SliceStat, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	e, ok := c.entries[key]
-	if !ok || now.Sub(e.at) >= e.ttl {
-		return nil, false
-	}
-	return maps.Clone(e.stats), true
-}
-
-func (c *envStatCache) store(key string, stats map[string]SliceStat, ttl time.Duration, now time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.entries == nil {
-		c.entries = map[string]envStatEntry{}
-	}
-	if len(c.entries) > 256 {
-		for k, e := range c.entries {
-			if now.Sub(e.at) >= e.ttl {
-				delete(c.entries, k)
-			}
-		}
-	}
-	c.entries[key] = envStatEntry{at: now, ttl: ttl, stats: maps.Clone(stats)}
-}
 
 // SliceTraceStatsByEnvironmentShared is SliceTraceStatsByEnvironment for
 // the integration list's per-environment chips, read like the rows beside
@@ -69,7 +28,7 @@ func (s *Store) SliceTraceStatsByEnvironmentShared(ctx context.Context, slices [
 	out := make(map[string]map[string]SliceStat, len(slices))
 	var todo []IntegrationSlice
 	for _, sl := range slices {
-		if st, ok := s.envStats.lookup(keyOf(sl), now); ok {
+		if st, ok := s.envStats.lookup(keyOf(sl), now, cloneEnvStats); ok {
 			out[sl.Key] = st
 			continue
 		}
@@ -83,7 +42,7 @@ func (s *Store) SliceTraceStatsByEnvironmentShared(ctx context.Context, slices [
 		if st == nil {
 			st = map[string]SliceStat{}
 		}
-		s.envStats.store(keyOf(sl), st, ttl, now)
+		s.envStats.store(keyOf(sl), st, ttl, now, cloneEnvStats)
 		out[sl.Key] = st
 	}
 

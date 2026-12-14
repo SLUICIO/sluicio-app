@@ -1274,7 +1274,7 @@ func (h *Handlers) getIntegration(w http.ResponseWriter, r *http.Request) {
 	if gated {
 		read(func() {
 			var cErr error
-			messageCount, errorMessageCount, cErr = h.Store.DistinctTraceCountsGated(r.Context(), memberNames, startSpans, tr.From, tr.To, integAttrs)
+			messageCount, errorMessageCount, cErr = h.Store.DistinctTraceCountsGatedShared(r.Context(), memberNames, startSpans, tr.From, tr.To, integAttrs)
 			if cErr != nil {
 				h.Logger.Warn("distinct trace counts failed", "err", cErr)
 			}

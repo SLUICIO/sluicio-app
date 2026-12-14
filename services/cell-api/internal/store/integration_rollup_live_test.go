@@ -365,7 +365,7 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 			if envs != nil {
 				break
 			}
-			s.envStats = envStatCache{}
+			s.envStats = sharedCache[map[string]SliceStat]{}
 			if _, rest, err := s.rolledStatsByEnvironment(rctx, read, from, now); err != nil || len(rest) != 0 {
 				t.Fatalf("%s: chips not read from the rollups (left %d, err %v)", name, len(rest), err)
 			}

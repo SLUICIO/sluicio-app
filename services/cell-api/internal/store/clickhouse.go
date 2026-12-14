@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,7 +29,9 @@ type Store struct {
 	errorHistory errorHistoryCache
 	series       seriesCache
 	sliceStats   sliceStatCache
-	envStats     envStatCache
+	envStats     sharedCache[map[string]SliceStat]
+	linkEdges    sharedCache[[]ServiceEdgeRow]
+	serviceEnvs  sharedCache[map[string][]EnvironmentVolume]
 	services     servicesCache
 	rolledAll    rolledAllCache
 	errorDays    ErrorDayStore
@@ -2444,7 +2447,30 @@ func (s *Store) SpansForTrace(ctx context.Context, traceID string, limit int) ([
 // crossed a boundary, a link edge counts traces that handed off to
 // another trace. Summing the two would produce a number that is
 // neither.
+//
+// The answer is shared by every reader of the same window length, member
+// list and table filter for sharedReadTTL of the window: an integration's
+// flow re-reads it on every refresh, and the producer side reads every
+// span of the members in the window.
 func (s *Store) ServiceLinkEdges(ctx context.Context, services []string, from, to time.Time) ([]ServiceEdgeRow, error) {
+	if len(services) < 2 {
+		return nil, nil
+	}
+	sorted := slices.Sorted(slices.Values(services))
+	key := servicesKey(imclickhouse.TableFilterKey(ctx), from, to, sorted)
+	now := time.Now()
+	if rows, ok := s.linkEdges.lookup(key, now, cloneEdgeRows); ok {
+		return rows, nil
+	}
+	rows, err := s.serviceLinkEdges(ctx, services, from, to)
+	if err != nil {
+		return nil, err
+	}
+	s.linkEdges.store(key, rows, sharedReadTTL(to.Sub(from)), now, cloneEdgeRows)
+	return rows, nil
+}
+
+func (s *Store) serviceLinkEdges(ctx context.Context, services []string, from, to time.Time) ([]ServiceEdgeRow, error) {
 	if len(services) < 2 {
 		return nil, nil
 	}

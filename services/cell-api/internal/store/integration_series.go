@@ -364,17 +364,18 @@ func ackedWithin(services []string, q SliceQuery) bool {
 }
 
 // DistinctTraceCountsGatedShared is DistinctTraceCountsGated for the
-// integration list and the dashboard, shared like SliceTraceStatsShared:
-// every reader of the same window, environment, members, start spans and
-// conditions gets one answer for sharedReadTTL of the window.
+// integration list, the dashboard and the integration's page, shared like
+// SliceTraceStatsShared, which gives the same pages an ungated
+// integration's numbers: every reader of the same window, environment,
+// members, start spans and conditions gets one answer for sharedReadTTL
+// of the window.
 //
 // A gated integration's count cannot come from the rollups, which count
 // every trace through the members whether or not it began with a start
 // span, so each read scans the window's spans and groups them by trace.
 // Read once a row on every 10-second refresh, a list over 7 days kept
-// ClickHouse reading gigabytes per gated integration per refresh. Readers
-// that need the number now (the integration's own page) use
-// DistinctTraceCountsGated.
+// ClickHouse reading gigabytes per gated integration per refresh, and
+// the integration's page did the same on its own refresh.
 func (s *Store) DistinctTraceCountsGatedShared(ctx context.Context, serviceNames, startSpans []string, from, to time.Time, attrGroups [][]LogAttrFilter) (total, errored uint64, err error) {
 	now := time.Now()
 	window := to.Sub(from).Round(time.Second)
