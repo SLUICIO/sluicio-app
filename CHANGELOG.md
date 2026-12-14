@@ -3,8 +3,13 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.254 — 2026-12-14
+
+- feat(dashboard): name the time and value under the pointer on every sparkline (94b7f66)
+
 ## v0.11.253 — 2026-12-14
 
+- release v0.11.253 - refresh internal changelog (6926ac4)
 - feat(system-types): Apache Pulsar, scraped or over OTLP (1455ede)
 
 ## v0.11.252 — 2026-12-14
