@@ -459,7 +459,7 @@ func (h *Handlers) buildIntegrationSummaries(
 		gated := false
 		if startSpans := startSpansOf(intRules); len(startSpans) > 0 {
 			gated = true
-			gt, ge, gErr := h.Store.DistinctTraceCountsGated(r.Context(), matchedNames, startSpans, tr.From, tr.To, integAttrs)
+			gt, ge, gErr := h.Store.DistinctTraceCountsGatedShared(r.Context(), matchedNames, startSpans, tr.From, tr.To, integAttrs)
 			if gErr != nil {
 				h.Logger.Warn("gated distinct trace counts failed", "integration", integ.ID, "err", gErr)
 			} else {
