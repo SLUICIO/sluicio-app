@@ -3,8 +3,13 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.249 — 2026-12-14
+
+- build: Go 1.26.12, golang.org/x/net 0.64.0 and go-jose 4.1.6 for security fixes (0e5ec7a)
+
 ## v0.11.248 — 2026-12-14
 
+- release v0.11.248 - refresh internal changelog (c62f3e7)
 - test(rollup): the chips' watermark case is compared in whichever window has errors to split (a60d20f)
 - perf: share the reads the integration page, its flow and the Services list repeat (31abda0)
 - perf(integrations): the list's environment chips read the rollups and are shared (cf3f45e)
