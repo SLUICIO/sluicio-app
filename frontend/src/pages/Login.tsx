@@ -496,12 +496,12 @@ export default function Login({ onSuccess }: Props) {
             </label>
             <label className="form__label">
               Email
-              <input type="email" className="search__input" value={email} onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com" autoComplete="email" required />
+              <input type="email" name="username" className="search__input" value={email} onChange={(e) => setEmail(e.target.value)}
+                placeholder="you@example.com" autoComplete="username" required />
             </label>
             <label className="form__label">
               Password
-              <input type="password" className="search__input" value={password} onChange={(e) => setPassword(e.target.value)}
+              <input type="password" name="new-password" className="search__input" value={password} onChange={(e) => setPassword(e.target.value)}
                 autoComplete="new-password" minLength={8} required />
             </label>
             <label className="form__label">
@@ -531,8 +531,8 @@ export default function Login({ onSuccess }: Props) {
             </p>
             <label className="form__label">
               Code
-              <input className="search__input" value={mfaCode} onChange={(e) => setMfaCode(e.target.value)}
-                placeholder="123456" inputMode="numeric" autoFocus required />
+              <input name="one-time-code" className="search__input" value={mfaCode} onChange={(e) => setMfaCode(e.target.value)}
+                placeholder="123456" inputMode="numeric" autoComplete="one-time-code" autoFocus required />
             </label>
             {error && <div className="alert alert--error" role="alert">{error}</div>}
             <button type="submit" className="btn btn--primary" disabled={busy || !mfaCode.trim()} style={{ marginTop: 6 }}>
@@ -571,8 +571,8 @@ export default function Login({ onSuccess }: Props) {
               </p>
               <label className="form__label">
                 Email
-                <input type="email" className="search__input" value={email}
-                  onChange={(e) => setEmail(e.target.value)} placeholder="you@sluicio.com" autoComplete="email" autoFocus required />
+                <input type="email" name="username" className="search__input" value={email}
+                  onChange={(e) => setEmail(e.target.value)} placeholder="you@sluicio.com" autoComplete="username" autoFocus required />
               </label>
               <button type="submit" className="btn btn--primary" disabled={forgotBusy || !email.trim()} style={{ marginTop: 6 }}>
                 {forgotBusy ? "Sending…" : "Send reset link"}
@@ -586,13 +586,17 @@ export default function Login({ onSuccess }: Props) {
         <form onSubmit={submit} className="form" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
           <label className="form__label">
             Email
+            {/* "username", not "email": password managers look for the
+                account's identifier, which here is an email address
+                (issue #48). */}
             <input
               type="email"
+              name="username"
               className="search__input"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@sluicio.com"
-              autoComplete="email"
+              autoComplete="username"
               autoFocus
               required
             />
@@ -602,6 +606,7 @@ export default function Login({ onSuccess }: Props) {
             Password
             <input
               type="password"
+              name="password"
               className="search__input"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
