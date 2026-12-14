@@ -2713,12 +2713,12 @@ func (h *Handlers) activeWithoutTraces(ctx context.Context, slice store.Integrat
 	if isSlice {
 		p.AttrGroups = slice.Groups
 	}
-	_, points, err := h.Store.MetricMatchCounts(ctx, p)
+	found, err := h.Store.AnyMetricPoint(ctx, p)
 	if err != nil {
 		h.Logger.Warn("integration activity from metrics failed", "integration", slice.Key, "err", err)
 		return false
 	}
-	return points > 0
+	return found
 }
 
 // memberFiring folds the firing checks of an integration's members into

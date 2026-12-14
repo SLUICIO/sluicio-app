@@ -4804,6 +4804,27 @@ func (s *Store) MetricMatchCounts(ctx context.Context, p MetricCatalogParams) (s
 	return series, points, nil
 }
 
+// AnyMetricPoint says whether any metric point matches p, with the same
+// predicate as MetricMatchCounts. Asking whether an integration with no
+// traces carried metrics used to count its series over the whole window
+// (MetricMatchCounts), once per quiet integration per list refresh: a
+// raw scan of every attribute map that grew with the window. One point
+// is enough to answer.
+func (s *Store) AnyMetricPoint(ctx context.Context, p MetricCatalogParams) (bool, error) {
+	where, args := metricPredicates(p)
+	q := fmt.Sprintf(`SELECT 1 FROM metrics WHERE %s LIMIT 1`, strings.Join(where, " AND "))
+	rows, err := s.conn.Query(ctx, q, args...)
+	if err != nil {
+		return false, fmt.Errorf("any metric point: %w", err)
+	}
+	defer rows.Close()
+	found := rows.Next()
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("any metric point: %w", err)
+	}
+	return found, nil
+}
+
 // metricHeadlineValue maps a metric's windowed aggregates to the single
 // "current" value the explorer table shows, by OTLP type:
 //   - histogram          → mean observation (sum/count)
