@@ -3,8 +3,13 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.250 — 2026-12-14
+
+- fix(login): mark the email field as the username so password managers fill the login (de5f6e9)
+
 ## v0.11.249 — 2026-12-14
 
+- release v0.11.249 - refresh internal changelog (72e8aa6)
 - build: Go 1.26.12, golang.org/x/net 0.64.0 and go-jose 4.1.6 for security fixes (0e5ec7a)
 
 ## v0.11.248 — 2026-12-14
