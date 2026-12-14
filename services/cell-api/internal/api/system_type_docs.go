@@ -42,6 +42,8 @@ var systemTypeDocsPages = map[string]bool{
 	"kafka":                 true,
 	"confluent-kafka":       true,
 	"nats":                  true,
+	"pulsar":                true,
+	"pulsar-otel":           true,
 	"debezium":              true,
 	"otel-collector":        true,
 	"dotnet-service":        true,

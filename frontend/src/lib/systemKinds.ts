@@ -13,6 +13,11 @@ export const SYSTEM_KINDS: { value: string; label: string }[] = [
   { value: "kafka", label: "Apache Kafka" },
   { value: "confluent-kafka", label: "Confluent Kafka" },
   { value: "nats", label: "NATS" },
+  // A Pulsar broker is scraped (pulsar_*) or exports OTLP itself
+  // (pulsar.broker.*); the two name every metric differently, so each has
+  // its own kind and checks.
+  { value: "pulsar", label: "Apache Pulsar" },
+  { value: "pulsar-otel", label: "Apache Pulsar (OpenTelemetry)" },
   { value: "debezium", label: "Debezium" },
   { value: "krakend", label: "KrakenD API Gateway" },
   { value: "wso2-apim", label: "WSO2 API Manager" },
@@ -52,6 +57,8 @@ export const TEMPLATE_KINDS = new Set([
   "kafka",
   "confluent-kafka",
   "nats",
+  "pulsar",
+  "pulsar-otel",
   "debezium",
   "wso2-apim",
   "kgateway",
