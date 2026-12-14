@@ -391,37 +391,23 @@ func (s *Store) DistinctTraceCounts(ctx context.Context, serviceNames []string, 
 	return total, errored, nil
 }
 
-// IntegrationTrafficSeries returns a fixed-length series (length `buckets`)
-// of distinct trace counts bucketed evenly across [from,to] for the given
-// service set — backs the dashboard's per-integration traffic sparkline.
-// Empty buckets stay zero, so a quiet integration renders a flat line
-// instead of falling back to placeholder data. The org filter is applied
-// centrally via ctx (Phase-2 additional_table_filters), same as the other
-// trace reads. Returns a zero-filled series (never nil) on empty input or
-// error so the caller can render honestly regardless.
+// IntegrationTrafficSeries returns the distinct trace counts of a service
+// set on grid, one integration at a time: the reference IntegrationSeries
+// is compared with. Empty buckets stay zero, so a quiet integration renders
+// a flat line instead of falling back to placeholder data. The org filter
+// is applied centrally via ctx (Phase-2 additional_table_filters), same as
+// the other trace reads. Returns a zero-filled series (never nil) on empty
+// input or error so the caller can render honestly regardless.
 //
 // groups is the integration's conditions (nil for none): the series counts
 // its own slice, and so follows an environment the read is narrowed to,
 // rather than every trace its member services carried.
-func (s *Store) IntegrationTrafficSeries(ctx context.Context, serviceNames []string, from, to time.Time, buckets int, groups [][]LogAttrFilter) ([]int, error) {
-	if buckets <= 0 {
-		buckets = 24
-	}
-	series := make([]int, buckets) // zero-filled = honest "no traffic" default
-	if len(serviceNames) == 0 {
+func (s *Store) IntegrationTrafficSeries(ctx context.Context, serviceNames []string, from, to time.Time, grid SeriesGrid, groups [][]LogAttrFilter) ([]int, error) {
+	series := make([]int, grid.N) // zero-filled = honest "no traffic" default
+	if len(serviceNames) == 0 || !to.After(from) {
 		return series, nil
 	}
-	totalSec := int64(to.Sub(from).Seconds())
-	if totalSec <= 0 {
-		return series, nil
-	}
-	step := totalSec / int64(buckets)
-	if step < 1 {
-		step = 1
-	}
-	// toStartOfInterval aligns buckets to absolute step boundaries from the
-	// epoch; align `from` the same way so a bucket timestamp maps to an index.
-	alignedFrom := from.Unix() - (from.Unix() % step)
+	step := int64(grid.Step / time.Second)
 
 	args := []any{from, to}
 	placeholders := make([]string, len(serviceNames))
@@ -450,14 +436,7 @@ func (s *Store) IntegrationTrafficSeries(ctx context.Context, serviceNames []str
 		if err := rows.Scan(&bucket, &cnt); err != nil {
 			return series, err
 		}
-		idx := int((bucket.Unix() - alignedFrom) / step)
-		if idx < 0 {
-			idx = 0
-		}
-		if idx >= buckets {
-			idx = buckets - 1
-		}
-		series[idx] += int(cnt)
+		series[grid.index(bucket)] += int(cnt)
 	}
 	return series, rows.Err()
 }

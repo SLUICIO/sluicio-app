@@ -30,6 +30,7 @@ import { PRODUCTION_TOKEN, environmentLabel, expandProduction, useEnvironmentPar
 import { orderDashboards, pickActiveDashboard } from "../lib/dashboardPick";
 import { byHealthThenName } from "../lib/healthOrder";
 import { carryStats, fillStatsInBatches, mergeStats, prioritise } from "../lib/integrationStats";
+import { SparklineCursorContext, createSparklineCursor, sumByTime, type TimedSeries } from "../lib/sparklineCursor";
 import { useAccess } from "../lib/useAccess";
 import { useCurrentUser } from "../lib/useCurrentUser";
 import {
@@ -378,6 +379,9 @@ export default function Health() {
   }, []);
 
   const summary = useMemo(() => summarise(integrations ?? []), [integrations]);
+  // One pointer time for every sparkline on the page: hovering one card
+  // marks the same moment on the others.
+  const [sparkCursor] = useState(createSparklineCursor);
 
   // System entities (phase 2/4) for the org-wide "systems running" KPI — their
   // own list with a rollup health status, independent of the pinned cards.
@@ -674,6 +678,7 @@ export default function Health() {
   // ── render ──────────────────────────────────────────────────────
 
   return (
+    <SparklineCursorContext.Provider value={sparkCursor}>
     <div>
       <div className="mb-6 flex items-end justify-between">
         <div>
@@ -802,6 +807,9 @@ export default function Health() {
                 height={40}
                 tone="default"
                 stretch
+                start={summary.messagesStart}
+                stepSeconds={summary.messagesStepSeconds}
+                unit="messages"
               />
             }
           />
@@ -1066,6 +1074,7 @@ export default function Health() {
         )}
       </>
     </div>
+    </SparklineCursorContext.Provider>
   );
 }
 
@@ -1807,6 +1816,9 @@ function CardWidget({ it, widget, status }: CardWidgetProps) {
           height={44}
           tone={tone}
           stretch
+          start={it.traffic_series_start}
+          stepSeconds={it.traffic_series_step_seconds}
+          unit="messages"
         />
       );
   }
@@ -2004,6 +2016,9 @@ interface DashSummary {
   // per-integration cards draw), so the "messages / {window}" sparkline
   // reflects actual traffic instead of a decorative seeded shape.
   messagesSeries: number[];
+  // Where messagesSeries' buckets fall, when the integrations said.
+  messagesStart?: string;
+  messagesStepSeconds?: number;
 }
 
 // summariseSystems rolls system entities up to the "systems running" KPI,
@@ -2029,10 +2044,13 @@ function summarise(ints: Integration[]): DashSummary {
   let errors = 0;
   let delayed = 0;
   let delayedIntegrations = 0;
-  // Org-wide traffic series = element-wise sum of each integration's
-  // bucketed traffic_series (all share the window's bucketing, so they
-  // align by index). Defensive against differing lengths / absent series.
-  const messagesSeries: number[] = [];
+  // Org-wide traffic series = the sum of each integration's bucketed
+  // traffic_series, bucket by bucket in time where the series say where
+  // they fall (two cards read seconds apart can start a bucket apart), by
+  // position for a server that does not. Defensive against differing
+  // lengths / absent series.
+  const byIndex: number[] = [];
+  const timed: TimedSeries[] = [];
   for (const it of ints) {
     const s = it.status;
     if (s === "ok") ok += 1;
@@ -2050,17 +2068,36 @@ function summarise(ints: Integration[]): DashSummary {
     const series = it.traffic_series;
     if (series) {
       for (let i = 0; i < series.length; i++) {
-        messagesSeries[i] = (messagesSeries[i] ?? 0) + (series[i] ?? 0);
+        byIndex[i] = (byIndex[i] ?? 0) + (series[i] ?? 0);
       }
+      const start = it.traffic_series_start ? Date.parse(it.traffic_series_start) : NaN;
+      const step = it.traffic_series_step_seconds ?? 0;
+      if (Number.isFinite(start) && step > 0) timed.push({ start, step: step * 1000, values: series });
     }
   }
+  const sum = timed.length > 0 && timed.length === ints.filter((it) => it.traffic_series).length ? sumByTime(timed) : null;
+  const messagesSeries = sum ? sum.values : byIndex;
   const total = ints.length;
   const running = total - err;
   // A delayed trace is a missed-SLA failure; errors and delayed are
   // disjoint (server-side), so both subtract from the success rate.
   const failures = errors + delayed;
   const successRate = messages > 0 ? Math.max(0, messages - failures) / messages : 1;
-  return { total, running, ok, quiet, err, messages, errors, delayed, delayedIntegrations, successRate, messagesSeries };
+  return {
+    total,
+    running,
+    ok,
+    quiet,
+    err,
+    messages,
+    errors,
+    delayed,
+    delayedIntegrations,
+    successRate,
+    messagesSeries,
+    messagesStart: sum ? new Date(sum.start).toISOString() : undefined,
+    messagesStepSeconds: sum ? sum.step / 1000 : undefined,
+  };
 }
 
 function hashString(s: string): number {

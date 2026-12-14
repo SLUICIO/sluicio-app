@@ -209,7 +209,7 @@ func TestRollupLive(t *testing.T) {
 		from time.Time
 	}{{hourGrain, current.Add(-48 * time.Hour)}, {minuteGrain, now.Add(-time.Hour)}} {
 		s.rolledAll = rolledAllCache{}
-		all := s.readAllRollups(octx, w.g, w.from, currentMinute, 24, true)
+		all := s.readAllRollups(octx, w.g, w.from, currentMinute, SparklineGrid(w.from, currentMinute), true)
 		for _, sl := range slices {
 			if e, ok := all[sl.Key]; !ok || e.def != cov[sl.Key].Definition || e.stat.Traces == 0 {
 				t.Errorf("%s: shared read for %s: %+v (present %v)", w.g.table, sl.Key, e, ok)
@@ -267,7 +267,7 @@ func TestRollupLive(t *testing.T) {
 		t.Error("known calls for another member list came from the rollups")
 	}
 	s.rolledAll = rolledAllCache{}
-	rolled, rest, err := s.readRollups(octx, []IntegrationSlice{partial, slices[1]}, from, now, 24)
+	rolled, rest, err := s.readRollups(octx, []IntegrationSlice{partial, slices[1]}, from, now, SparklineGrid(from, now))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +326,7 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 		rollupCoverageMap.Store(nil)
 		minuteCoverageMap.Store(nil)
 		s.series, s.sliceStats, s.rolledAll = seriesCache{}, sliceStatCache{}, rolledAllCache{}
-		liveSeries, err := s.IntegrationSeries(rctx, read, from, now, 24)
+		liveSeries, err := s.IntegrationSeries(rctx, read, from, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -387,7 +387,7 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 				t.Fatalf("%s %s: not read from the rollups", name, sl.Key)
 			}
 		}
-		rolledSeries, err := s.IntegrationSeries(rctx, read, from, now, 24)
+		rolledSeries, err := s.IntegrationSeries(rctx, read, from, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -428,6 +428,11 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 			l, r := liveSeries[sl.Key], rolledSeries[sl.Key]
 			if sum(l.Series) == 0 || !within(sum(r.Series), sum(l.Series), 0.03) {
 				t.Errorf("%s %s: sparkline totals %d from rollups, %d from spans", name, sl.Key, sum(r.Series), sum(l.Series))
+			}
+			// The dashboard names a bucket by its time: both reads put
+			// their buckets at the same times.
+			if l.Grid != r.Grid || len(l.Series) != l.Grid.N || len(r.Series) != r.Grid.N {
+				t.Errorf("%s %s: buckets %+v (%d) from rollups, %+v (%d) from spans", name, sl.Key, r.Grid, len(r.Series), l.Grid, len(l.Series))
 			}
 			if l.Samples != r.Samples {
 				t.Errorf("%s %s: p95 over %d spans from rollups, %d from spans", name, sl.Key, r.Samples, l.Samples)
@@ -573,11 +578,11 @@ func hammerRollups(t *testing.T, addr, db, org string, slices []IntegrationSlice
 	SetMinuteRollupCoverage(minuteCov)
 	reads := []func(context.Context) error{
 		func(ctx context.Context) error {
-			_, err := s.readAllRollupsOnce(ctx, hourGrain, hourCov, now.Add(-48*time.Hour).Truncate(time.Hour), now, 24)
+			_, err := s.readAllRollupsOnce(ctx, hourGrain, hourCov, now.Add(-48*time.Hour).Truncate(time.Hour), now, SparklineGrid(now.Add(-48*time.Hour), now))
 			return err
 		},
 		func(ctx context.Context) error {
-			_, err := s.readAllRollupsOnce(ctx, minuteGrain, minuteCov, now.Add(-time.Hour).Truncate(time.Minute), now, 24)
+			_, err := s.readAllRollupsOnce(ctx, minuteGrain, minuteCov, now.Add(-time.Hour).Truncate(time.Minute), now, SparklineGrid(now.Add(-time.Hour), now))
 			return err
 		},
 		func(ctx context.Context) error {

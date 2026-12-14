@@ -14,6 +14,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -63,18 +64,18 @@ func TestIntegrationSeriesLive(t *testing.T) {
 		to := time.Now().UTC().Truncate(time.Second)
 		from := to.Add(-window)
 		s.series = seriesCache{}
-		got, err := s.IntegrationSeries(ctx, slices, from, to, 24)
+		got, err := s.IntegrationSeries(ctx, slices, from, to)
 		if err != nil {
 			t.Fatalf("%s: %v", window, err)
 		}
 		for _, sl := range slices {
-			want, err := s.IntegrationTrafficSeries(ctx, sl.Services, from, to, 24, sl.Groups)
+			want, err := s.IntegrationTrafficSeries(ctx, sl.Services, from, to, SparklineGrid(from, to), sl.Groups)
 			if err != nil {
 				t.Fatal(err)
 			}
 			g := got[sl.Key]
-			if len(g.Series) != 24 {
-				t.Fatalf("%s %s: %d buckets", window, sl.Key, len(g.Series))
+			if grid := SparklineGrid(from, to); g.Grid != grid || len(g.Series) != grid.N {
+				t.Fatalf("%s %s: %d buckets on %+v, want %+v", window, sl.Key, len(g.Series), g.Grid, grid)
 			}
 			for i := range want {
 				if g.Series[i] != want[i] {
@@ -104,11 +105,12 @@ func TestIntegrationSeriesLive(t *testing.T) {
 	}
 	// A second read within the TTL comes from the shared answer.
 	to := time.Now().UTC()
-	if _, err := s.IntegrationSeries(ctx, slices[:1], to.Add(-time.Hour), to, 24); err != nil {
+	if _, err := s.IntegrationSeries(ctx, slices[:1], to.Add(-time.Hour), to); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := s.series.lookup(func() string {
-		return "|1h0m0s|24|plain|" + `"` + top[0] + `\x00` + top[1] + `"` + "|null"
+		g := SparklineGrid(to.Add(-time.Hour), to)
+		return fmt.Sprintf("|1h0m0s|%d|%d|plain|", g.Start.Unix(), g.N) + `"` + top[0] + `\x00` + top[1] + `"` + "|null"
 	}(), time.Now()); !ok {
 		t.Error("the read was not shared")
 	}

@@ -16,8 +16,55 @@ import (
 // distinct traces per bucket for the sparkline, and the span duration p95.
 type SeriesStat struct {
 	Series  []int
+	Grid    SeriesGrid // where Series' buckets fall in time
 	P95Ms   float64
 	Samples uint64 // spans behind P95Ms; 0 means no span was timed
+}
+
+// SeriesGrid is where a sparkline's buckets fall: N of them, Step wide,
+// from Start. Start is a whole number of Steps from the epoch, so a bucket
+// reads as a round time (10:05, not 10:02:30) when the dashboard names the
+// one under the pointer. The first and last bucket are cut by the window
+// and hold only its part of them; the last is the one still filling.
+type SeriesGrid struct {
+	Start time.Time
+	Step  time.Duration
+	N     int
+}
+
+// SparklineGrid is the grid of a window's sparkline. A minute up to half an
+// hour and five minutes below a day, as the spans and the minute rollups
+// allow; from a day on the hourly rollups answer, so whole hours, and
+// coarser for a week or a month so the line stays readable.
+func SparklineGrid(from, to time.Time) SeriesGrid {
+	step := time.Minute
+	switch w := to.Sub(from); {
+	case w <= 30*time.Minute:
+	case w < 24*time.Hour:
+		step = 5 * time.Minute
+	case w < 72*time.Hour:
+		step = time.Hour
+	default:
+		step = 6 * time.Hour
+	}
+	start := from.UTC().Truncate(step)
+	last := to.UTC().Add(-time.Nanosecond).Truncate(step)
+	n := int(last.Sub(start)/step) + 1
+	if n < 1 {
+		n = 1
+	}
+	return SeriesGrid{Start: start, Step: step, N: n}
+}
+
+// index is the bucket t falls in, the first or last for a t outside.
+func (g SeriesGrid) index(t time.Time) int {
+	i := int(t.Sub(g.Start) / g.Step)
+	return min(max(i, 0), g.N-1)
+}
+
+// Zero is an empty series on the grid: no traffic, drawn as a flat line.
+func (g SeriesGrid) Zero() SeriesStat {
+	return SeriesStat{Series: make([]int, g.N), Grid: g}
 }
 
 // seriesTTL is how long one read of a card's numbers answers every reader
@@ -53,7 +100,9 @@ func (c *seriesCache) lookup(key string, now time.Time) (SeriesStat, bool) {
 	if !ok || now.Sub(e.at) >= e.ttl {
 		return SeriesStat{}, false
 	}
-	return SeriesStat{Series: append([]int(nil), e.stat.Series...), P95Ms: e.stat.P95Ms, Samples: e.stat.Samples}, true
+	st := e.stat
+	st.Series = append([]int(nil), e.stat.Series...)
+	return st, true
 }
 
 func (c *seriesCache) store(key string, stat SeriesStat, ttl time.Duration, now time.Time) {
@@ -74,18 +123,6 @@ func (c *seriesCache) store(key string, stat SeriesStat, ttl time.Duration, now 
 	c.entries[key] = seriesEntry{at: now, ttl: ttl, stat: stat}
 }
 
-// seriesBuckets lays buckets evenly over [from, to]: their width, and the
-// start of the first, aligned to whole widths from the epoch the way
-// toStartOfInterval aligns them.
-func seriesBuckets(from, to time.Time, buckets int) (step, start int64) {
-	total := int64(to.Sub(from).Seconds())
-	step = total / int64(buckets)
-	if step < 1 {
-		step = 1
-	}
-	return step, from.Unix() - from.Unix()%step
-}
-
 // The p95 is a t-digest: quantile() samples at random, so the same card
 // drew a different p95 on every refresh, by a factor of three on a skewed
 // slice in the dev data.
@@ -93,23 +130,22 @@ func seriesBuckets(from, to time.Time, buckets int) (step, start int64) {
 // IntegrationSeries reads the sparkline and p95 of many integrations' slices
 // in one query, one aggregation pass per slice, answering from the shared
 // read where another reader asked within seriesTTL. A slice without services
-// gets a zero series. The series has buckets entries; traffic past the last
-// whole bucket counts in the last one. The shared answer is kept for
-// sharedReadTTL of the window.
-func (s *Store) IntegrationSeries(ctx context.Context, slices []IntegrationSlice, from, to time.Time, buckets int) (map[string]SeriesStat, error) {
-	if buckets <= 0 {
-		buckets = 24
-	}
+// gets a zero series. The series lies on SparklineGrid(from, to). The shared
+// answer is kept for sharedReadTTL of the window, and for one grid: when the
+// window moves into the next bucket every card is read again, so the cards
+// of one dashboard share their buckets.
+func (s *Store) IntegrationSeries(ctx context.Context, slices []IntegrationSlice, from, to time.Time) (map[string]SeriesStat, error) {
+	grid := SparklineGrid(from, to)
 	out := make(map[string]SeriesStat, len(slices))
 	now := time.Now()
 	window := to.Sub(from).Round(time.Second)
 	keyOf := func(sl IntegrationSlice) string {
-		return fmt.Sprintf("%s|%s|%d|%s|%q|%s", imclickhouse.TableFilterKey(ctx), window, buckets, sl.Key, strings.Join(sl.Services, "\x00"), groupsKey(sl.Groups))
+		return fmt.Sprintf("%s|%s|%d|%d|%s|%q|%s", imclickhouse.TableFilterKey(ctx), window, grid.Start.Unix(), grid.N, sl.Key, strings.Join(sl.Services, "\x00"), groupsKey(sl.Groups))
 	}
 	var todo []IntegrationSlice
 	for _, sl := range slices {
 		if len(sl.Services) == 0 {
-			out[sl.Key] = SeriesStat{Series: make([]int, buckets)}
+			out[sl.Key] = grid.Zero()
 			continue
 		}
 		if st, ok := s.series.lookup(keyOf(sl), now); ok {
@@ -122,8 +158,8 @@ func (s *Store) IntegrationSeries(ctx context.Context, slices []IntegrationSlice
 		return out, nil
 	}
 	ttl := sharedReadTTL(window)
-	// A day or more comes from the hourly rollups where they cover it.
-	rolled, todo, err := s.readRollups(ctx, todo, from, to, buckets)
+	// Half an hour or more comes from the rollups where they cover it.
+	rolled, todo, err := s.readRollups(ctx, todo, from, to, grid)
 	if err != nil {
 		return nil, err
 	}
@@ -137,14 +173,8 @@ func (s *Store) IntegrationSeries(ctx context.Context, slices []IntegrationSlice
 		return out, nil
 	}
 
-	step, start := seriesBuckets(from, to, buckets)
-	// Whole buckets up to and past to, so traffic between the last full
-	// bucket and to is read; everything past the last is folded into it.
-	n := (to.Unix() + 1 - start + step - 1) / step
-	if n < int64(buckets) {
-		n = int64(buckets)
-	}
-	end := start + step*n
+	start, step := grid.Start.Unix(), int64(grid.Step/time.Second)
+	end := start + step*int64(grid.N)
 	branches := make([]string, 0, len(todo))
 	var args []any
 	for _, sl := range todo {
@@ -177,14 +207,12 @@ func (s *Store) IntegrationSeries(ctx context.Context, slices []IntegrationSlice
 		if err := rows.Scan(&key, &p95, &samples, &counts); err != nil {
 			return nil, err
 		}
-		series := make([]int, buckets)
+		st := grid.Zero()
 		for i, n := range counts {
-			if i >= buckets {
-				i = buckets - 1
-			}
-			series[i] += int(n)
+			st.Series[min(i, grid.N-1)] += int(n)
 		}
-		read[key] = SeriesStat{Series: series, P95Ms: safeFloat(p95), Samples: samples}
+		st.P95Ms, st.Samples = safeFloat(p95), samples
+		read[key] = st
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -192,7 +220,7 @@ func (s *Store) IntegrationSeries(ctx context.Context, slices []IntegrationSlice
 	for _, sl := range todo {
 		st, ok := read[sl.Key]
 		if !ok {
-			st = SeriesStat{Series: make([]int, buckets)}
+			st = grid.Zero()
 		}
 		s.series.store(keyOf(sl), st, ttl, now)
 		out[sl.Key] = st
@@ -280,7 +308,8 @@ func (s *Store) SliceTraceStatsShared(ctx context.Context, slices []IntegrationS
 	// The traffic comes from the rollups where they cover the window, and
 	// only the error side (open errors, the newest one) is read from
 	// spans, which reads the error traces alone.
-	rolled, live, err := s.readRollups(ctx, todo, q.From, q.To, 24)
+	// On the sparkline's grid, so the dashboard's two reads share one rollup read.
+	rolled, live, err := s.readRollups(ctx, todo, q.From, q.To, SparklineGrid(q.From, q.To))
 	if err != nil {
 		return nil, err
 	}

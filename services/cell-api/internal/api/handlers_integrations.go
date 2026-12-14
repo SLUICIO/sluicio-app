@@ -551,7 +551,7 @@ func (h *Handlers) buildIntegrationSummaries(
 			for i, sr := range seriesRows {
 				sl[i] = sr.slice
 			}
-			m, err := h.Store.IntegrationSeries(r.Context(), sl, tr.From, tr.To, 24)
+			m, err := h.Store.IntegrationSeries(r.Context(), sl, tr.From, tr.To)
 			if err != nil {
 				h.Logger.Warn("integration sparklines failed", "integrations", len(sl), "err", err)
 			}
@@ -596,10 +596,13 @@ func (h *Handlers) buildIntegrationSummaries(
 			st, ok := seriesByKey[sr.slice.Key]
 			if !ok {
 				// A failed read draws a flat line rather than no card.
-				st = store.SeriesStat{Series: make([]int, 24)}
+				st = store.SparklineGrid(tr.From, tr.To).Zero()
 			}
 			sum := &summaries[sr.idx]
 			sum.TrafficSeries = st.Series
+			start := st.Grid.Start
+			sum.TrafficSeriesStart = &start
+			sum.TrafficSeriesStepSeconds = int(st.Grid.Step / time.Second)
 			// The dashboard's p95 card. Absent when no span was timed,
 			// rather than a zero that reads as "instant".
 			if st.Samples > 0 {
@@ -2341,17 +2344,19 @@ func (h *Handlers) integrationStats(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]any, 0, len(summaries))
 	for _, s := range summaries {
 		out = append(out, map[string]any{
-			"id":                  s.ID,
-			"status":              s.Status,
-			"service_count":       s.ServiceCount,
-			"services":            s.Services,
-			"unhealthy_count":     s.UnhealthyCount,
-			"trace_count":         s.TraceCount,
-			"error_trace_count":   s.ErrorTraceCount,
-			"delayed_trace_count": s.DelayedTraceCount,
-			"traffic_series":      s.TrafficSeries,
-			"p95_duration_ms":     s.P95DurationMs,
-			"environments":        s.Environments,
+			"id":                          s.ID,
+			"status":                      s.Status,
+			"service_count":               s.ServiceCount,
+			"services":                    s.Services,
+			"unhealthy_count":             s.UnhealthyCount,
+			"trace_count":                 s.TraceCount,
+			"error_trace_count":           s.ErrorTraceCount,
+			"delayed_trace_count":         s.DelayedTraceCount,
+			"traffic_series":              s.TrafficSeries,
+			"traffic_series_start":        s.TrafficSeriesStart,
+			"traffic_series_step_seconds": s.TrafficSeriesStepSeconds,
+			"p95_duration_ms":             s.P95DurationMs,
+			"environments":                s.Environments,
 		})
 	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{

@@ -2216,6 +2216,34 @@ code, .mono {
   min-width: 100px;
 }
 
+/* ── Sparkline hover (dashboard) ─────────────────────────────────────
+   The marker and dot sit over the SVG in percent of its width, so they
+   stay round on a stretched line. The tip is portaled to <body> (cards
+   clip their overflow) and styled like the charts' tooltips. */
+.sparkline { position: relative; cursor: crosshair; }
+.sparkline--stretch { width: 100%; }
+.sparkline__marker {
+  position: absolute; top: 0; bottom: 0; width: 0;
+  border-left: 1px dashed var(--muted);
+  pointer-events: none;
+}
+.sparkline__dot {
+  position: absolute; width: 7px; height: 7px; border-radius: 50%;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 0 2px var(--surface-2);
+  pointer-events: none;
+}
+.sparkline__tip {
+  position: fixed; z-index: 1000; transform: translate(-50%, -100%);
+  padding: 6px 8px; border-radius: 6px;
+  background: var(--surface-elevated); border: 1px solid var(--border);
+  box-shadow: var(--shadow); color: var(--text);
+  font-size: 12px; white-space: nowrap; pointer-events: none;
+}
+.sparkline__tip-time { color: var(--muted); margin-bottom: 2px; }
+.sparkline__tip-value { display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+.sparkline__tip-swatch { width: 8px; height: 8px; border-radius: 2px; }
+
 /* ── EditDrawer ──────────────────────────────────────────────────────
    Overlay drawer for the admin pages' create / edit forms (Tags,
    Schemas, Maps, Metadata fields). Rendered via a portal to
