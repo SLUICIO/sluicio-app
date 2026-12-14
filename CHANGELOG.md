@@ -3,8 +3,13 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.251 — 2026-12-14
+
+- perf(integrations): read only the attribute maps' keys for an integration's attribute names, and share the answer (7ac5df2)
+
 ## v0.11.250 — 2026-12-14
 
+- release v0.11.250 - refresh internal changelog (3b30957)
 - fix(login): mark the email field as the username so password managers fill the login (de5f6e9)
 
 ## v0.11.249 — 2026-12-14
