@@ -3,8 +3,13 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.253 — 2026-12-14
+
+- feat(system-types): Apache Pulsar, scraped or over OTLP (1455ede)
+
 ## v0.11.252 — 2026-12-14
 
+- release v0.11.252 - refresh internal changelog (60981aa)
 - fix(flow): widen a column gap to fit its hop labels, and shorten a remembered hop's label (7b1e7ff)
 - perf(facets): decide the Worker facet from the stored evidence instead of a six-hourly pass over fourteen days (06dcdfa)
 - fix(rollup): roll a day that does not fit one query's memory an hour at a time, and let a failed history step wait (e0443fe)
