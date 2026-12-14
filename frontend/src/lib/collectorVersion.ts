@@ -50,3 +50,27 @@ export function versionAtLeast(version: string, min: string): boolean {
 export function isValidVersion(v: string): boolean {
   return parts(v) !== null;
 }
+
+/**
+ * The versions collectors report over OpAMP (their `service.version`),
+ * newest first with how many run each, and the oldest of them. The
+ * oldest is what generated configuration should be written for when one
+ * snippet has to work on every collector: a newer component name is
+ * refused by an older collector, not the other way round. Unreadable or
+ * missing versions are left out rather than guessed.
+ */
+export function reportedVersions(collectors: { description: Record<string, string> }[]): {
+  versions: { version: string; count: number }[];
+  oldest: string | null;
+} {
+  const counts = new Map<string, number>();
+  for (const c of collectors) {
+    const v = (c.description["service.version"] ?? "").trim().replace(/^v/, "");
+    if (!isValidVersion(v)) continue;
+    counts.set(v, (counts.get(v) ?? 0) + 1);
+  }
+  const versions = [...counts]
+    .map(([version, count]) => ({ version, count }))
+    .sort((a, b) => (versionAtLeast(a.version, b.version) ? (a.version === b.version ? 0 : -1) : 1));
+  return { versions, oldest: versions.length ? versions[versions.length - 1].version : null };
+}
