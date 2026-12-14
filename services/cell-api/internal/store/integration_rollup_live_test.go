@@ -139,6 +139,34 @@ func TestRollupLive(t *testing.T) {
 		cov[sl.Key] = RollupCoverage{Definition: def, From: start, Until: current, CompleteFrom: start}
 	}
 
+	// Rolled an hour at a time (what a roll refused for memory falls back
+	// to), the rows are those of the roll in one statement.
+	for _, sl := range slices {
+		def := RollupDefinition(sl.Services, sl.Groups)
+		if err := s.rollUpByHour(octx, hourGrain, org, sl.Key+"-h", def, sl.Services, sl.Groups, start, current); err != nil {
+			t.Fatal(err)
+		}
+		var hours, differ uint64
+		if err := conn.QueryRow(octx, `
+			SELECT count(), countIf(w != h) FROM (
+			    SELECT Hour, Environment, anyIf(v, IntegrationId = ?) AS w, anyIf(v, IntegrationId = ?) AS h
+			    FROM (
+			        SELECT Hour, Environment, IntegrationId,
+			               tuple(uniqMerge(Traces), uniqMerge(ErrorTraces), sum(Spans),
+			                     uniqMapMerge(MemberTraces), uniqMapMerge(EdgeTraces), uniqMapMerge(LinkTraces)) AS v
+			        FROM integration_hourly FINAL
+			        WHERE IntegrationId IN (?, ?)
+			        GROUP BY Hour, Environment, IntegrationId
+			    )
+			    GROUP BY Hour, Environment
+			)`, sl.Key, sl.Key+"-h", sl.Key, sl.Key+"-h").Scan(&hours, &differ); err != nil {
+			t.Fatal(err)
+		}
+		if hours < 72 || differ != 0 {
+			t.Errorf("%s rolled an hour at a time: %d of %d hour rows differ from the roll in one statement", sl.Key, differ, hours)
+		}
+	}
+
 	currentMinute := now.Truncate(time.Minute)
 	minuteCov := map[string]RollupCoverage{}
 	for _, sl := range slices {
@@ -154,6 +182,7 @@ func TestRollupLive(t *testing.T) {
 	// ones. Each window starts at its unit, where a rolled read starts:
 	// the minute (or hour) of the start is counted whole by design, and a
 	// live read from the second would leave out a trace that is in it.
+	clearedSome := 0
 	for _, w := range []struct {
 		label string
 		from  time.Time
@@ -165,7 +194,10 @@ func TestRollupLive(t *testing.T) {
 	} {
 		// Rolled reads end at the last minute rolled; the live read takes
 		// the same window.
-		compareRolled(t, s, ctx, octx, org, slices, w.label, w.from, currentMinute, w.g, cov, minuteCov)
+		clearedSome += compareRolled(t, s, ctx, octx, org, slices, w.label, w.from, currentMinute, w.g, cov, minuteCov)
+	}
+	if clearedSome == 0 {
+		t.Error("no window had errors both cleared and open: the chips' watermark case was never compared")
 	}
 
 	// The shared read answers for every covered integration (a failure
@@ -177,7 +209,7 @@ func TestRollupLive(t *testing.T) {
 		from time.Time
 	}{{hourGrain, current.Add(-48 * time.Hour)}, {minuteGrain, now.Add(-time.Hour)}} {
 		s.rolledAll = rolledAllCache{}
-		all := s.readAllRollups(octx, w.g, w.from, currentMinute, 24, true)
+		all := s.readAllRollups(octx, w.g, w.from, currentMinute, SparklineGrid(w.from, currentMinute), true)
 		for _, sl := range slices {
 			if e, ok := all[sl.Key]; !ok || e.def != cov[sl.Key].Definition || e.stat.Traces == 0 {
 				t.Errorf("%s: shared read for %s: %+v (present %v)", w.g.table, sl.Key, e, ok)
@@ -235,7 +267,7 @@ func TestRollupLive(t *testing.T) {
 		t.Error("known calls for another member list came from the rollups")
 	}
 	s.rolledAll = rolledAllCache{}
-	rolled, rest, err := s.readRollups(octx, []IntegrationSlice{partial, slices[1]}, from, now, 24)
+	rolled, rest, err := s.readRollups(octx, []IntegrationSlice{partial, slices[1]}, from, now, SparklineGrid(from, now))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,8 +299,10 @@ func TestRollupLive(t *testing.T) {
 
 // compareRolled reads the slices over [from, to] live and from the rollups
 // of grain g, with and without an environment selected, and requires the
-// same numbers.
-func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string, slices []IntegrationSlice, label string, from, now time.Time, g rollupGrain, hourCov, minuteCov map[string]RollupCoverage) {
+// same numbers. It returns 1 when the environment chips were compared
+// with a clear-errors watermark that left some errors open and some not.
+func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string, slices []IntegrationSlice, label string, from, now time.Time, g rollupGrain, hourCov, minuteCov map[string]RollupCoverage) int {
+	clearedSome := 0
 	t.Helper()
 	for _, envs := range [][]string{nil, {"production"}} {
 		rctx := octx
@@ -292,13 +326,45 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 		rollupCoverageMap.Store(nil)
 		minuteCoverageMap.Store(nil)
 		s.series, s.sliceStats, s.rolledAll = seriesCache{}, sliceStatCache{}, rolledAllCache{}
-		liveSeries, err := s.IntegrationSeries(rctx, read, from, now, 24)
+		liveSeries, err := s.IntegrationSeries(rctx, read, from, now)
 		if err != nil {
 			t.Fatal(err)
 		}
 		liveStats, err := s.SliceTraceStatsShared(rctx, read, SliceQuery{From: from, To: now})
 		if err != nil {
 			t.Fatal(err)
+		}
+		// The list's per-environment chips, read across all environments
+		// only: with no clear-errors watermark, and with one inside the
+		// window, which leaves fewer errors open than there are.
+		envQueries := []SliceQuery{{From: from, To: now}}
+		if envs == nil {
+			acked := map[string]time.Time{}
+			for _, n := range read[0].Services {
+				acked[n] = from.Add(now.Sub(from) / 2)
+			}
+			envQueries = append(envQueries, SliceQuery{From: from, To: now, AckedUntil: acked})
+		}
+		var liveEnv []map[string]map[string]SliceStat
+		for _, eq := range envQueries {
+			le, err := s.SliceTraceStatsByEnvironment(rctx, read, eq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			liveEnv = append(liveEnv, le)
+		}
+		if len(liveEnv) == 2 {
+			var open, errs uint64
+			for _, st := range liveEnv[1][read[0].Key] {
+				open, errs = open+st.OpenErrorTraces, errs+st.ErrorTraces
+			}
+			if open == 0 || open >= errs {
+				// Too few errors in this window to clear some and not
+				// others; another window compares the case.
+				envQueries, liveEnv = envQueries[:1], liveEnv[:1]
+			} else {
+				clearedSome = 1
+			}
 		}
 		liveMembers := map[string]map[string][2]uint64{}
 		liveEdges := map[string][]ServiceEdgeRow{}
@@ -321,7 +387,7 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 				t.Fatalf("%s %s: not read from the rollups", name, sl.Key)
 			}
 		}
-		rolledSeries, err := s.IntegrationSeries(rctx, read, from, now, 24)
+		rolledSeries, err := s.IntegrationSeries(rctx, read, from, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -329,10 +395,44 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 		if err != nil {
 			t.Fatal(err)
 		}
+		for i, eq := range envQueries {
+			if envs != nil {
+				break
+			}
+			s.envStats = sharedCache[map[string]SliceStat]{}
+			if _, rest, err := s.rolledStatsByEnvironment(rctx, read, from, now); err != nil || len(rest) != 0 {
+				t.Fatalf("%s: chips not read from the rollups (left %d, err %v)", name, len(rest), err)
+			}
+			rolledEnv, err := s.SliceTraceStatsByEnvironmentShared(rctx, read, eq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, sl := range read {
+				l, r := liveEnv[i][sl.Key], rolledEnv[sl.Key]
+				if len(l) < 2 || len(r) != len(l) {
+					t.Errorf("%s %s (acks %v): environments %v from rollups, %v from spans", name, sl.Key, eq.AckedUntil, r, l)
+					continue
+				}
+				for env, ls := range l {
+					rs := r[env]
+					if !within(int(rs.Traces), int(ls.Traces), 0.03) || !within(int(rs.ErrorTraces), int(ls.ErrorTraces), 0.05) {
+						t.Errorf("%s %s %s (acks %v): chip %+v from rollups, %+v from spans", name, sl.Key, env, eq.AckedUntil, rs, ls)
+					}
+					if eq.AckedUntil == nil && !within(int(rs.OpenErrorTraces), int(ls.OpenErrorTraces), 0.05) || eq.AckedUntil != nil && rs.OpenErrorTraces != ls.OpenErrorTraces {
+						t.Errorf("%s %s %s (acks %v): open errors %d from rollups, %d from spans", name, sl.Key, env, eq.AckedUntil, rs.OpenErrorTraces, ls.OpenErrorTraces)
+					}
+				}
+			}
+		}
 		for _, sl := range read {
 			l, r := liveSeries[sl.Key], rolledSeries[sl.Key]
 			if sum(l.Series) == 0 || !within(sum(r.Series), sum(l.Series), 0.03) {
 				t.Errorf("%s %s: sparkline totals %d from rollups, %d from spans", name, sl.Key, sum(r.Series), sum(l.Series))
+			}
+			// The dashboard names a bucket by its time: both reads put
+			// their buckets at the same times.
+			if l.Grid != r.Grid || len(l.Series) != l.Grid.N || len(r.Series) != r.Grid.N {
+				t.Errorf("%s %s: buckets %+v (%d) from rollups, %+v (%d) from spans", name, sl.Key, r.Grid, len(r.Series), l.Grid, len(l.Series))
 			}
 			if l.Samples != r.Samples {
 				t.Errorf("%s %s: p95 over %d spans from rollups, %d from spans", name, sl.Key, r.Samples, l.Samples)
@@ -378,7 +478,7 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 			}
 		}
 	}
-
+	return clearedSome
 }
 
 func sum(xs []int) int {
@@ -478,11 +578,11 @@ func hammerRollups(t *testing.T, addr, db, org string, slices []IntegrationSlice
 	SetMinuteRollupCoverage(minuteCov)
 	reads := []func(context.Context) error{
 		func(ctx context.Context) error {
-			_, err := s.readAllRollupsOnce(ctx, hourGrain, hourCov, now.Add(-48*time.Hour).Truncate(time.Hour), now, 24)
+			_, err := s.readAllRollupsOnce(ctx, hourGrain, hourCov, now.Add(-48*time.Hour).Truncate(time.Hour), now, SparklineGrid(now.Add(-48*time.Hour), now))
 			return err
 		},
 		func(ctx context.Context) error {
-			_, err := s.readAllRollupsOnce(ctx, minuteGrain, minuteCov, now.Add(-time.Hour).Truncate(time.Minute), now, 24)
+			_, err := s.readAllRollupsOnce(ctx, minuteGrain, minuteCov, now.Add(-time.Hour).Truncate(time.Minute), now, SparklineGrid(now.Add(-time.Hour), now))
 			return err
 		},
 		func(ctx context.Context) error {
@@ -499,6 +599,14 @@ func hammerRollups(t *testing.T, addr, db, org string, slices []IntegrationSlice
 		},
 		func(ctx context.Context) error {
 			_, _, err := s.KnownEdges(ctx, slices[0])
+			return err
+		},
+		func(ctx context.Context) error {
+			_, _, err := s.rolledStatsByEnvironment(ctx, slices, now.Add(-48*time.Hour), now)
+			return err
+		},
+		func(ctx context.Context) error {
+			_, _, err := s.rolledStatsByEnvironment(ctx, slices, now.Add(-6*time.Hour), now)
 			return err
 		},
 		func(ctx context.Context) error {

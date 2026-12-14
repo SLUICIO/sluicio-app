@@ -12,7 +12,7 @@
 // health checks is firing, with an "unhealthy" badge. Raw trace errors don't
 // colour nodes or edges — they're visible on the Errors page, not here.
 
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import ReactFlow, {
   Background,
   BackgroundVariant,
@@ -35,7 +35,7 @@ import type {
   ServiceStatus,
   TraceNodeState,
 } from "../api/types";
-import { formatNumber, formatRelative } from "../lib/format";
+import { formatDateTime, formatNumber, formatRelative } from "../lib/format";
 import { traceNodeVisual } from "../lib/traceNodeVisual";
 
 interface Props {
@@ -76,6 +76,12 @@ const MAX_NAME_LINES = 2;
 // measured (see maxNameLines).
 const NAME_CHARS_PER_LINE = 24;
 const COL_GAP = 80;
+// What an edge label needs between two columns besides its own text: the
+// label's background padding and a stub of line on either side, with the
+// arrowhead on one of them, so a label never runs under a box.
+const LABEL_CLEARANCE = 2 * 4 + 2 * 18;
+// The size of an edge label's text.
+const EDGE_LABEL_PX = 11;
 const ROW_GAP = 28;
 
 // ── Custom node ─────────────────────────────────────────────────────
@@ -318,11 +324,19 @@ export function edgeDash(e: FlowEdge): string | undefined {
 
 // edgeLabel prefers the bridging map name (the data transformation on
 // the hop), then the call count; a remembered call has no count in the
-// window, so it says when it was last made instead.
+// window, so it says when it was last made instead, as briefly as the
+// dotted line allows (edgeTitle has the rest).
 export function edgeLabel(e: FlowEdge, mapName?: string): string | undefined {
   if (mapName) return `⇄ ${mapName}`;
-  if (e.remembered) return e.last_seen_at ? `seen ${formatRelative(e.last_seen_at)}` : undefined;
+  if (e.remembered) return e.last_seen_at ? formatRelative(e.last_seen_at) : undefined;
   return e.call_count > 1 ? formatNumber(e.call_count) : undefined;
+}
+
+// edgeTitle is the tooltip of a remembered hop's label: the time it was
+// last seen in full, and why the line is dotted.
+export function edgeTitle(e: FlowEdge): string | undefined {
+  if (!e.remembered || !e.last_seen_at) return undefined;
+  return `Last seen ${formatDateTime(e.last_seen_at)}. Nothing crossed it in the time range shown.`;
 }
 
 // isBackEdge says whether a hop runs to a service the layout placed in
@@ -361,7 +375,11 @@ export function runsBehindBox(
 }
 
 // ── Layout ──────────────────────────────────────────────────────────
-export function layout(nodes: FlowNode[], edges: FlowEdge[], nodeH: number) {
+// labelWidth, when given, is the rendered width of a hop's label; the gap
+// between two columns widens to fit the widest label on a hop between
+// them (LABEL_CLEARANCE), and stays COL_GAP otherwise. A fixed gap put
+// "seen 59 min ago", or a long map name, under the boxes either side.
+export function layout(nodes: FlowNode[], edges: FlowEdge[], nodeH: number, labelWidth?: (e: FlowEdge) => number) {
   if (nodes.length === 0) return new Map<string, { x: number; y: number }>();
 
   // Columns follow the calls, so a cycle has to be broken somewhere, and
@@ -427,13 +445,29 @@ export function layout(nodes: FlowNode[], edges: FlowEdge[], nodeH: number) {
   });
   const innerHeight = Math.max(nodeH, maxCol * nodeH + (maxCol - 1) * ROW_GAP);
 
+  // Only hops between neighbouring columns put their label in a gap; a
+  // longer hop's label sits over the columns it passes, and a loop's
+  // under the row.
+  const gaps: number[] = [];
+  if (labelWidth) {
+    for (const e of edges) {
+      const ds = depths.get(e.source);
+      const dt = depths.get(e.target);
+      if (ds === undefined || dt !== ds + 1) continue;
+      const w = labelWidth(e);
+      if (w > 0) gaps[ds] = Math.max(gaps[ds] ?? COL_GAP, Math.ceil(w + LABEL_CLEARANCE));
+    }
+  }
+  const xOf: number[] = [0];
+  for (let d = 1; d <= maxDepth; d++) xOf[d] = xOf[d - 1] + NODE_W + (gaps[d - 1] ?? COL_GAP);
+
   const pos = new Map<string, { x: number; y: number }>();
   columns.forEach((services, d) => {
     const colH = services.length * nodeH + (services.length - 1) * ROW_GAP;
     const startY = (innerHeight - colH) / 2;
     services.forEach((s, i) => {
       pos.set(s, {
-        x: d * (NODE_W + COL_GAP),
+        x: xOf[d],
         y: startY + i * (nodeH + ROW_GAP),
       });
     });
@@ -483,11 +517,6 @@ function Inner({
   );
   const nodeH = (hasSchemas ? NODE_H_SCHEMA : NODE_H) + (nameLines - 1) * NAME_LINE_H;
 
-  const positions = useMemo(
-    () => layout(rawNodes, rawEdges, nodeH),
-    [rawNodes, rawEdges, nodeH],
-  );
-
   // Per-service produced ("out") / consumed ("in") schema name sets, so
   // a hop A→B can be labeled with a map whose from-schema A produces and
   // to-schema B consumes — "schema 1 → map x → schema 2" on the wire.
@@ -522,6 +551,22 @@ function Inner({
     }
     return byEdge;
   }, [maps, rawEdges, outBySvc, inBySvc]);
+
+  // Labels are measured in their own font, again once the web font has
+  // loaded, so the columns open exactly as wide as the labels need.
+  const positions = useMemo(() => {
+    const regular = canvasMeasure(`400 ${EDGE_LABEL_PX}px`);
+    const bold = canvasMeasure(`600 ${EDGE_LABEL_PX}px`);
+    const labelWidth = (e: FlowEdge) => {
+      const mapName = mapForEdge.get(`${e.source}|${e.target}`);
+      const text = edgeLabel(e, mapName);
+      if (!text) return 0;
+      const measure = mapName ? bold : regular;
+      return measure ? measure(text) : text.length * EDGE_LABEL_PX * 0.6;
+    };
+    return layout(rawNodes, rawEdges, nodeH, labelWidth);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rawNodes, rawEdges, nodeH, mapForEdge, fontsReady]);
 
   const nodes: Node<ServiceNodeData>[] = useMemo(
     () =>
@@ -570,10 +615,10 @@ function Inner({
           // them.
           ...(back ? { pathOptions: { offset: 28 } } : {}),
           animated: isPath,
-          label: edgeLabel(e, mapName),
+          label: labelWithTitle(edgeLabel(e, mapName), mapName ? undefined : edgeTitle(e)),
           labelStyle: {
             fill: mapName ? "var(--primary-ink)" : "var(--muted)",
-            fontSize: 11,
+            fontSize: EDGE_LABEL_PX,
             fontWeight: mapName ? 600 : 400,
           },
           labelBgStyle: { fill: mapName ? "var(--primary-soft)" : "var(--surface)" },
@@ -698,15 +743,29 @@ function estimateWidth(s: string): number {
   return s.length * (NAME_WIDTH / NAME_CHARS_PER_LINE);
 }
 
-// canvasMeasure measures text in the node name's own font, or returns
-// undefined where there is no 2D canvas.
-function canvasMeasure(): ((s: string) => number) | undefined {
+// canvasMeasure measures text in the page's font at the given weight and
+// size (the node name's by default), or returns undefined where there is
+// no 2D canvas.
+function canvasMeasure(font = "600 14px"): ((s: string) => number) | undefined {
   try {
     const ctx = document.createElement("canvas").getContext("2d");
     if (!ctx) return undefined;
-    ctx.font = `600 14px ${getComputedStyle(document.body).fontFamily}`;
+    ctx.font = `${font} ${getComputedStyle(document.body).fontFamily}`;
     return (s) => ctx.measureText(s).width;
   } catch {
     return undefined;
   }
+}
+
+// labelWithTitle gives an edge label a tooltip. React Flow draws the label
+// inside an SVG <text>, where a <title> child is the tooltip and does not
+// count towards the width the label's background is sized to.
+function labelWithTitle(text: string | undefined, title: string | undefined): ReactNode {
+  if (!text || !title) return text;
+  return (
+    <>
+      <title>{title}</title>
+      {text}
+    </>
+  );
 }

@@ -132,10 +132,14 @@ var envStatusOrder = map[string]int{"unhealthy": 0, "errors": 1, "ok": 2, "quiet
 // firing for it, with the integration's own rules for the rest: open
 // error traces colour a slice only, and member checks speak for it as
 // they do across all environments (they know no environment).
+//
+// shared is for the list: its numbers come from the rollups and are
+// shared between readers like the rows beside them. The integration's own
+// page and the state export read them fresh from spans.
 func (h *Handlers) fillEnvironmentStatuses(
 	ctx context.Context, summaries []IntegrationSummary, slices []store.IntegrationSlice,
 	firingByEnv map[uuid.UUID]map[string]bool, memberFiringBy map[uuid.UUID]alerting.ServiceFiring,
-	sliceBy map[uuid.UUID]bool, tr TimeRange, acks map[string]erroracks.Ack,
+	sliceBy map[uuid.UUID]bool, tr TimeRange, acks map[string]erroracks.Ack, shared bool,
 ) {
 	acked := make(map[string]time.Time, len(acks))
 	for name, a := range acks {
@@ -144,7 +148,12 @@ func (h *Handlers) fillEnvironmentStatuses(
 	byEnv := map[string]map[string]store.SliceStat{}
 	if len(slices) > 0 {
 		var err error
-		byEnv, err = h.Store.SliceTraceStatsByEnvironment(ctx, slices, store.SliceQuery{From: tr.From, To: tr.To, AckedUntil: acked})
+		q := store.SliceQuery{From: tr.From, To: tr.To, AckedUntil: acked}
+		if shared {
+			byEnv, err = h.Store.SliceTraceStatsByEnvironmentShared(ctx, slices, q)
+		} else {
+			byEnv, err = h.Store.SliceTraceStatsByEnvironment(ctx, slices, q)
+		}
 		if err != nil {
 			h.Logger.Warn("integration environment stats failed", "err", err)
 			return

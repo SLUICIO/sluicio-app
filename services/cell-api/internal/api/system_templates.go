@@ -309,6 +309,42 @@ var monitoringTemplates = []monitoringTemplate{
 		},
 	},
 	{
+		// Grounded in what a Pulsar 5.0.1 broker sent both ways it exports
+		// metrics (testdata/pulsar-5.0.1.txt). A broker is either scraped
+		// (pulsar_* from /metrics/) or exports OTLP itself (pulsar.broker.*),
+		// and the two name every metric differently. They are two types
+		// rather than one holding both sets, because a check on the scheme a
+		// broker does not use finds no data and wears the "no data" warning
+		// forever. Each detects on its own broker prefix only, so a Pulsar
+		// client (pulsar.client.*) or proxy is not taken for a broker.
+		//
+		// Backlog age reads -1 until the broker can date the oldest unread
+		// message; preciseTimeBasedBacklogQuotaCheck=true makes it exact. The
+		// eviction counters are typed gauge on /metrics/ but only ever rise,
+		// so the delta is still the number of evictions.
+		Kind: "pulsar", Label: "Apache Pulsar", System: true,
+		DetectPrefixes: []string{"pulsar_broker_"},
+		Checks: []systemCheck{
+			{Name: "Pulsar backlog", Description: "Unread messages are building up on a topic: its subscriptions are consuming slower than producers publish, or not at all.", Metric: "pulsar_msg_backlog", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 10000, SplitBy: "topic", Severity: alerting.SeverityWarning, Unit: "msgs", Display: true},
+			{Name: "Pulsar backlog age", Description: "The oldest unread message on a topic is more than 10 minutes old, so something downstream has stopped consuming. Reads -1 (never fires) until the broker can date it: set preciseTimeBasedBacklogQuotaCheck=true.", Metric: "pulsar_storage_backlog_age_seconds", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 600, SplitBy: "topic", Severity: alerting.SeverityWarning, Unit: "s", Display: true},
+			{Name: "Pulsar consumer blocked", Description: "A subscription's consumer hit its unacknowledged-message limit, so the broker stopped delivering to it until it acknowledges.", Metric: "pulsar_subscription_blocked_on_unacked_messages", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 0, SplitBy: "subscription", Severity: alerting.SeverityWarning},
+			{Name: "Pulsar backlog evicted", Description: "A topic exceeded its backlog quota and the consumer_backlog_eviction policy deleted messages no subscription had read.", Metric: "pulsar_storage_backlog_quota_exceeded_evictions_total", Agg: alerting.AggIncrease, Op: alerting.OpGT, Threshold: 0, SplitBy: "topic", Severity: alerting.SeverityCritical, Unit: "evictions"},
+		},
+	},
+	{
+		// The same four failures under the broker's OpenTelemetry names (see
+		// "pulsar" above). There is no per-topic message backlog in this
+		// scheme; the managed ledger is the topic's storage and carries it.
+		Kind: "pulsar-otel", Label: "Apache Pulsar (OpenTelemetry)", System: true,
+		DetectPrefixes: []string{"pulsar.broker."},
+		Checks: []systemCheck{
+			{Name: "Pulsar backlog", Description: "Unread messages are building up on a topic: its subscriptions are consuming slower than producers publish, or not at all.", Metric: "pulsar.broker.managed_ledger.backlog.count", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 10000, SplitBy: "pulsar.managed_ledger.name", Severity: alerting.SeverityWarning, Unit: "msgs", Display: true},
+			{Name: "Pulsar backlog age", Description: "The oldest unread message on a topic is more than 10 minutes old, so something downstream has stopped consuming. Reads -1 (never fires) until the broker can date it: set preciseTimeBasedBacklogQuotaCheck=true.", Metric: "pulsar.broker.topic.storage.backlog.age", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 600, SplitBy: "pulsar.topic", Severity: alerting.SeverityWarning, Unit: "s", Display: true},
+			{Name: "Pulsar consumer blocked", Description: "A subscription's consumer hit its unacknowledged-message limit, so the broker stopped delivering to it until it acknowledges.", Metric: "pulsar.broker.consumer.blocked", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 0, SplitBy: "pulsar.subscription.name", Severity: alerting.SeverityWarning},
+			{Name: "Pulsar backlog evicted", Description: "A topic exceeded its backlog quota and the consumer_backlog_eviction policy deleted messages no subscription had read.", Metric: "pulsar.broker.topic.storage.backlog.quota.eviction.count", Agg: alerting.AggIncrease, Op: alerting.OpGT, Threshold: 0, SplitBy: "pulsar.topic", Severity: alerting.SeverityCritical, Unit: "evictions"},
+		},
+	},
+	{
 		// Best-effort — Debezium exposes these via JMX (OTel jmx receiver or
 		// prometheus jmx_exporter with Debezium's documented config); exported
 		// names vary by setup, so verify against what your pipeline emits.

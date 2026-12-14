@@ -29,16 +29,56 @@ func TestSeriesCache(t *testing.T) {
 	}
 }
 
-// Buckets split the window evenly and start on a whole width from the
-// epoch, as toStartOfInterval does.
-func TestSeriesBuckets(t *testing.T) {
+// A sparkline's buckets fall on round times, a minute or five apart below
+// a day and whole hours from there, whole units of the rollup each window
+// reads, so the dashboard can name the bucket under the pointer.
+func TestSparklineGrid(t *testing.T) {
 	to := time.Date(2026, 12, 4, 21, 7, 13, 0, time.UTC)
-	step, start := seriesBuckets(to.Add(-time.Hour), to, 24)
-	if step != 150 || start%150 != 0 || start > to.Add(-time.Hour).Unix() || to.Add(-time.Hour).Unix()-start >= 150 {
-		t.Errorf("1h: step %d, start %d", step, start)
+	for _, c := range []struct {
+		window time.Duration
+		step   time.Duration
+		start  time.Time
+		n      int
+	}{
+		{5 * time.Minute, time.Minute, time.Date(2026, 12, 4, 21, 2, 0, 0, time.UTC), 6},
+		{15 * time.Minute, time.Minute, time.Date(2026, 12, 4, 20, 52, 0, 0, time.UTC), 16},
+		{30 * time.Minute, time.Minute, time.Date(2026, 12, 4, 20, 37, 0, 0, time.UTC), 31},
+		{time.Hour, 5 * time.Minute, time.Date(2026, 12, 4, 20, 5, 0, 0, time.UTC), 13},
+		{12 * time.Hour, 5 * time.Minute, time.Date(2026, 12, 4, 9, 5, 0, 0, time.UTC), 145},
+		{24 * time.Hour, time.Hour, time.Date(2026, 12, 3, 21, 0, 0, 0, time.UTC), 25},
+		{48 * time.Hour, time.Hour, time.Date(2026, 12, 2, 21, 0, 0, 0, time.UTC), 49},
+		{7 * 24 * time.Hour, 6 * time.Hour, time.Date(2026, 11, 27, 18, 0, 0, 0, time.UTC), 29},
+		{30 * 24 * time.Hour, 6 * time.Hour, time.Date(2026, 11, 4, 18, 0, 0, 0, time.UTC), 121},
+	} {
+		g := SparklineGrid(to.Add(-c.window), to)
+		if g.Step != c.step || !g.Start.Equal(c.start) || g.N != c.n {
+			t.Errorf("%s: step %s from %s, %d buckets; want %s from %s, %d", c.window, g.Step, g.Start, g.N, c.step, c.start, c.n)
+		}
+		if g.Start.After(to.Add(-c.window)) || !g.Start.Add(time.Duration(g.N)*g.Step).After(to) {
+			t.Errorf("%s: buckets %s + %d x %s do not cover the window", c.window, g.Start, g.N, g.Step)
+		}
+		if grain, ok := grainFor(c.window); ok && g.Step%grain.unit != 0 {
+			t.Errorf("%s: step %s is not whole %s rollup units", c.window, g.Step, grain.unit)
+		}
 	}
-	if step, _ := seriesBuckets(to.Add(-10*time.Second), to, 24); step != 1 {
-		t.Errorf("a window shorter than its buckets: step %d, want 1", step)
+	// A window ending on a bucket's start has no empty bucket after it.
+	if g := SparklineGrid(to.Truncate(time.Hour).Add(-time.Hour), to.Truncate(time.Hour)); g.N != 12 {
+		t.Errorf("a whole hour: %d buckets, want 12", g.N)
+	}
+	g := SparklineGrid(to.Add(-time.Hour), to)
+	for _, c := range []struct {
+		at   time.Time
+		want int
+	}{
+		{g.Start.Add(-time.Minute), 0},
+		{g.Start.Add(4 * time.Minute), 0},
+		{g.Start.Add(5 * time.Minute), 1},
+		{to, 12},
+		{to.Add(time.Hour), 12},
+	} {
+		if got := g.index(c.at); got != c.want {
+			t.Errorf("index(%s) = %d, want %d", c.at.Format("15:04"), got, c.want)
+		}
 	}
 }
 

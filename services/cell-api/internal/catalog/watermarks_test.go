@@ -34,15 +34,15 @@ func TestRestartCarriesOnFromStoredMarks(t *testing.T) {
 	now := time.Now().UTC()
 	stored := memMarks{
 		markDiscovery: now.Add(-time.Minute), markFullDiscovery: now.Add(-time.Hour),
-		markAttrs: now.Add(-time.Minute), markFacets: now.Add(-5 * time.Minute), markFullFacets: now.Add(-time.Hour),
+		markAttrs: now.Add(-time.Minute), markFacets: now.Add(-5 * time.Minute),
 	}
 	r := &Reconciler{window: 90 * 24 * time.Hour, Watermarks: stored, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	r.loadMarks(context.Background())
 	if from, full := r.discoveryFrom(now); full || !from.Equal(now.Add(-time.Minute-discoveryOverlap)) {
 		t.Errorf("discovery after a restart from %s full=%v, want the stored mark minus the overlap", from, full)
 	}
-	if from, partial := r.facetFrom(now, 14*24*time.Hour); !partial || !from.Equal(now.Add(-5*time.Minute-discoveryOverlap)) {
-		t.Errorf("facet pass after a restart from %s partial=%v, want the stored mark minus the overlap", from, partial)
+	if from := r.facetFrom(now, 14*24*time.Hour); !from.Equal(now.Add(-5*time.Minute - discoveryOverlap)) {
+		t.Errorf("facet pass after a restart from %s, want the stored mark minus the overlap", from)
 	}
 	if r.attrDue(now) {
 		t.Error("attribute snapshot due a minute after the stored one")

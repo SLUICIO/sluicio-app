@@ -56,10 +56,15 @@ type IntegrationSummary struct {
 	// integrations with no completion rule.
 	DelayedTraceCount uint64 `json:"delayed_trace_count"`
 	// TrafficSeries is the per-integration traffic sparkline: distinct
-	// trace counts bucketed evenly across the window. Only populated when
-	// the caller passes ?series=1 (the dashboard); omitted otherwise. A
-	// quiet integration returns all-zeros (a flat line), never fake data.
+	// trace counts per bucket of the window. Only populated when the caller
+	// passes ?series=1 (the dashboard); omitted otherwise. A quiet
+	// integration returns all-zeros (a flat line), never fake data.
 	TrafficSeries []int `json:"traffic_series,omitempty"`
+	// TrafficSeriesStart and TrafficSeriesStepSeconds place the buckets in
+	// time, so the dashboard can name the one under the pointer: bucket i
+	// starts at start + i*step. The first and last are cut by the window.
+	TrafficSeriesStart       *time.Time `json:"traffic_series_start,omitempty"`
+	TrafficSeriesStepSeconds int        `json:"traffic_series_step_seconds,omitempty"`
 	// P95DurationMs is the integration's 95th-percentile span duration in
 	// the window, alongside the series (?series=1). Absent when no span
 	// was timed.

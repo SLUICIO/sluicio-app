@@ -51,6 +51,20 @@ describe("email-first sign-in", () => {
 
   const typeEmail = (v: string) => fireEvent.change(screen.getByLabelText("Email"), { target: { value: v } });
 
+  // A password manager recognises a login by its username and password
+  // fields; an email address marked "email" is read as a contact field
+  // and the saved login is not offered (issue #48).
+  it("marks the sign-in fields as a username and a current password", () => {
+    render(<Login onSuccess={async () => {}} />);
+    const email = screen.getByLabelText("Email");
+    const password = screen.getByLabelText("Password");
+    expect(email.getAttribute("autocomplete")).toBe("username");
+    expect(email.getAttribute("name")).toBe("username");
+    expect(password.getAttribute("autocomplete")).toBe("current-password");
+    expect(password.getAttribute("name")).toBe("password");
+    expect(email.closest("form")).toBe(password.closest("form"));
+  });
+
   it("sends an address in an SSO domain to its provider instead of asking for a password", async () => {
     render(<Login onSuccess={async () => {}} />);
     expect(screen.getByLabelText("Password")).toBeTruthy();

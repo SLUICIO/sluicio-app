@@ -840,6 +840,10 @@ export interface Integration {
   // across the window. Only present when the list is requested with
   // ?series=1 (the dashboard). All-zeros for a quiet integration.
   traffic_series?: number[];
+  // Where traffic_series' buckets fall: bucket i starts at
+  // traffic_series_start + i * traffic_series_step_seconds.
+  traffic_series_start?: string;
+  traffic_series_step_seconds?: number;
   /** 95th-percentile span duration in the window, with ?series=1.
    *  Absent when no span was timed. */
   p95_duration_ms?: number;
@@ -1080,6 +1084,8 @@ export interface IntegrationStats {
   error_trace_count?: number;
   delayed_trace_count?: number;
   traffic_series?: number[];
+  traffic_series_start?: string;
+  traffic_series_step_seconds?: number;
   p95_duration_ms?: number;
   environments?: EnvironmentStatus[];
 }

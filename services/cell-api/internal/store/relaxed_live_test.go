@@ -140,6 +140,15 @@ func TestRelaxedMemberConditionsLive(t *testing.T) {
 	if len(cat) != 1 || cat[0].MetricName != metric {
 		t.Errorf("the member's metric belongs in the integration's catalog: %+v", cat)
 	}
+	// Whether a quiet integration carried metrics reads the same rows as
+	// its catalog: the member's point through the relaxed group, none
+	// where the conditions exclude every point.
+	if found, err := s.AnyMetricPoint(ctx, MetricCatalogParams{ServiceIn: []string{svc}, From: from, To: to, AttrGroups: member(false)}); err != nil || !found {
+		t.Errorf("any metric point through the relaxed group: %v (%v), want true", found, err)
+	}
+	if found, err := s.AnyMetricPoint(ctx, MetricCatalogParams{ServiceIn: []string{svc}, From: from, To: to, AttrGroups: member(true)}); err != nil || found {
+		t.Errorf("any metric point, split only: %v (%v), want false", found, err)
+	}
 	// For everyone, a shared service split by a key its points carry: the
 	// f1 point, and the unsplit point, which belongs to every integration
 	// on the service; never the f2 point.

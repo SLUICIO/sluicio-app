@@ -61,21 +61,24 @@ func TestDiscoveryNeverReadsPastTheWindow(t *testing.T) {
 	}
 }
 
-// The facet pass profiled fourteen days every 15 minutes. Between full
-// passes it now profiles only what arrived since the previous one.
-func TestFacetPassIsPartialBetweenFullPasses(t *testing.T) {
+// The facet pass profiled fourteen days every 15 minutes, then every six
+// hours. Only the first pass profiles the evidence window now; every
+// later one reads what arrived since the previous, however long ago the
+// first was, and never more than the evidence window.
+func TestFacetPassReadsOnlyWhatArrivedAfterTheFirst(t *testing.T) {
 	now := time.Now()
 	evidence := 14 * 24 * time.Hour
 	r := &Reconciler{}
-	if from, partial := r.facetFrom(now, evidence); partial || !from.Equal(now.Add(-evidence)) {
-		t.Fatalf("first pass from %s partial=%v, want the whole evidence window", from, partial)
+	if from := r.facetFrom(now, evidence); !from.Equal(now.Add(-evidence)) {
+		t.Fatalf("first pass from %s, want the whole evidence window", from)
 	}
-	r.lastFacetPass, r.lastFullFacetPass = now, now
-	from, partial := r.facetFrom(now.Add(15*time.Minute), evidence)
-	if !partial || !from.Equal(now.Add(-discoveryOverlap)) {
-		t.Fatalf("next pass from %s partial=%v, want since the previous pass", from, partial)
+	r.lastFacetPass = now
+	for _, later := range []time.Duration{15 * time.Minute, 6 * time.Hour, 3 * 24 * time.Hour} {
+		if from := r.facetFrom(now.Add(later), evidence); !from.Equal(now.Add(-discoveryOverlap)) {
+			t.Errorf("%s later: from %s, want since the previous pass", later, from)
+		}
 	}
-	if _, partial := r.facetFrom(now.Add(6*time.Hour), evidence); partial {
-		t.Error("no full pass after six hours: absence-based facets would never be decided")
+	if from := r.facetFrom(now.Add(30*24*time.Hour), evidence); !from.Equal(now.Add(30*24*time.Hour - evidence)) {
+		t.Errorf("a month later: from %s, want no more than the evidence window", from)
 	}
 }

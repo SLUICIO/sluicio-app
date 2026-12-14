@@ -80,7 +80,7 @@ type Reconciler struct {
 	// the API layer (the registry, the facet mappings, the profile
 	// query) and catalog must not depend on it — the same shape as
 	// OnServiceDiscovered.
-	DetectFacets func(ctx context.Context, orgID uuid.UUID, services []string, from, to time.Time, partial bool) map[string][]string
+	DetectFacets func(ctx context.Context, orgID uuid.UUID, services []string, from, to time.Time) map[string][]string
 	// DetectIntegrationFacets, when set, classifies each INTEGRATION over
 	// its own slice of its members' traffic and returns integration id →
 	// facet slugs.
@@ -95,7 +95,7 @@ type Reconciler struct {
 	// The hook resolves its own scopes (members + attribute predicate)
 	// because that is integration matcher logic the API layer already
 	// owns; catalog only supplies the window and stores the answer.
-	DetectIntegrationFacets func(ctx context.Context, orgID uuid.UUID, from, to time.Time, partial bool) map[uuid.UUID][]string
+	DetectIntegrationFacets func(ctx context.Context, orgID uuid.UUID, from, to time.Time) map[uuid.UUID][]string
 	// FacetEvidenceWindow caps how far back a detection pass PROFILES.
 	// It is not the expiry rule, and the two must not be the same
 	// number (issue #26).
@@ -123,18 +123,20 @@ type Reconciler struct {
 	// classification does not change by the second.
 	FacetInterval time.Duration
 
-	// lastFacetPass gates the cadence above. Guarded by slowMu.
-	lastFacetPass time.Time
-
-	// FullFacetEvery is how often the facet pass profiles the whole
-	// evidence window; the passes between profile only what arrived since
-	// the previous one. Stored facets accumulate (a pass bumps the ones it
+	// lastFacetPass gates the cadence above, and is where the next pass
+	// starts reading. Guarded by slowMu.
+	//
+	// Only the first pass (no stored mark) profiles the whole evidence
+	// window; every pass after it profiles what arrived since the
+	// previous one. Stored facets accumulate (a pass bumps the ones it
 	// sees and never removes the ones it does not), so presence found in
-	// a short window is as good as presence found in fourteen days. It
-	// used to profile the fourteen days every 15 minutes: about 177 GiB
-	// read an hour on a 6M-span cell, in bursts.
-	FullFacetEvery    time.Duration
-	lastFullFacetPass time.Time
+	// a short window is as good as presence found in fourteen days, and
+	// absence is checked against the stored evidence when read
+	// (servicetypes.WithoutContradicted). The pass used to profile the
+	// fourteen days every 15 minutes (about 177 GiB an hour on a 6M-span
+	// cell), then every six hours (65 GiB in two minutes on one cell,
+	// over the per-query memory ceiling for a busy integration).
+	lastFacetPass time.Time
 
 	// AttrInterval is how often the resource-attribute snapshot runs,
 	// and AttrWindow how far back it looks.
@@ -561,21 +563,18 @@ func facetWindows(profile, retention time.Duration) (scan, expiry time.Duration)
 	return profile, retention
 }
 
-// facetFrom returns where this facet pass starts reading and whether it
-// is partial (only what arrived since the previous pass).
-func (r *Reconciler) facetFrom(now time.Time, evidence time.Duration) (time.Time, bool) {
-	every := r.FullFacetEvery
-	if every <= 0 {
-		every = 6 * time.Hour
+// facetFrom returns where this facet pass starts reading: the whole
+// evidence window for the first pass, what arrived since the previous
+// one after that.
+func (r *Reconciler) facetFrom(now time.Time, evidence time.Duration) time.Time {
+	wide := now.Add(-evidence)
+	if r.lastFacetPass.IsZero() {
+		return wide
 	}
-	if r.lastFacetPass.IsZero() || r.lastFullFacetPass.IsZero() || now.Sub(r.lastFullFacetPass) >= every {
-		return now.Add(-evidence), false
+	if from := r.lastFacetPass.Add(-discoveryOverlap); from.After(wide) {
+		return from
 	}
-	from := r.lastFacetPass.Add(-discoveryOverlap)
-	if wide := now.Add(-evidence); from.Before(wide) {
-		from = wide
-	}
-	return from, true
+	return wide
 }
 
 // detectFacets refreshes the persisted classification for every service.
@@ -603,18 +602,14 @@ func (r *Reconciler) detectFacets(ctx context.Context, serviceNames []string, no
 	}
 	evidence, retain := facetWindows(r.FacetEvidenceWindow, retention)
 
-	// A full pass looks back over the whole evidence window, not over the
-	// reconcile window: a monthly flow has to be visible to the thing
-	// that decides whether it is still classified. The passes between
-	// read only what arrived since the previous one.
-	from, partial := r.facetFrom(now, evidence)
-	detected := r.DetectFacets(ctx, r.orgID, serviceNames, from, now, partial)
+	// The first pass looks back over the whole evidence window, not over
+	// the reconcile window: a monthly flow has to be classified before it
+	// next runs. The passes after it read only what arrived since the
+	// previous one.
+	from := r.facetFrom(now, evidence)
+	detected := r.DetectFacets(ctx, r.orgID, serviceNames, from, now)
 	r.lastFacetPass = now
 	r.saveMark(ctx, markFacets, now)
-	if !partial {
-		r.lastFullFacetPass = now
-		r.saveMark(ctx, markFullFacets, now)
-	}
 
 	for svc, slugs := range detected {
 		if len(slugs) == 0 {
@@ -629,7 +624,7 @@ func (r *Reconciler) detectFacets(ctx context.Context, serviceNames []string, no
 	// different work in each, and the attribute matchers are what say
 	// which part is which.
 	if r.DetectIntegrationFacets != nil {
-		for id, slugs := range r.DetectIntegrationFacets(ctx, r.orgID, from, now, partial) {
+		for id, slugs := range r.DetectIntegrationFacets(ctx, r.orgID, from, now) {
 			if len(slugs) == 0 {
 				continue
 			}
