@@ -128,7 +128,7 @@ func (h *Handlers) IntegrationStates(ctx context.Context, orgID uuid.UUID, healt
 		firingByEnv = map[uuid.UUID]map[string]bool{}
 	}
 	h.fillEnvironmentStatuses(ctx, envSummaries, slices, firingByEnv, memberFiringBy, sliceBy,
-		TimeRange{From: healthFrom, To: healthTo}, acks)
+		TimeRange{From: healthFrom, To: healthTo}, acks, false)
 	envStatus := map[uuid.UUID]map[string]string{}
 	for _, s := range envSummaries {
 		if len(s.Environments) == 0 || (len(s.Environments) == 1 && s.Environments[0].Environment == "") {

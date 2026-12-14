@@ -249,16 +249,7 @@ func (c *sliceStatCache) store(key string, stat SliceStat, ttl time.Duration, no
 func (s *Store) SliceTraceStatsShared(ctx context.Context, slices []IntegrationSlice, q SliceQuery) (map[string]SliceStat, error) {
 	now := time.Now()
 	window := q.To.Sub(q.From).Round(time.Second)
-	keyOf := func(sl IntegrationSlice) string {
-		var acks strings.Builder
-		for _, n := range sl.Services {
-			if w, ok := q.AckedUntil[n]; ok {
-				fmt.Fprintf(&acks, "%s=%d,", n, w.UnixNano())
-			}
-		}
-		return fmt.Sprintf("%s|%s|%t|%s|%q|%s|%s", imclickhouse.TableFilterKey(ctx), window, q.ErrorsOnly, sl.Key,
-			strings.Join(sl.Services, "\x00"), groupsKey(sl.Groups), acks.String())
-	}
+	keyOf := func(sl IntegrationSlice) string { return sliceStatKey(ctx, window, q, sl) }
 	out := make(map[string]SliceStat, len(slices))
 	var todo []IntegrationSlice
 	for _, sl := range slices {
@@ -343,6 +334,21 @@ func (s *Store) SliceTraceStatsShared(ctx context.Context, slices []IntegrationS
 		out[sl.Key] = st
 	}
 	return out, nil
+}
+
+// sliceStatKey is what a shared slice read is shared by: the request's
+// organization and environment, the window's length, the slice and the
+// clear-errors watermarks of its members, so clearing errors shows on the
+// next read rather than after the TTL.
+func sliceStatKey(ctx context.Context, window time.Duration, q SliceQuery, sl IntegrationSlice) string {
+	var acks strings.Builder
+	for _, n := range sl.Services {
+		if w, ok := q.AckedUntil[n]; ok {
+			fmt.Fprintf(&acks, "%s=%d,", n, w.UnixNano())
+		}
+	}
+	return fmt.Sprintf("%s|%s|%t|%s|%q|%s|%s", imclickhouse.TableFilterKey(ctx), window, q.ErrorsOnly, sl.Key,
+		strings.Join(sl.Services, "\x00"), groupsKey(sl.Groups), acks.String())
 }
 
 // ackedWithin reports whether a member's "clear errors" watermark falls

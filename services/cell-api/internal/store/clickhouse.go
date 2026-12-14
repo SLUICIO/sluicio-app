@@ -28,6 +28,7 @@ type Store struct {
 	errorHistory errorHistoryCache
 	series       seriesCache
 	sliceStats   sliceStatCache
+	envStats     envStatCache
 	services     servicesCache
 	rolledAll    rolledAllCache
 	errorDays    ErrorDayStore

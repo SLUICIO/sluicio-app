@@ -563,7 +563,7 @@ func (h *Handlers) buildIntegrationSummaries(
 	// every row's slice split by environment in one batched read, plus
 	// the environments a row declares and has no traffic in.
 	if opts.WithEnvironments {
-		h.fillEnvironmentStatuses(r.Context(), summaries, envSlices, firingByEnv, memberFiringByIntegration, sliceByIntegration, tr, errAcks)
+		h.fillEnvironmentStatuses(r.Context(), summaries, envSlices, firingByEnv, memberFiringByIntegration, sliceByIntegration, tr, errAcks, true)
 	}
 
 	// Every row's slice in one read, then the statuses it was waiting for.

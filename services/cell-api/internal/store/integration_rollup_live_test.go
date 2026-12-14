@@ -300,6 +300,38 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 		if err != nil {
 			t.Fatal(err)
 		}
+		// The list's per-environment chips, read across all environments
+		// only: with no clear-errors watermark, and with one inside the
+		// window, which leaves fewer errors open than there are.
+		envQueries := []SliceQuery{{From: from, To: now}}
+		if envs == nil {
+			acked := map[string]time.Time{}
+			for _, n := range read[0].Services {
+				acked[n] = from.Add(now.Sub(from) / 2)
+			}
+			envQueries = append(envQueries, SliceQuery{From: from, To: now, AckedUntil: acked})
+		}
+		var liveEnv []map[string]map[string]SliceStat
+		for _, eq := range envQueries {
+			le, err := s.SliceTraceStatsByEnvironment(rctx, read, eq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			liveEnv = append(liveEnv, le)
+		}
+		if len(liveEnv) == 2 {
+			var open, errs uint64
+			for _, st := range liveEnv[1][read[0].Key] {
+				open, errs = open+st.OpenErrorTraces, errs+st.ErrorTraces
+			}
+			switch {
+			case errs == 0:
+				// No errors in this window: nothing to clear.
+				envQueries, liveEnv = envQueries[:1], liveEnv[:1]
+			case open == 0 || open >= errs:
+				t.Fatalf("%s: the watermark left %d of %d errors open; the case needs some cleared and some open", name, open, errs)
+			}
+		}
 		liveMembers := map[string]map[string][2]uint64{}
 		liveEdges := map[string][]ServiceEdgeRow{}
 		for _, sl := range read {
@@ -328,6 +360,35 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 		rolledStats, err := s.SliceTraceStatsShared(rctx, read, SliceQuery{From: from, To: now})
 		if err != nil {
 			t.Fatal(err)
+		}
+		for i, eq := range envQueries {
+			if envs != nil {
+				break
+			}
+			s.envStats = envStatCache{}
+			if _, rest, err := s.rolledStatsByEnvironment(rctx, read, from, now); err != nil || len(rest) != 0 {
+				t.Fatalf("%s: chips not read from the rollups (left %d, err %v)", name, len(rest), err)
+			}
+			rolledEnv, err := s.SliceTraceStatsByEnvironmentShared(rctx, read, eq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, sl := range read {
+				l, r := liveEnv[i][sl.Key], rolledEnv[sl.Key]
+				if len(l) < 2 || len(r) != len(l) {
+					t.Errorf("%s %s (acks %v): environments %v from rollups, %v from spans", name, sl.Key, eq.AckedUntil, r, l)
+					continue
+				}
+				for env, ls := range l {
+					rs := r[env]
+					if !within(int(rs.Traces), int(ls.Traces), 0.03) || !within(int(rs.ErrorTraces), int(ls.ErrorTraces), 0.05) {
+						t.Errorf("%s %s %s (acks %v): chip %+v from rollups, %+v from spans", name, sl.Key, env, eq.AckedUntil, rs, ls)
+					}
+					if eq.AckedUntil == nil && !within(int(rs.OpenErrorTraces), int(ls.OpenErrorTraces), 0.05) || eq.AckedUntil != nil && rs.OpenErrorTraces != ls.OpenErrorTraces {
+						t.Errorf("%s %s %s (acks %v): open errors %d from rollups, %d from spans", name, sl.Key, env, eq.AckedUntil, rs.OpenErrorTraces, ls.OpenErrorTraces)
+					}
+				}
+			}
 		}
 		for _, sl := range read {
 			l, r := liveSeries[sl.Key], rolledSeries[sl.Key]
@@ -499,6 +560,14 @@ func hammerRollups(t *testing.T, addr, db, org string, slices []IntegrationSlice
 		},
 		func(ctx context.Context) error {
 			_, _, err := s.KnownEdges(ctx, slices[0])
+			return err
+		},
+		func(ctx context.Context) error {
+			_, _, err := s.rolledStatsByEnvironment(ctx, slices, now.Add(-48*time.Hour), now)
+			return err
+		},
+		func(ctx context.Context) error {
+			_, _, err := s.rolledStatsByEnvironment(ctx, slices, now.Add(-6*time.Hour), now)
 			return err
 		},
 		func(ctx context.Context) error {
