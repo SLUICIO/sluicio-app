@@ -17,7 +17,8 @@ const (
 	markFullDiscovery = "discovery_full"
 	markAttrs         = "attributes"
 	markFacets        = "facets"
-	markFullFacets    = "facets_full"
+	// "facets_full" was the six-hourly full facet pass's mark; a row left
+	// by an older version is read by nothing.
 )
 
 // WatermarkStore keeps how far each background pass has read, so a
@@ -81,7 +82,7 @@ func (r *Reconciler) loadMarks(ctx context.Context) {
 		r.mu.Unlock()
 		r.slowMu.Lock()
 		r.lastAttrPass = m[markAttrs]
-		r.lastFacetPass, r.lastFullFacetPass = m[markFacets], m[markFullFacets]
+		r.lastFacetPass = m[markFacets]
 		r.slowMu.Unlock()
 	})
 }
