@@ -3,8 +3,15 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.252 — 2026-12-14
+
+- fix(flow): widen a column gap to fit its hop labels, and shorten a remembered hop's label (7b1e7ff)
+- perf(facets): decide the Worker facet from the stored evidence instead of a six-hourly pass over fourteen days (06dcdfa)
+- fix(rollup): roll a day that does not fit one query's memory an hour at a time, and let a failed history step wait (e0443fe)
+
 ## v0.11.251 — 2026-12-14
 
+- release v0.11.251 - refresh internal changelog (05619da)
 - perf(integrations): read only the attribute maps' keys for an integration's attribute names, and share the answer (7ac5df2)
 
 ## v0.11.250 — 2026-12-14
