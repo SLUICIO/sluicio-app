@@ -154,6 +154,7 @@ func TestRollupLive(t *testing.T) {
 	// ones. Each window starts at its unit, where a rolled read starts:
 	// the minute (or hour) of the start is counted whole by design, and a
 	// live read from the second would leave out a trace that is in it.
+	clearedSome := 0
 	for _, w := range []struct {
 		label string
 		from  time.Time
@@ -165,7 +166,10 @@ func TestRollupLive(t *testing.T) {
 	} {
 		// Rolled reads end at the last minute rolled; the live read takes
 		// the same window.
-		compareRolled(t, s, ctx, octx, org, slices, w.label, w.from, currentMinute, w.g, cov, minuteCov)
+		clearedSome += compareRolled(t, s, ctx, octx, org, slices, w.label, w.from, currentMinute, w.g, cov, minuteCov)
+	}
+	if clearedSome == 0 {
+		t.Error("no window had errors both cleared and open: the chips' watermark case was never compared")
 	}
 
 	// The shared read answers for every covered integration (a failure
@@ -267,8 +271,10 @@ func TestRollupLive(t *testing.T) {
 
 // compareRolled reads the slices over [from, to] live and from the rollups
 // of grain g, with and without an environment selected, and requires the
-// same numbers.
-func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string, slices []IntegrationSlice, label string, from, now time.Time, g rollupGrain, hourCov, minuteCov map[string]RollupCoverage) {
+// same numbers. It returns 1 when the environment chips were compared
+// with a clear-errors watermark that left some errors open and some not.
+func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string, slices []IntegrationSlice, label string, from, now time.Time, g rollupGrain, hourCov, minuteCov map[string]RollupCoverage) int {
+	clearedSome := 0
 	t.Helper()
 	for _, envs := range [][]string{nil, {"production"}} {
 		rctx := octx
@@ -324,12 +330,12 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 			for _, st := range liveEnv[1][read[0].Key] {
 				open, errs = open+st.OpenErrorTraces, errs+st.ErrorTraces
 			}
-			switch {
-			case errs == 0:
-				// No errors in this window: nothing to clear.
+			if open == 0 || open >= errs {
+				// Too few errors in this window to clear some and not
+				// others; another window compares the case.
 				envQueries, liveEnv = envQueries[:1], liveEnv[:1]
-			case open == 0 || open >= errs:
-				t.Fatalf("%s: the watermark left %d of %d errors open; the case needs some cleared and some open", name, open, errs)
+			} else {
+				clearedSome = 1
 			}
 		}
 		liveMembers := map[string]map[string][2]uint64{}
@@ -439,7 +445,7 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 			}
 		}
 	}
-
+	return clearedSome
 }
 
 func sum(xs []int) int {
