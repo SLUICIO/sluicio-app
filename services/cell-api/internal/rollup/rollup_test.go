@@ -26,6 +26,12 @@ type fakeRoller struct {
 	each func()
 	// ids records which integration each hourly roll was for.
 	ids []string
+	// refuse fails the hourly rolls of this integration that start before
+	// refuseBefore (its history, not its forward rolls); refused counts
+	// them.
+	refuse       string
+	refuseBefore time.Time
+	refused      int
 }
 
 func (f *fakeRoller) RollUpMinutes(_ context.Context, _, _, _ string, _ []string, _ [][]store.LogAttrFilter, from, to time.Time) error {
@@ -45,6 +51,10 @@ func (f *fakeRoller) RollUpHours(_ context.Context, _, id, _ string, _ []string,
 	}
 	if f.fail {
 		return errors.New("boom")
+	}
+	if id == f.refuse && from.Before(f.refuseBefore) {
+		f.refused++
+		return errors.New("memory limit exceeded")
 	}
 	f.rolls = append(f.rolls, roll{from, to})
 	f.ids = append(f.ids, id)
@@ -447,5 +457,56 @@ func TestOneStateNotSavedDoesNotStopTheTick(t *testing.T) {
 	}
 	if _, ok := st.memState[gone]; ok {
 		t.Error("the refused state was saved")
+	}
+}
+
+// A history step that fails is not asked for again at once: the
+// integration's history waits failedStepHold, while its forward rolls and
+// the other integrations' history go on.
+func TestFailedBackfillStepWaits(t *testing.T) {
+	a, b := uuid.New(), uuid.New()
+	scopes := []Scope{{ID: a, Services: []string{"orders"}}, {ID: b, Services: []string{"billing"}}}
+	now := time.Date(2026, 12, 10, 5, 35, 0, 0, time.UTC)
+	hour := now.Truncate(time.Hour)
+	r, st := &fakeRoller{refuse: a.String(), refuseBefore: hour}, memState{}
+	w := worker(r, st, scopes, &now)
+	w.rounds = 10
+	ctx := context.Background()
+
+	if err := w.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r.refused != 1 {
+		t.Fatalf("first tick: %d refused steps, want 1", r.refused)
+	}
+	bFrom := st[b].From
+	if !bFrom.Before(hour) {
+		t.Fatalf("the other integration's history did not go on: %+v", st[b])
+	}
+
+	// Ticks inside the hold: no new attempt, and the forward rolls go on.
+	for i := 0; i < 5; i++ {
+		now = now.Add(time.Minute)
+		if err := w.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r.refused != 1 {
+		t.Fatalf("the failed step was asked for again within the hold: %d refusals", r.refused)
+	}
+	if !st[b].From.Before(bFrom) {
+		t.Fatalf("the other integration's history stopped with it: %s, was %s", st[b].From, bFrom)
+	}
+	if got := st[a].Until; !got.Equal(hour) {
+		t.Fatalf("the held integration's forward coverage: %s, want %s", got, hour)
+	}
+
+	// After the hold it is tried again.
+	now = now.Add(failedStepHold)
+	if err := w.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r.refused != 2 {
+		t.Fatalf("after the hold: %d refusals, want 2", r.refused)
 	}
 }

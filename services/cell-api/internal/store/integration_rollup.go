@@ -6,12 +6,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/ClickHouse/clickhouse-go/v2/lib/proto"
 
 	imclickhouse "github.com/sluicio/sluicio-app/pkg/clickhouse"
 )
@@ -172,7 +175,48 @@ func (s *Store) RollUpMinutes(ctx context.Context, org, integrationID, def strin
 // from that unit each time the late units were rolled again.
 const rollupPad = 10 * time.Minute
 
+// rollUp rolls [from, to) in one statement and, when that is refused for
+// the per-query memory ceiling, an hour at a time.
+//
+// A day of a busy integration's history can need more memory than a cell
+// allows one query (the states of every hour of the day are built
+// together). Refused whole, the same day was asked for again on every
+// backfill step, a refusal every half minute for as long as that day stayed
+// inside the history: on one cell for over a day, each attempt reading
+// gigabytes before it failed, and the integration's older hours were never
+// rolled. Rolling an hour at a time is what the forward rolls do anyway, so
+// the rows are the same.
 func (s *Store) rollUp(ctx context.Context, g rollupGrain, org, integrationID, def string, services []string, groups [][]LogAttrFilter, from, to time.Time) error {
+	err := s.rollUpRange(ctx, g, org, integrationID, def, services, groups, from, to)
+	if err == nil || !isMemoryLimit(err) || to.Sub(from) <= time.Hour {
+		return err
+	}
+	return s.rollUpByHour(ctx, g, org, integrationID, def, services, groups, from, to)
+}
+
+// rollUpByHour rolls [from, to) one hour per statement.
+func (s *Store) rollUpByHour(ctx context.Context, g rollupGrain, org, integrationID, def string, services []string, groups [][]LogAttrFilter, from, to time.Time) error {
+	for t := from; t.Before(to); {
+		next := t.Truncate(time.Hour).Add(time.Hour)
+		if next.After(to) {
+			next = to
+		}
+		if err := s.rollUpRange(ctx, g, org, integrationID, def, services, groups, t, next); err != nil {
+			return err
+		}
+		t = next
+	}
+	return nil
+}
+
+// isMemoryLimit reports a statement refused for the per-query memory
+// ceiling (MEMORY_LIMIT_EXCEEDED).
+func isMemoryLimit(err error) bool {
+	var ex *proto.Exception
+	return errors.As(err, &ex) && ex.Code == 241
+}
+
+func (s *Store) rollUpRange(ctx context.Context, g rollupGrain, org, integrationID, def string, services []string, groups [][]LogAttrFilter, from, to time.Time) error {
 	if len(services) == 0 || !to.After(from) {
 		return nil
 	}

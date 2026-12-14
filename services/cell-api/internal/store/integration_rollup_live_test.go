@@ -139,6 +139,34 @@ func TestRollupLive(t *testing.T) {
 		cov[sl.Key] = RollupCoverage{Definition: def, From: start, Until: current, CompleteFrom: start}
 	}
 
+	// Rolled an hour at a time (what a roll refused for memory falls back
+	// to), the rows are those of the roll in one statement.
+	for _, sl := range slices {
+		def := RollupDefinition(sl.Services, sl.Groups)
+		if err := s.rollUpByHour(octx, hourGrain, org, sl.Key+"-h", def, sl.Services, sl.Groups, start, current); err != nil {
+			t.Fatal(err)
+		}
+		var hours, differ uint64
+		if err := conn.QueryRow(octx, `
+			SELECT count(), countIf(w != h) FROM (
+			    SELECT Hour, Environment, anyIf(v, IntegrationId = ?) AS w, anyIf(v, IntegrationId = ?) AS h
+			    FROM (
+			        SELECT Hour, Environment, IntegrationId,
+			               tuple(uniqMerge(Traces), uniqMerge(ErrorTraces), sum(Spans),
+			                     uniqMapMerge(MemberTraces), uniqMapMerge(EdgeTraces), uniqMapMerge(LinkTraces)) AS v
+			        FROM integration_hourly FINAL
+			        WHERE IntegrationId IN (?, ?)
+			        GROUP BY Hour, Environment, IntegrationId
+			    )
+			    GROUP BY Hour, Environment
+			)`, sl.Key, sl.Key+"-h", sl.Key, sl.Key+"-h").Scan(&hours, &differ); err != nil {
+			t.Fatal(err)
+		}
+		if hours < 72 || differ != 0 {
+			t.Errorf("%s rolled an hour at a time: %d of %d hour rows differ from the roll in one statement", sl.Key, differ, hours)
+		}
+	}
+
 	currentMinute := now.Truncate(time.Minute)
 	minuteCov := map[string]RollupCoverage{}
 	for _, sl := range slices {
