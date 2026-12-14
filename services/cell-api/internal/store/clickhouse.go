@@ -32,6 +32,7 @@ type Store struct {
 	envStats     sharedCache[map[string]SliceStat]
 	linkEdges    sharedCache[[]ServiceEdgeRow]
 	serviceEnvs  sharedCache[map[string][]EnvironmentVolume]
+	attrKeys     sharedCache[[]AttributeKeysRow]
 	services     servicesCache
 	rolledAll    rolledAllCache
 	errorDays    ErrorDayStore
@@ -1776,16 +1777,16 @@ func (s *Store) DistinctAttributeKeys(ctx context.Context, from, to time.Time, s
 	_ = sampleLimit
 	const q = `
 		SELECT key, source, toUInt64(count()) AS uses FROM (
-		    SELECT arrayJoin(mapKeys(SpanAttributes))      AS key, 'span' AS source
+		    SELECT arrayJoin(k) AS key, 'span' AS source
 		    FROM (
-		        SELECT SpanAttributes FROM traces
+		        SELECT SpanAttributes.keys AS k FROM traces
 		        WHERE Timestamp >= ? AND Timestamp <= ?
 		        LIMIT ?
 		    )
 		    UNION ALL
-		    SELECT arrayJoin(mapKeys(ResourceAttributes)) AS key, 'resource' AS source
+		    SELECT arrayJoin(k) AS key, 'resource' AS source
 		    FROM (
-		        SELECT ResourceAttributes FROM traces
+		        SELECT ResourceAttributes.keys AS k FROM traces
 		        WHERE Timestamp >= ? AND Timestamp <= ?
 		        LIMIT ?
 		    )
@@ -1821,10 +1822,30 @@ func (s *Store) DistinctAttributeKeys(ctx context.Context, from, to time.Time, s
 // The scope predicate (ServiceName IN … AND the matcher groups) is applied
 // inside each LIMIT-bounded subquery so the sample is drawn from matching
 // rows, not the global stream — same scoping shape as DistinctSpanNames.
+//
+// The answer is shared between readers of the same slice and window
+// length for sharedReadTTL: the editors on an integration's settings ask
+// for thirty days of it on every open, two at a time, and an
+// integration's attribute names change far more slowly than that.
 func (s *Store) DistinctAttributeKeysScoped(ctx context.Context, serviceNames []string, from, to time.Time, sampleLimit int, attrGroups [][]LogAttrFilter) ([]AttributeKeysRow, error) {
 	if len(serviceNames) == 0 {
 		return []AttributeKeysRow{}, nil
 	}
+	sorted := slices.Sorted(slices.Values(serviceNames))
+	key := servicesKey(imclickhouse.TableFilterKey(ctx), from, to, sorted) + "|" + groupsKey(attrGroups)
+	now := time.Now()
+	if rows, ok := s.attrKeys.lookup(key, now, cloneAttrKeys); ok {
+		return rows, nil
+	}
+	rows, err := s.distinctAttributeKeysScoped(ctx, serviceNames, from, to, sampleLimit, attrGroups)
+	if err != nil {
+		return nil, err
+	}
+	s.attrKeys.store(key, rows, sharedReadTTL(to.Sub(from)), now, cloneAttrKeys)
+	return rows, nil
+}
+
+func (s *Store) distinctAttributeKeysScoped(ctx context.Context, serviceNames []string, from, to time.Time, sampleLimit int, attrGroups [][]LogAttrFilter) ([]AttributeKeysRow, error) {
 	// sampleLimit is accepted for call-site compatibility and no longer
 	// caps anything: the keys are aggregated over the window rather than
 	// sampled from it. Kept rather than removed from the signature so
@@ -1864,13 +1885,19 @@ func (s *Store) DistinctAttributeKeysScoped(ctx context.Context, serviceNames []
 	// Reading the two attribute columns over the window is what the rest
 	// of this file already does for windowed counts, and it is a
 	// columnar read of two columns rather than of rows.
+	//
+	// Only the maps' keys are read (the .keys subcolumns, as
+	// ServiceProfiles does). mapKeys(m) reads the whole map, values and
+	// all, and the values are most of it: thirty days of one integration
+	// read 16-22 GiB that way on a cell in use, mostly resource
+	// attribute values nothing here looks at.
 	q := `
 		SELECT key, source, toUInt64(count()) AS uses FROM (
-		    SELECT arrayJoin(mapKeys(SpanAttributes))      AS key, 'span' AS source
+		    SELECT arrayJoin(SpanAttributes.keys)     AS key, 'span' AS source
 		    FROM traces
 		    WHERE ` + svcIn + ` AND Timestamp >= ? AND Timestamp <= ?` + attrSQL + `
 		    UNION ALL
-		    SELECT arrayJoin(mapKeys(ResourceAttributes)) AS key, 'resource' AS source
+		    SELECT arrayJoin(ResourceAttributes.keys) AS key, 'resource' AS source
 		    FROM traces
 		    WHERE ` + svcIn + ` AND Timestamp >= ? AND Timestamp <= ?` + attrSQL + `
 		)

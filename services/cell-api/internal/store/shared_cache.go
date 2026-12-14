@@ -55,6 +55,10 @@ func cloneEdgeRows(rows []ServiceEdgeRow) []ServiceEdgeRow {
 	return append([]ServiceEdgeRow(nil), rows...)
 }
 
+func cloneAttrKeys(rows []AttributeKeysRow) []AttributeKeysRow {
+	return append([]AttributeKeysRow(nil), rows...)
+}
+
 func cloneEnvStats(m map[string]SliceStat) map[string]SliceStat { return maps.Clone(m) }
 
 func cloneEnvVolumes(m map[string][]EnvironmentVolume) map[string][]EnvironmentVolume {
