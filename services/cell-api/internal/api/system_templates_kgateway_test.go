@@ -14,7 +14,8 @@ import (
 	"testing"
 )
 
-type kgatewayCapture struct {
+// telemetryCapture is what a system emitted, read from testdata.
+type telemetryCapture struct {
 	// metrics[process][name] = label keys on that metric.
 	metrics map[string]map[string]map[string]bool
 	spans   []capturedSpan
@@ -25,14 +26,21 @@ type capturedSpan struct {
 	failed              bool
 }
 
-func loadKgatewayCapture(t *testing.T) kgatewayCapture {
+func loadKgatewayCapture(t *testing.T) telemetryCapture {
 	t.Helper()
-	f, err := os.Open("testdata/kgateway-2.5.2.txt")
+	return loadCapture(t, "testdata/kgateway-2.5.2.txt")
+}
+
+// loadCapture reads a testdata capture of what a system actually emitted:
+// "metric" and "span" lines as the header of each file describes.
+func loadCapture(t *testing.T, path string) telemetryCapture {
+	t.Helper()
+	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	c := kgatewayCapture{metrics: map[string]map[string]map[string]bool{}}
+	c := telemetryCapture{metrics: map[string]map[string]map[string]bool{}}
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
@@ -73,7 +81,7 @@ func builtInTemplate(t *testing.T, kind string) monitoringTemplate {
 	return monitoringTemplate{}
 }
 
-func (c kgatewayCapture) names(proc string) []string {
+func (c telemetryCapture) names(proc string) []string {
 	out := make([]string, 0, len(c.metrics[proc]))
 	for n := range c.metrics[proc] {
 		out = append(out, n)

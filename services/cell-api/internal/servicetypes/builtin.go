@@ -30,14 +30,57 @@ type ServiceFacet struct {
 	// false for built-in code-defined facets. Custom facets never auto-match
 	// (MatchFn is nil/false) — they're applied to services via overrides.
 	Custom bool
-	// WholeWindow is true for a facet that fires on something being
-	// ABSENT (Worker: Internal spans and no I/O). The facet pass mostly
-	// profiles only what arrived since its previous run, and a quarter
-	// hour without I/O says nothing about a service that does its I/O at
-	// night; stored facets are never removed on absence, so a wrong one
-	// would stick until retention. Such facets are decided only by the
-	// periodic pass over the whole evidence window.
+	// WholeWindow is true for a facet that fires on I/O being ABSENT
+	// (Worker: Internal spans and no I/O). The facet pass profiles only
+	// what arrived since its previous run, and a quarter hour without I/O
+	// says nothing about a service that does its I/O at night. Such a
+	// facet is therefore checked against everything the passes have
+	// stored, not against one window: WithoutContradicted drops it while
+	// any I/O facet is stored for the same service or integration, that
+	// is, while I/O was seen within the evidence retention.
+	//
+	// It used to be decided by a pass over the whole fourteen days every
+	// six hours, which read every span of every service and integration
+	// in that window (65 GiB in two minutes on one cell, and over the
+	// per-query memory ceiling for a busy integration) to classify a
+	// sample of 500 spans per service.
 	WholeWindow bool
+}
+
+// IsIO reports a facet that marks an I/O boundary (io.kind and io.role):
+// what a WholeWindow facet fires on the absence of.
+func (f ServiceFacet) IsIO() bool {
+	for _, a := range f.Match.SpanAttributes {
+		if a.Key == "io.kind" {
+			return true
+		}
+	}
+	return false
+}
+
+// WithoutContradicted returns the stored facets of one service or
+// integration without the WholeWindow ones that the others contradict:
+// a Worker is no worker while an I/O facet was seen within the evidence
+// retention. The same rule as the Worker's own match, applied to the
+// accumulated evidence rather than to one pass's window.
+func WithoutContradicted(facets []ServiceFacet) []ServiceFacet {
+	io := false
+	for _, f := range facets {
+		if f.IsIO() {
+			io = true
+			break
+		}
+	}
+	if !io {
+		return facets
+	}
+	out := make([]ServiceFacet, 0, len(facets))
+	for _, f := range facets {
+		if !f.WholeWindow {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // AttrRequirement is one (key=value) span-attribute pair Sluicio must

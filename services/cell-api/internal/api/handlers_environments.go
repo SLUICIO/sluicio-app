@@ -82,7 +82,7 @@ func (h *Handlers) integrationEnvironments(w http.ResponseWriter, r *http.Reques
 	h.fillEnvironmentStatuses(ctx, sum, []store.IntegrationSlice{slice}, firingByEnv,
 		map[uuid.UUID]alerting.ServiceFiring{id: memberFiring(members, firingScopes)},
 		map[uuid.UUID]bool{id: integrations.SelectsSlice(full.Matchers, full.Integration.RuleMatch)},
-		tr, h.errorAcks(ctx, orgID))
+		tr, h.errorAcks(ctx, orgID), false)
 
 	// Logs and metrics can come from an environment no trace did.
 	volumes, err := h.Store.EnvironmentsIn(ctx, visible, groups, tr.From, tr.To)

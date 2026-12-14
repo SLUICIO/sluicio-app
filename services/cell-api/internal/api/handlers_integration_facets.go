@@ -138,17 +138,17 @@ func (h *Handlers) classifyIntegrationFacets(ctx context.Context, scope Integrat
 // assignments have their own table and are layered on at read time, and
 // persisting a copy here would let the two drift.
 //
-// partial is as for DetectServiceFacets: absence-based facets are left to
-// the pass over the whole evidence window.
-func (h *Handlers) DetectIntegrationFacets(ctx context.Context, scopes []IntegrationFacetScope, from, to time.Time, partial bool) map[uuid.UUID][]string {
+// Absence-based facets are stored from the pass's window and checked
+// against the rest of the stored evidence when read, as for
+// DetectServiceFacets.
+func (h *Handlers) DetectIntegrationFacets(ctx context.Context, scopes []IntegrationFacetScope, from, to time.Time) map[uuid.UUID][]string {
 	out := make(map[uuid.UUID][]string, len(scopes))
 	tr := TimeRange{From: from, To: to}
-	skip := h.wholeWindowFacets(ctx, middleware.OrgIDFromContext(ctx), partial)
 	for _, scope := range scopes {
 		refs := h.classifyIntegrationFacets(ctx, scope, tr)
 		slugs := make([]string, 0, len(refs))
 		for _, f := range refs {
-			if f.Source == FacetSourceManual || skip[f.Slug] {
+			if f.Source == FacetSourceManual {
 				continue
 			}
 			slugs = append(slugs, f.Slug)
@@ -166,13 +166,13 @@ func (h *Handlers) DetectIntegrationFacets(ctx context.Context, scopes []Integra
 // service discovered since the last reconcile is picked up on the next
 // pass, which is soon enough for something that runs every 15 minutes
 // and describes what an integration IS.
-func (h *Handlers) DetectIntegrationFacetsForOrg(ctx context.Context, orgID uuid.UUID, from, to time.Time, partial bool) map[uuid.UUID][]string {
+func (h *Handlers) DetectIntegrationFacetsForOrg(ctx context.Context, orgID uuid.UUID, from, to time.Time) map[uuid.UUID][]string {
 	scopes, err := h.IntegrationScopes(ctx, orgID)
 	if err != nil {
 		h.Logger.Warn("integration facet detection: scopes failed", "err", err)
 		return nil
 	}
-	return h.DetectIntegrationFacets(withOrg(ctx, orgID), scopes, from, to, partial)
+	return h.DetectIntegrationFacets(withOrg(ctx, orgID), scopes, from, to)
 }
 
 // IntegrationScopes is every integration of the org with its persisted
@@ -258,6 +258,7 @@ func (h *Handlers) storedIntegrationFacets(ctx context.Context, scopes []Integra
 				auto = append(auto, f)
 			}
 		}
+		auto = servicetypes.WithoutContradicted(auto)
 		var overrides []facetoverrides.Override
 		if h.FacetOverrides != nil {
 			for _, name := range scope.Services {

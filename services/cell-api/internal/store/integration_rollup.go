@@ -6,12 +6,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/ClickHouse/clickhouse-go/v2/lib/proto"
 
 	imclickhouse "github.com/sluicio/sluicio-app/pkg/clickhouse"
 )
@@ -172,7 +175,48 @@ func (s *Store) RollUpMinutes(ctx context.Context, org, integrationID, def strin
 // from that unit each time the late units were rolled again.
 const rollupPad = 10 * time.Minute
 
+// rollUp rolls [from, to) in one statement and, when that is refused for
+// the per-query memory ceiling, an hour at a time.
+//
+// A day of a busy integration's history can need more memory than a cell
+// allows one query (the states of every hour of the day are built
+// together). Refused whole, the same day was asked for again on every
+// backfill step, a refusal every half minute for as long as that day stayed
+// inside the history: on one cell for over a day, each attempt reading
+// gigabytes before it failed, and the integration's older hours were never
+// rolled. Rolling an hour at a time is what the forward rolls do anyway, so
+// the rows are the same.
 func (s *Store) rollUp(ctx context.Context, g rollupGrain, org, integrationID, def string, services []string, groups [][]LogAttrFilter, from, to time.Time) error {
+	err := s.rollUpRange(ctx, g, org, integrationID, def, services, groups, from, to)
+	if err == nil || !isMemoryLimit(err) || to.Sub(from) <= time.Hour {
+		return err
+	}
+	return s.rollUpByHour(ctx, g, org, integrationID, def, services, groups, from, to)
+}
+
+// rollUpByHour rolls [from, to) one hour per statement.
+func (s *Store) rollUpByHour(ctx context.Context, g rollupGrain, org, integrationID, def string, services []string, groups [][]LogAttrFilter, from, to time.Time) error {
+	for t := from; t.Before(to); {
+		next := t.Truncate(time.Hour).Add(time.Hour)
+		if next.After(to) {
+			next = to
+		}
+		if err := s.rollUpRange(ctx, g, org, integrationID, def, services, groups, t, next); err != nil {
+			return err
+		}
+		t = next
+	}
+	return nil
+}
+
+// isMemoryLimit reports a statement refused for the per-query memory
+// ceiling (MEMORY_LIMIT_EXCEEDED).
+func isMemoryLimit(err error) bool {
+	var ex *proto.Exception
+	return errors.As(err, &ex) && ex.Code == 241
+}
+
+func (s *Store) rollUpRange(ctx context.Context, g rollupGrain, org, integrationID, def string, services []string, groups [][]LogAttrFilter, from, to time.Time) error {
 	if len(services) == 0 || !to.After(from) {
 		return nil
 	}
@@ -335,9 +379,9 @@ func rollupWindow(g rollupGrain, sl IntegrationSlice, from, to time.Time) (def s
 // readRollups reads the slices that rollupWindow allows, returning the
 // numbers per slice key; the others are left to the caller's live read.
 // A day or more reads the hourly rollups, from MinuteRollupMinWindow the
-// minute ones, and a shorter window none. The series has buckets buckets
-// of a whole number of units each, from the unit of from; a bucket sums
-// its units' distinct traces.
+// minute ones, and a shorter window none. The series lies on grid, whose
+// step is a whole number of the grain's units (SparklineGrid); a bucket
+// sums its units' distinct traces.
 //
 // No span is read when the rollups cover the window. A minute window ends
 // at the last minute rolled (at most minuteRollupMaxLag behind), and a
@@ -349,7 +393,7 @@ func rollupWindow(g rollupGrain, sl IntegrationSlice, from, to time.Time) (def s
 // Two plain reads, per unit and per slice. Not uniqMergeResample: on
 // ClickHouse 24.8 merging stored uniq states with -Resample crashed the
 // server (Illegal instruction).
-func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from, to time.Time, buckets int) (map[string]rollupStat, []IntegrationSlice, error) {
+func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from, to time.Time, grid SeriesGrid) (map[string]rollupStat, []IntegrationSlice, error) {
 	out := map[string]rollupStat{}
 	g, ok := grainFor(to.Sub(from))
 	if !ok {
@@ -359,7 +403,7 @@ func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from
 	// batches of a dashboard pass and by every viewer of it. A read of one
 	// slice (an integration's own page) uses it when there is one but does
 	// not start it: it would read every integration to answer for one.
-	shared := s.readAllRollups(ctx, g, from, to, buckets, len(slices) > 1)
+	shared := s.readAllRollups(ctx, g, from, to, grid, len(slices) > 1)
 	var todo []IntegrationSlice
 	for _, sl := range slices {
 		if e, ok := shared[sl.Key]; ok && len(sl.Services) > 0 && e.def == RollupDefinition(sl.Services, withoutEnvironment(sl.Groups)) {
@@ -400,7 +444,7 @@ func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from
 		}
 		stored(g.table, g.column, g.column, sl.Key, def, start, liveFrom)
 		// Covered: a slice with no rows in the window had no traffic.
-		out[sl.Key] = rollupStat{SeriesStat: SeriesStat{Series: make([]int, buckets)}, Errors: g.errors}
+		out[sl.Key] = rollupStat{SeriesStat: grid.Zero(), Errors: g.errors}
 		if g == hourGrain {
 			// The current hour: from the minute rollups when they reach it,
 			// else from spans.
@@ -428,7 +472,7 @@ func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from
 	if len(inner) == 0 {
 		return out, rest, nil
 	}
-	read, err := s.mergeRollupRows(ctx, g, inner, args, start, to, buckets)
+	read, err := s.mergeRollupRows(ctx, g, inner, args, grid)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -440,21 +484,14 @@ func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from
 
 // mergeRollupRows runs the parts of a rollup read (each a SELECT of k, h,
 // t, e, d, n and, for minute rows, le and lx) and merges them per k: the
-// totals, then the series. The series has buckets buckets of a whole
-// number of units each, from the unit of from; a bucket sums its units'
-// distinct traces. Every k a part names gets an entry, traffic or not.
+// totals, then the series on grid, where a bucket sums its units' distinct
+// traces. Every k a part names gets an entry, traffic or not.
 //
 // Two plain reads, per unit and per slice. Not uniqMergeResample: on
 // ClickHouse 24.8 merging stored uniq states with -Resample crashed the
 // server (Illegal instruction).
-func (s *Store) mergeRollupRows(ctx context.Context, g rollupGrain, inner []string, args []any, start, to time.Time, buckets int) (map[string]rollupStat, error) {
+func (s *Store) mergeRollupRows(ctx context.Context, g rollupGrain, inner []string, args []any, grid SeriesGrid) (map[string]rollupStat, error) {
 	out := map[string]rollupStat{}
-	// Whole units per bucket; what runs past the last bucket (the current
-	// unit, a window not divisible by the bucket count) is folded into it.
-	stepUnits := int64(to.Sub(start)/g.unit) / int64(buckets)
-	if stepUnits < 1 {
-		stepUnits = 1
-	}
 	union := strings.Join(inner, "\n\t\t    UNION ALL")
 	errSel := ""
 	if g.errors {
@@ -483,7 +520,7 @@ func (s *Store) mergeRollupRows(ctx context.Context, g rollupGrain, inner []stri
 			rows.Close()
 			return nil, err
 		}
-		st := rollupStat{SeriesStat: SeriesStat{Series: make([]int, buckets)}, Errors: g.errors}
+		st := rollupStat{SeriesStat: grid.Zero(), Errors: g.errors}
 		st.Traces, st.ErrorTraces, st.P95Ms, st.Samples = traces, errors, safeFloat(p95), spans
 		if g.errors && errors > 0 && lastAt.Unix() > 0 {
 			st.LastErrorAt = lastAt.UTC()
@@ -515,15 +552,8 @@ func (s *Store) mergeRollupRows(ctx context.Context, g rollupGrain, inner []stri
 		if err := rows.Scan(&key, &at, &n); err != nil {
 			return nil, err
 		}
-		i := int(int64(at.Sub(start)/g.unit) / stepUnits)
-		if i < 0 {
-			i = 0
-		}
-		if i >= buckets {
-			i = buckets - 1
-		}
 		if st, ok := out[key]; ok {
-			st.Series[i] += int(n)
+			st.Series[grid.index(at)] += int(n)
 		}
 	}
 	return out, rows.Err()
@@ -561,14 +591,14 @@ type rolledAllCache struct {
 // whose current hour the minute rollups do not reach are left out and read
 // per batch, where their live tail is read too. So is everything when the
 // shared read fails: nil then, never an error.
-func (s *Store) readAllRollups(ctx context.Context, g rollupGrain, from, to time.Time, buckets int, mayStart bool) map[string]rolledAll {
+func (s *Store) readAllRollups(ctx context.Context, g rollupGrain, from, to time.Time, grid SeriesGrid, mayStart bool) map[string]rolledAll {
 	src := g.coverage.Load()
 	if src == nil || len(*src) == 0 {
 		return nil
 	}
 	start := from.UTC().Truncate(g.unit)
 	end := to.UTC().Truncate(time.Minute)
-	key := fmt.Sprintf("%s|%s|%d|%d|%d", imclickhouse.TableFilterKey(ctx), g.table, start.Unix(), end.Unix(), buckets)
+	key := fmt.Sprintf("%s|%s|%d|%d|%d|%s|%d", imclickhouse.TableFilterKey(ctx), g.table, start.Unix(), end.Unix(), grid.Start.Unix(), grid.Step, grid.N)
 	now := time.Now()
 	c := &s.rolledAll
 	c.mu.Lock()
@@ -612,7 +642,7 @@ func (s *Store) readAllRollups(ctx context.Context, g rollupGrain, from, to time
 	// The read serves everyone waiting for it, so the request that
 	// happened to start it hanging up does not end it.
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	e.stats, e.err = s.readAllRollupsOnce(rctx, g, *src, start, to, buckets)
+	e.stats, e.err = s.readAllRollupsOnce(rctx, g, *src, start, to, grid)
 	cancel()
 	if e.err != nil {
 		e.stats = nil
@@ -626,7 +656,7 @@ func (s *Store) readAllRollups(ctx context.Context, g rollupGrain, from, to time
 	return e.stats
 }
 
-func (s *Store) readAllRollupsOnce(ctx context.Context, g rollupGrain, coverage map[string]RollupCoverage, start, to time.Time, buckets int) (map[string]rolledAll, error) {
+func (s *Store) readAllRollupsOnce(ctx context.Context, g rollupGrain, coverage map[string]RollupCoverage, start, to time.Time, grid SeriesGrid) (map[string]rolledAll, error) {
 	// Parts share their time range: the integrations whose coverage ends
 	// at the same unit (nearly all of them) are one part, named by their
 	// (IntegrationId, Definition) pairs.
@@ -680,7 +710,7 @@ func (s *Store) readAllRollupsOnce(ctx context.Context, g rollupGrain, coverage 
 		args = append(args, pairs...)
 		args = append(args, p.from, p.until)
 	}
-	read, err := s.mergeRollupRows(ctx, g, inner, args, start, to, buckets)
+	read, err := s.mergeRollupRows(ctx, g, inner, args, grid)
 	if err != nil {
 		return nil, err
 	}
@@ -689,7 +719,7 @@ func (s *Store) readAllRollupsOnce(ctx context.Context, g rollupGrain, coverage 
 		st, ok := read[key]
 		if !ok {
 			// Covered, and no traffic in the window.
-			st = rollupStat{SeriesStat: SeriesStat{Series: make([]int, buckets)}, Errors: g.errors}
+			st = rollupStat{SeriesStat: grid.Zero(), Errors: g.errors}
 		}
 		out[key] = rolledAll{def: def, stat: st}
 	}

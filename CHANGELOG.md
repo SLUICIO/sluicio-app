@@ -3,8 +3,59 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.254 — 2026-12-14
+
+- feat(dashboard): name the time and value under the pointer on every sparkline (94b7f66)
+
+## v0.11.253 — 2026-12-14
+
+- release v0.11.253 - refresh internal changelog (6926ac4)
+- feat(system-types): Apache Pulsar, scraped or over OTLP (1455ede)
+
+## v0.11.252 — 2026-12-14
+
+- release v0.11.252 - refresh internal changelog (60981aa)
+- fix(flow): widen a column gap to fit its hop labels, and shorten a remembered hop's label (7b1e7ff)
+- perf(facets): decide the Worker facet from the stored evidence instead of a six-hourly pass over fourteen days (06dcdfa)
+- fix(rollup): roll a day that does not fit one query's memory an hour at a time, and let a failed history step wait (e0443fe)
+
+## v0.11.251 — 2026-12-14
+
+- release v0.11.251 - refresh internal changelog (05619da)
+- perf(integrations): read only the attribute maps' keys for an integration's attribute names, and share the answer (7ac5df2)
+
+## v0.11.250 — 2026-12-14
+
+- release v0.11.250 - refresh internal changelog (3b30957)
+- fix(login): mark the email field as the username so password managers fill the login (de5f6e9)
+
+## v0.11.249 — 2026-12-14
+
+- release v0.11.249 - refresh internal changelog (72e8aa6)
+- build: Go 1.26.12, golang.org/x/net 0.64.0 and go-jose 4.1.6 for security fixes (0e5ec7a)
+
+## v0.11.248 — 2026-12-14
+
+- release v0.11.248 - refresh internal changelog (c62f3e7)
+- test(rollup): the chips' watermark case is compared in whichever window has errors to split (a60d20f)
+- perf: share the reads the integration page, its flow and the Services list repeat (31abda0)
+- perf(integrations): the list's environment chips read the rollups and are shared (cf3f45e)
+- perf(integrations): share a gated integration's count between list readers (006a527)
+- perf(integrations): ask whether a quiet integration carried metrics with one point (c80a53e)
+
+## v0.11.247 — 2026-12-09
+
+- release v0.11.247 - refresh internal changelog (8ee3dcc)
+- fix(flow): the remembered shape reads only hours already in the new rollup shape (2a03651)
+- test(rollup): the live probe compares windows from where a rolled read starts (87afc32)
+- fix(flow): a message delivered within its trace is a call through the deliverer (612cc04)
+- feat(flow): the remembered graph keeps hand-offs, and no call hides behind a box (d2b503e)
+- feat(flow): an integration's graph remembers its calls when the window is quiet (1dbec18)
+- fix(deploy): demo and backup scripts find their own stack's containers (d0d969d)
+
 ## v0.11.246 — 2026-12-07
 
+- release v0.11.246 - refresh internal changelog (abe7622)
 - feat(links): external links on integrations, services and systems (8c7d609)
 - test(e2e): the Community upsell checks look for the notices as they read now (0260668)
 

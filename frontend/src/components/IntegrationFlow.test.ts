@@ -8,7 +8,7 @@
 // is how this was reported.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { edgeDash, edgeLabel, isBackEdge, layout, maxNameLines, runsBehindBox } from "./IntegrationFlow";
+import { edgeDash, edgeLabel, edgeTitle, isBackEdge, layout, maxNameLines, runsBehindBox } from "./IntegrationFlow";
 import type { FlowEdge, FlowNode } from "../api/types";
 
 describe("maxNameLines", () => {
@@ -107,7 +107,13 @@ describe("edgeLabel", () => {
   it("says when a remembered call was last made, since the window holds none", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-08T12:00:00Z"));
-    expect(edgeLabel(call({ remembered: true, last_seen_at: "2026-12-06T12:00:00Z" }))).toBe("seen 2 d ago");
+    expect(edgeLabel(call({ remembered: true, last_seen_at: "2026-12-06T12:00:00Z" }))).toBe("2 d ago");
+  });
+
+  it("gives a remembered call's label the full time in a tooltip", () => {
+    const title = edgeTitle(call({ remembered: true, last_seen_at: "2026-12-06T12:00:00Z" }));
+    expect(title).toMatch(/^Last seen .+\. Nothing crossed it in the time range shown\.$/);
+    expect(edgeTitle(call({ call_count: 5 }))).toBeUndefined();
   });
 
   it("puts the bridging map first", () => {
@@ -155,5 +161,26 @@ describe("runsBehindBox", () => {
     expect(runsBehindBox(pos, e("extractor", "extractor-dapr"), 60)).toBe(false);
     expect(runsBehindBox(pos, e("extractor-dapr", "loader-dapr"), 60)).toBe(false);
     expect(runsBehindBox(pos, e("loader-dapr", "loader"), 60)).toBe(false);
+  });
+});
+
+describe("layout: room for edge labels", () => {
+  const node = (service_name: string): FlowNode => ({ service_name, trace_count: 1, error_trace_count: 0 });
+  const edge = (source: string, target: string): FlowEdge => ({ source, target, call_count: 2, error_count: 0 });
+  const nodes = [node("a"), node("b"), node("c")];
+  const edges = [edge("a", "b"), edge("b", "c")];
+  const gap = (pos: Map<string, { x: number }>, l: string, r: string) => pos.get(r)!.x - pos.get(l)!.x;
+
+  it("keeps the usual gap where the labels fit", () => {
+    const pos = layout(nodes, edges, 76, () => 30);
+    expect(gap(pos, "a", "b")).toBe(gap(pos, "b", "c"));
+    expect(gap(pos, "a", "b")).toBe(gap(layout(nodes, edges, 76), "a", "b"));
+  });
+
+  it("widens only the gap a wide label is in, enough for the label and the line either side", () => {
+    const usual = gap(layout(nodes, edges, 76), "a", "b");
+    const pos = layout(nodes, edges, 76, (e) => (e.source === "a" ? 95 : 30));
+    expect(gap(pos, "a", "b")).toBeGreaterThanOrEqual(usual + 95 - 36);
+    expect(gap(pos, "b", "c")).toBe(usual);
   });
 });

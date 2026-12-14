@@ -72,6 +72,13 @@ const backlogPause = 2 * time.Second
 // maxBackfillRounds bounds a tick's turns whatever the clock says.
 const maxBackfillRounds = 1000
 
+// failedStepHold is how long an integration's history waits after a
+// backfill step failed. The step asks for the same range again, so trying
+// it at once mostly fails the same way: a day that would not fit one
+// query's memory was asked for every half minute for over a day on one
+// cell, each attempt reading gigabytes. The other integrations go on.
+const failedStepHold = 10 * time.Minute
+
 // RowShape is the version of the rows the job writes. Hours of an older
 // shape lack columns the readers use (1: the newest error per service; 2:
 // the member traces; 3: the calls between members; 4: the hand-offs between
@@ -137,6 +144,9 @@ type Worker struct {
 	turn int
 	// backlog: the last tick's backfill stopped with history still missing.
 	backlog bool
+	// held: integrations whose last backfill step failed, until when their
+	// history waits (failedStepHold).
+	held map[uuid.UUID]time.Time
 	// sleep waits between backfill steps while pages are busy (tests).
 	sleep func(time.Duration)
 }
@@ -337,7 +347,7 @@ func (w *Worker) backfill(ctx context.Context, org string, work []*pending, star
 		}
 		p := work[w.turn%len(work)]
 		w.turn++
-		if p.failed || stopped[p] {
+		if p.failed || stopped[p] || started.Before(w.held[p.sc.ID]) {
 			idle++
 			continue
 		}
@@ -350,6 +360,7 @@ func (w *Worker) backfill(ctx context.Context, org string, work []*pending, star
 			}
 			if err := w.CH.RollUpMinutes(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, from, st.MinutesFrom); err != nil {
 				w.Log.Warn("minute rollup backfill failed", "integration", sc.ID, "err", err)
+				w.hold(sc.ID, started)
 				stopped[p] = true
 				idle++
 				continue
@@ -364,6 +375,7 @@ func (w *Worker) backfill(ctx context.Context, org string, work []*pending, star
 			}
 			if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, from, st.CompleteFrom); err != nil {
 				w.Log.Warn("rollup rebuild failed", "integration", sc.ID, "err", err)
+				w.hold(sc.ID, started)
 				stopped[p] = true
 			} else {
 				st.CompleteFrom, did = from, true
@@ -375,6 +387,7 @@ func (w *Worker) backfill(ctx context.Context, org string, work []*pending, star
 			}
 			if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, from, st.From); err != nil {
 				w.Log.Warn("rollup backfill failed", "integration", sc.ID, "err", err)
+				w.hold(sc.ID, started)
 				stopped[p] = true
 			} else {
 				st.From, st.CompleteFrom, did = from, from, true
@@ -386,6 +399,15 @@ func (w *Worker) backfill(ctx context.Context, org string, work []*pending, star
 			idle++
 		}
 	}
+}
+
+// hold makes an integration's history wait failedStepHold after a failed
+// step.
+func (w *Worker) hold(id uuid.UUID, now time.Time) {
+	if w.held == nil {
+		w.held = map[uuid.UUID]time.Time{}
+	}
+	w.held[id] = now.Add(failedStepHold)
 }
 
 // maxGapWait is the longest a backfill step waits for a gap between page

@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +29,10 @@ type Store struct {
 	errorHistory errorHistoryCache
 	series       seriesCache
 	sliceStats   sliceStatCache
+	envStats     sharedCache[map[string]SliceStat]
+	linkEdges    sharedCache[[]ServiceEdgeRow]
+	serviceEnvs  sharedCache[map[string][]EnvironmentVolume]
+	attrKeys     sharedCache[[]AttributeKeysRow]
 	services     servicesCache
 	rolledAll    rolledAllCache
 	errorDays    ErrorDayStore
@@ -386,37 +391,23 @@ func (s *Store) DistinctTraceCounts(ctx context.Context, serviceNames []string, 
 	return total, errored, nil
 }
 
-// IntegrationTrafficSeries returns a fixed-length series (length `buckets`)
-// of distinct trace counts bucketed evenly across [from,to] for the given
-// service set — backs the dashboard's per-integration traffic sparkline.
-// Empty buckets stay zero, so a quiet integration renders a flat line
-// instead of falling back to placeholder data. The org filter is applied
-// centrally via ctx (Phase-2 additional_table_filters), same as the other
-// trace reads. Returns a zero-filled series (never nil) on empty input or
-// error so the caller can render honestly regardless.
+// IntegrationTrafficSeries returns the distinct trace counts of a service
+// set on grid, one integration at a time: the reference IntegrationSeries
+// is compared with. Empty buckets stay zero, so a quiet integration renders
+// a flat line instead of falling back to placeholder data. The org filter
+// is applied centrally via ctx (Phase-2 additional_table_filters), same as
+// the other trace reads. Returns a zero-filled series (never nil) on empty
+// input or error so the caller can render honestly regardless.
 //
 // groups is the integration's conditions (nil for none): the series counts
 // its own slice, and so follows an environment the read is narrowed to,
 // rather than every trace its member services carried.
-func (s *Store) IntegrationTrafficSeries(ctx context.Context, serviceNames []string, from, to time.Time, buckets int, groups [][]LogAttrFilter) ([]int, error) {
-	if buckets <= 0 {
-		buckets = 24
-	}
-	series := make([]int, buckets) // zero-filled = honest "no traffic" default
-	if len(serviceNames) == 0 {
+func (s *Store) IntegrationTrafficSeries(ctx context.Context, serviceNames []string, from, to time.Time, grid SeriesGrid, groups [][]LogAttrFilter) ([]int, error) {
+	series := make([]int, grid.N) // zero-filled = honest "no traffic" default
+	if len(serviceNames) == 0 || !to.After(from) {
 		return series, nil
 	}
-	totalSec := int64(to.Sub(from).Seconds())
-	if totalSec <= 0 {
-		return series, nil
-	}
-	step := totalSec / int64(buckets)
-	if step < 1 {
-		step = 1
-	}
-	// toStartOfInterval aligns buckets to absolute step boundaries from the
-	// epoch; align `from` the same way so a bucket timestamp maps to an index.
-	alignedFrom := from.Unix() - (from.Unix() % step)
+	step := int64(grid.Step / time.Second)
 
 	args := []any{from, to}
 	placeholders := make([]string, len(serviceNames))
@@ -445,14 +436,7 @@ func (s *Store) IntegrationTrafficSeries(ctx context.Context, serviceNames []str
 		if err := rows.Scan(&bucket, &cnt); err != nil {
 			return series, err
 		}
-		idx := int((bucket.Unix() - alignedFrom) / step)
-		if idx < 0 {
-			idx = 0
-		}
-		if idx >= buckets {
-			idx = buckets - 1
-		}
-		series[idx] += int(cnt)
+		series[grid.index(bucket)] += int(cnt)
 	}
 	return series, rows.Err()
 }
@@ -1772,16 +1756,16 @@ func (s *Store) DistinctAttributeKeys(ctx context.Context, from, to time.Time, s
 	_ = sampleLimit
 	const q = `
 		SELECT key, source, toUInt64(count()) AS uses FROM (
-		    SELECT arrayJoin(mapKeys(SpanAttributes))      AS key, 'span' AS source
+		    SELECT arrayJoin(k) AS key, 'span' AS source
 		    FROM (
-		        SELECT SpanAttributes FROM traces
+		        SELECT SpanAttributes.keys AS k FROM traces
 		        WHERE Timestamp >= ? AND Timestamp <= ?
 		        LIMIT ?
 		    )
 		    UNION ALL
-		    SELECT arrayJoin(mapKeys(ResourceAttributes)) AS key, 'resource' AS source
+		    SELECT arrayJoin(k) AS key, 'resource' AS source
 		    FROM (
-		        SELECT ResourceAttributes FROM traces
+		        SELECT ResourceAttributes.keys AS k FROM traces
 		        WHERE Timestamp >= ? AND Timestamp <= ?
 		        LIMIT ?
 		    )
@@ -1817,10 +1801,30 @@ func (s *Store) DistinctAttributeKeys(ctx context.Context, from, to time.Time, s
 // The scope predicate (ServiceName IN … AND the matcher groups) is applied
 // inside each LIMIT-bounded subquery so the sample is drawn from matching
 // rows, not the global stream — same scoping shape as DistinctSpanNames.
+//
+// The answer is shared between readers of the same slice and window
+// length for sharedReadTTL: the editors on an integration's settings ask
+// for thirty days of it on every open, two at a time, and an
+// integration's attribute names change far more slowly than that.
 func (s *Store) DistinctAttributeKeysScoped(ctx context.Context, serviceNames []string, from, to time.Time, sampleLimit int, attrGroups [][]LogAttrFilter) ([]AttributeKeysRow, error) {
 	if len(serviceNames) == 0 {
 		return []AttributeKeysRow{}, nil
 	}
+	sorted := slices.Sorted(slices.Values(serviceNames))
+	key := servicesKey(imclickhouse.TableFilterKey(ctx), from, to, sorted) + "|" + groupsKey(attrGroups)
+	now := time.Now()
+	if rows, ok := s.attrKeys.lookup(key, now, cloneAttrKeys); ok {
+		return rows, nil
+	}
+	rows, err := s.distinctAttributeKeysScoped(ctx, serviceNames, from, to, sampleLimit, attrGroups)
+	if err != nil {
+		return nil, err
+	}
+	s.attrKeys.store(key, rows, sharedReadTTL(to.Sub(from)), now, cloneAttrKeys)
+	return rows, nil
+}
+
+func (s *Store) distinctAttributeKeysScoped(ctx context.Context, serviceNames []string, from, to time.Time, sampleLimit int, attrGroups [][]LogAttrFilter) ([]AttributeKeysRow, error) {
 	// sampleLimit is accepted for call-site compatibility and no longer
 	// caps anything: the keys are aggregated over the window rather than
 	// sampled from it. Kept rather than removed from the signature so
@@ -1860,13 +1864,19 @@ func (s *Store) DistinctAttributeKeysScoped(ctx context.Context, serviceNames []
 	// Reading the two attribute columns over the window is what the rest
 	// of this file already does for windowed counts, and it is a
 	// columnar read of two columns rather than of rows.
+	//
+	// Only the maps' keys are read (the .keys subcolumns, as
+	// ServiceProfiles does). mapKeys(m) reads the whole map, values and
+	// all, and the values are most of it: thirty days of one integration
+	// read 16-22 GiB that way on a cell in use, mostly resource
+	// attribute values nothing here looks at.
 	q := `
 		SELECT key, source, toUInt64(count()) AS uses FROM (
-		    SELECT arrayJoin(mapKeys(SpanAttributes))      AS key, 'span' AS source
+		    SELECT arrayJoin(SpanAttributes.keys)     AS key, 'span' AS source
 		    FROM traces
 		    WHERE ` + svcIn + ` AND Timestamp >= ? AND Timestamp <= ?` + attrSQL + `
 		    UNION ALL
-		    SELECT arrayJoin(mapKeys(ResourceAttributes)) AS key, 'resource' AS source
+		    SELECT arrayJoin(ResourceAttributes.keys) AS key, 'resource' AS source
 		    FROM traces
 		    WHERE ` + svcIn + ` AND Timestamp >= ? AND Timestamp <= ?` + attrSQL + `
 		)
@@ -2443,7 +2453,30 @@ func (s *Store) SpansForTrace(ctx context.Context, traceID string, limit int) ([
 // crossed a boundary, a link edge counts traces that handed off to
 // another trace. Summing the two would produce a number that is
 // neither.
+//
+// The answer is shared by every reader of the same window length, member
+// list and table filter for sharedReadTTL of the window: an integration's
+// flow re-reads it on every refresh, and the producer side reads every
+// span of the members in the window.
 func (s *Store) ServiceLinkEdges(ctx context.Context, services []string, from, to time.Time) ([]ServiceEdgeRow, error) {
+	if len(services) < 2 {
+		return nil, nil
+	}
+	sorted := slices.Sorted(slices.Values(services))
+	key := servicesKey(imclickhouse.TableFilterKey(ctx), from, to, sorted)
+	now := time.Now()
+	if rows, ok := s.linkEdges.lookup(key, now, cloneEdgeRows); ok {
+		return rows, nil
+	}
+	rows, err := s.serviceLinkEdges(ctx, services, from, to)
+	if err != nil {
+		return nil, err
+	}
+	s.linkEdges.store(key, rows, sharedReadTTL(to.Sub(from)), now, cloneEdgeRows)
+	return rows, nil
+}
+
+func (s *Store) serviceLinkEdges(ctx context.Context, services []string, from, to time.Time) ([]ServiceEdgeRow, error) {
 	if len(services) < 2 {
 		return nil, nil
 	}
@@ -4802,6 +4835,27 @@ func (s *Store) MetricMatchCounts(ctx context.Context, p MetricCatalogParams) (s
 		return 0, 0, fmt.Errorf("metric match counts: %w", err)
 	}
 	return series, points, nil
+}
+
+// AnyMetricPoint says whether any metric point matches p, with the same
+// predicate as MetricMatchCounts. Asking whether an integration with no
+// traces carried metrics used to count its series over the whole window
+// (MetricMatchCounts), once per quiet integration per list refresh: a
+// raw scan of every attribute map that grew with the window. One point
+// is enough to answer.
+func (s *Store) AnyMetricPoint(ctx context.Context, p MetricCatalogParams) (bool, error) {
+	where, args := metricPredicates(p)
+	q := fmt.Sprintf(`SELECT 1 FROM metrics WHERE %s LIMIT 1`, strings.Join(where, " AND "))
+	rows, err := s.conn.Query(ctx, q, args...)
+	if err != nil {
+		return false, fmt.Errorf("any metric point: %w", err)
+	}
+	defer rows.Close()
+	found := rows.Next()
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("any metric point: %w", err)
+	}
+	return found, nil
 }
 
 // metricHeadlineValue maps a metric's windowed aggregates to the single

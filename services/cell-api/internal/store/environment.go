@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	imclickhouse "github.com/sluicio/sluicio-app/pkg/clickhouse"
 )
 
 // EnvironmentAttrKey addresses the environment a row was produced in
@@ -396,7 +398,26 @@ func (s *Store) SignalEnvironments(ctx context.Context, services []string, group
 // per-environment chips on the Services list (#40). Traces give the
 // messages and failures; logs and metrics count too, so a service that
 // only reports metrics (a broker) still shows where it runs.
+//
+// The answer is shared by every reader of the same window length and
+// table filter for sharedReadTTL of the window, as ListServicesIn's is:
+// the Services list re-reads both on every refresh, and this one reads
+// every span, log record and metric point of the window.
 func (s *Store) ServiceEnvironments(ctx context.Context, from, to time.Time) (map[string][]EnvironmentVolume, error) {
+	key := servicesKey(imclickhouse.TableFilterKey(ctx), from, to, nil)
+	now := time.Now()
+	if vols, ok := s.serviceEnvs.lookup(key, now, cloneEnvVolumes); ok {
+		return vols, nil
+	}
+	vols, err := s.serviceEnvironments(ctx, from, to)
+	if err != nil {
+		return nil, err
+	}
+	s.serviceEnvs.store(key, vols, sharedReadTTL(to.Sub(from)), now, cloneEnvVolumes)
+	return vols, nil
+}
+
+func (s *Store) serviceEnvironments(ctx context.Context, from, to time.Time) (map[string][]EnvironmentVolume, error) {
 	type key struct{ svc, env string }
 	vols := map[key]*EnvironmentVolume{}
 	get := func(svc, e string) *EnvironmentVolume {
