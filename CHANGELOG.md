@@ -3,8 +3,17 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.248 — 2026-12-14
+
+- test(rollup): the chips' watermark case is compared in whichever window has errors to split (a60d20f)
+- perf: share the reads the integration page, its flow and the Services list repeat (31abda0)
+- perf(integrations): the list's environment chips read the rollups and are shared (cf3f45e)
+- perf(integrations): share a gated integration's count between list readers (006a527)
+- perf(integrations): ask whether a quiet integration carried metrics with one point (c80a53e)
+
 ## v0.11.247 — 2026-12-09
 
+- release v0.11.247 - refresh internal changelog (8ee3dcc)
 - fix(flow): the remembered shape reads only hours already in the new rollup shape (2a03651)
 - test(rollup): the live probe compares windows from where a rolled read starts (87afc32)
 - fix(flow): a message delivered within its trace is a call through the deliverer (612cc04)
