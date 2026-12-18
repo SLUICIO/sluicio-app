@@ -108,3 +108,35 @@ func TestConvertMetrics_SummaryCountedAsSkipped(t *testing.T) {
 		t.Fatalf("rows = %+v, want only the gauge", rows)
 	}
 }
+
+// A series that disappears from a Prometheus scrape ends with a point
+// flagged "no recorded value". Stored, it would read as a zero nobody
+// measured, so it must leave no row - and it is not an unsupported point
+// either, so it must not count as skipped.
+func TestConvertMetrics_NoRecordedValueIsNotAZero(t *testing.T) {
+	const stale = uint32(metricspb.DataPointFlags_DATA_POINT_FLAGS_NO_RECORDED_VALUE_MASK)
+	one := &metricspb.NumberDataPoint_AsDouble{AsDouble: 1}
+	for name, m := range map[string]*metricspb.Metric{
+		"gauge": {Data: &metricspb.Metric_Gauge{Gauge: &metricspb.Gauge{
+			DataPoints: []*metricspb.NumberDataPoint{{Value: one}, {Flags: stale}},
+		}}},
+		"sum": {Data: &metricspb.Metric_Sum{Sum: &metricspb.Sum{
+			IsMonotonic: true,
+			DataPoints:  []*metricspb.NumberDataPoint{{Value: one}, {Flags: stale}},
+		}}},
+		"histogram": {Data: &metricspb.Metric_Histogram{Histogram: &metricspb.Histogram{
+			DataPoints: []*metricspb.HistogramDataPoint{{Count: 1, Sum: proto.Float64(1)}, {Flags: stale}},
+		}}},
+		"exponential histogram": {Data: &metricspb.Metric_ExponentialHistogram{ExponentialHistogram: &metricspb.ExponentialHistogram{
+			DataPoints: []*metricspb.ExponentialHistogramDataPoint{{Count: 1, Sum: proto.Float64(1)}, {Flags: stale}},
+		}}},
+	} {
+		rows, skipped := ConvertMetricsRequest(metricsRequest(m))
+		if len(rows) != 1 || rows[0].Value != 1 {
+			t.Errorf("%s: rows = %+v, want only the recorded point", name, rows)
+		}
+		if skipped != 0 {
+			t.Errorf("%s: skipped = %d, want 0", name, skipped)
+		}
+	}
+}

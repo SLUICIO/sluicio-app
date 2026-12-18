@@ -16,7 +16,8 @@ import (
 // like explicit ones - MetricType "histogram", Value = sum, Count =
 // count - since only sum/count is kept and buckets are dropped either
 // way. Summary points are not stored; see 0003_metrics.sql for the
-// rationale. skipped counts the data points dropped so the caller can
+// rationale. Points flagged "no recorded value" are markers, not
+// measurements, and are dropped without counting as skipped. skipped counts the data points dropped so the caller can
 // surface them instead of losing them silently.
 func ConvertMetricsRequest(resourceMetrics []*metricspb.ResourceMetrics) (rows []MetricRow, skipped int) {
 	for _, rm := range resourceMetrics {
@@ -50,6 +51,9 @@ func convertMetric(m *metricspb.Metric, resourceAttrs map[string]string, service
 	switch data := m.GetData().(type) {
 	case *metricspb.Metric_Gauge:
 		for _, dp := range data.Gauge.GetDataPoints() {
+			if noRecordedValue(dp.GetFlags()) {
+				continue
+			}
 			r := base()
 			r.MetricType = "gauge"
 			r.Timestamp = time.Unix(0, int64(dp.GetTimeUnixNano())).UTC()
@@ -64,6 +68,9 @@ func convertMetric(m *metricspb.Metric, resourceAttrs map[string]string, service
 			monotonic = 1
 		}
 		for _, dp := range data.Sum.GetDataPoints() {
+			if noRecordedValue(dp.GetFlags()) {
+				continue
+			}
 			r := base()
 			r.MetricType = "sum"
 			r.Timestamp = time.Unix(0, int64(dp.GetTimeUnixNano())).UTC()
@@ -75,6 +82,9 @@ func convertMetric(m *metricspb.Metric, resourceAttrs map[string]string, service
 		}
 	case *metricspb.Metric_Histogram:
 		for _, dp := range data.Histogram.GetDataPoints() {
+			if noRecordedValue(dp.GetFlags()) {
+				continue
+			}
 			r := base()
 			r.MetricType = "histogram"
 			r.Timestamp = time.Unix(0, int64(dp.GetTimeUnixNano())).UTC()
@@ -89,6 +99,9 @@ func convertMetric(m *metricspb.Metric, resourceAttrs map[string]string, service
 		// bucket encoding (scale, offsets) doesn't matter. Apache Airflow
 		// 3.x forces this aggregation for all its timing metrics.
 		for _, dp := range data.ExponentialHistogram.GetDataPoints() {
+			if noRecordedValue(dp.GetFlags()) {
+				continue
+			}
 			r := base()
 			r.MetricType = "histogram"
 			r.Timestamp = time.Unix(0, int64(dp.GetTimeUnixNano())).UTC()
@@ -107,6 +120,16 @@ func convertMetric(m *metricspb.Metric, resourceAttrs map[string]string, service
 		// Unset Data oneof - nothing to store.
 	}
 	return rows, skipped
+}
+
+// noRecordedValue reports whether a data point only marks that its series
+// ended. The Prometheus receiver sends one when a series disappears: a
+// target went away, a scrape failed, a label changed value. The point has
+// no value, so storing it would invent a zero. That zero breaches every
+// "below 1" check on a series that merely went away, and a counter that
+// "fell" to it reads as having risen by its whole lifetime total.
+func noRecordedValue(flags uint32) bool {
+	return flags&uint32(metricspb.DataPointFlags_DATA_POINT_FLAGS_NO_RECORDED_VALUE_MASK) != 0
 }
 
 // numberDataPointValue resolves a NumberDataPoint's value, which is a
