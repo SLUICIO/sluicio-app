@@ -57,6 +57,23 @@ describe("the deployment limits banner", () => {
     const status = await screen.findByRole("status");
     expect(status.textContent).toMatch(/Integrations at 80%.*20 of 25/);
     expect(screen.getByRole("link", { name: "Change plan" })).toHaveAttribute("href", "https://portal.example.com/plan");
+    // An admin here may have no account there.
+    expect(status.textContent).toMatch(/Ask whoever manages your subscription/);
+  });
+
+  it("waits until 90% when the limit is above 25", async () => {
+    state.admin = true;
+    state.limits = { monitored_entities: { used: 40, limit: 50 } };
+    const { unmount } = render(<DeploymentLimitsBanner />);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByRole("status")).toBeNull();
+    unmount();
+    state.limits = { monitored_entities: { used: 45, limit: 50 } };
+    render(<DeploymentLimitsBanner />);
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toMatch(/Integrations at 90%.*45 of 50/);
+    // No link to change plan, so nobody to ask about it either.
+    expect(status.textContent).not.toMatch(/subscription/);
   });
 
   it("shows nothing when the deployment sets no limits", async () => {

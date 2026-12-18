@@ -6,17 +6,18 @@
 // The storage half is the important one, and a pausing instance at its
 // limit is shown to EVERYONE: telemetry is being refused, so every page
 // stops showing new data, and whoever is looking deserves to know why
-// rather than suspect their own systems. The early warnings (80%, as the
-// Acceptable Use Policy 4.3 sets) and the integration count are for
-// admins, who are the ones who can act, with a link to change plan when
-// the deployment names one.
+// rather than suspect their own systems. The early warnings (storage from
+// 80%, the integration count as nearEntityLimit says) are for admins, who
+// are the ones who can act, with a link to change plan when the deployment
+// names one.
 
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { LimitsStatus } from "../api/types";
+import { nearEntityLimit } from "../lib/entityLimit";
 import { useCurrentUser } from "../lib/useCurrentUser";
 
-const WARN_AT = 0.8;
+const STORAGE_WARN_AT = 0.8;
 const POLL_MS = 5 * 60_000;
 
 export function formatGB(bytes: number): string {
@@ -48,14 +49,16 @@ export function DeploymentLimitsBanner() {
 
   if (!limits) return null;
   // The plan sets these limits, so the way past one is a bigger plan.
-  // Offered to admins, who are the ones who can order it.
+  // Offered to admins, who are the likeliest to order it. An admin here
+  // need not have an account where the link goes, hence who to ask.
   const changePlan =
     isAdmin && limits.plan_url ? (
       <>
         {" "}
         <a href={limits.plan_url} target="_blank" rel="noreferrer">
           Change plan
-        </a>
+        </a>{" "}
+        (no access there? Ask whoever manages your subscription.)
       </>
     ) : null;
   const st = limits.storage;
@@ -93,7 +96,7 @@ export function DeploymentLimitsBanner() {
         </>
       ),
     });
-  } else if (st && isAdmin && used >= st.limit_bytes * WARN_AT) {
+  } else if (st && isAdmin && used >= st.limit_bytes * STORAGE_WARN_AT) {
     banners.push({
       tone: "warn",
       text: (
@@ -119,7 +122,7 @@ export function DeploymentLimitsBanner() {
         </>
       ),
     });
-  } else if (ent && isAdmin && ent.used >= ent.limit * WARN_AT) {
+  } else if (ent && isAdmin && nearEntityLimit(ent.used, ent.limit)) {
     banners.push({
       tone: "warn",
       text: (

@@ -34,7 +34,7 @@ func TestTheEntityLimitRefusalPointsToTheirPlan(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(body.Error.Message, "at most 25") || !strings.Contains(body.Error.Message, "change plan at https://portal.example.com/plan") {
+	if !strings.Contains(body.Error.Message, "at most 25") || !strings.Contains(body.Error.Message, "change plan at https://portal.example.com/plan (no access there? Ask whoever manages your subscription)") {
 		t.Errorf("message %q does not give the limit and the way to upgrade", body.Error.Message)
 	}
 	if body.PlanURL != "https://portal.example.com/plan" {

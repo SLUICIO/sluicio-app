@@ -14,6 +14,7 @@ import { useSearchParams } from "react-router-dom";
 import type { IntegrationUsage } from "../api/types";
 import AdvisorPanel from "../components/AdvisorPanel";
 import UsageReport from "../components/usage/UsageReport";
+import { nearEntityLimit } from "../lib/entityLimit";
 import { formatNumber } from "../lib/format";
 import { useLicense } from "../lib/useLicense";
 import { usePageTitle } from "../lib/usePageTitle";
@@ -74,7 +75,7 @@ export default function Usage() {
 
 // The licensed-usage KPI: "5 of 25" (or "1 of unlimited") monitored entities —
 // integrations + systems — with a breakdown sub-line. Tinted neutral /
-// warning (≥80% of cap) / error (cap reached).
+// warning (close to the cap, see nearEntityLimit) / error (cap reached).
 function IntegrationKpiCard({ usage, loading }: { usage?: IntegrationUsage; loading: boolean }) {
   if (loading || !usage) {
     return (
@@ -86,7 +87,7 @@ function IntegrationKpiCard({ usage, loading }: { usage?: IntegrationUsage; load
     );
   }
   const { used, integration_count, system_count, limit, unlimited, over_limit } = usage;
-  const near = !unlimited && !over_limit && limit > 0 && used >= Math.ceil(limit * 0.8);
+  const near = !unlimited && !over_limit && nearEntityLimit(used, limit);
   const tone: "ok" | "warn" | "error" = unlimited ? "ok" : over_limit ? "error" : near ? "warn" : "ok";
   const palette = {
     ok: { bg: "var(--surface-2)", border: "var(--border)", ink: "var(--ink)" },

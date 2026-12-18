@@ -100,8 +100,9 @@ limits:
   # Integrations and systems combined. At the limit no new one can be
   # created; nothing existing is removed if it is lowered.
   monitoredEntities: 0
-  # Where the customer changes plan. Linked for admins from 80% of either
-  # limit and from the refusal at the limit. Empty: no link.
+  # Where the customer changes plan. Linked from the refusal at the limit,
+  # and for admins from the warnings before it: 80% of either limit, or 90%
+  # of monitoredEntities when that is above 25. Empty: no link.
   planURL: ""
 
 # Token for reading usage against those limits from outside

@@ -29,9 +29,10 @@ func (h *Handlers) refusedByEntityLimit(w http.ResponseWriter, err error) bool {
 		msg = fmt.Sprintf("this instance allows at most %d integrations and systems combined; remove one to add another", h.MonitoredEntityLimit)
 	}
 	// The plan sets the limit (Acceptable Use Policy 4.3), so the way past
-	// it is a bigger plan, named where the refusal is read.
+	// it is a bigger plan, named where the refusal is read. Whoever reads it
+	// need not have an account there, hence who to ask.
 	if h.PlanURL != "" {
-		msg += ", or change plan at " + h.PlanURL
+		msg += ", or change plan at " + h.PlanURL + " (no access there? Ask whoever manages your subscription)"
 	}
 	// The usual error body, with the link beside it for a client that
 	// wants to offer it as a button.
