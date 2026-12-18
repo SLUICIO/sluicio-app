@@ -44,7 +44,18 @@ export default function MetricRow({
       ? "var(--warn)"
       : "var(--primary)";
   return (
-    <div className={`mtbl-row ${selected ? "is-sel" : ""} ${breached ? "breached" : ""}`} onClick={onClick}>
+    <div
+      className={`mtbl-row ${selected ? "is-sel" : ""} ${breached ? "breached" : ""}`}
+      role="button"
+      tabIndex={0}
+      onClick={onClick}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onClick();
+        }
+      }}
+    >
       <div className="mt-name">
         <span className="m-name-text">{entry.name}</span>
         <span className="m-desc">
