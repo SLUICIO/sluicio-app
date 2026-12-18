@@ -14,6 +14,7 @@ export interface SchemaGraphNode {
   id: string;
   kind: "schema" | "service";
   label: string;
+  version?: string;
   schemaId?: string;
 }
 
@@ -62,7 +63,8 @@ export function buildSchemaGraph(t: SchemaTopology, showAssumed = true): SchemaG
   const nodes: SchemaGraphNode[] = t.schemas.map((s) => ({
     id: schemaNodeId(s.id),
     kind: "schema",
-    label: s.version ? `${s.name} ${s.version}` : s.name,
+    label: s.name,
+    version: s.version,
     schemaId: s.id,
   }));
   const edges = new Map<string, SchemaGraphEdge>();

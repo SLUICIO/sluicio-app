@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import { layout } from "../components/IntegrationFlow";
-import { roundedPath, routeAround, routeKey, type Point, type Route } from "./flowRoute";
+import { placeLabels, roundedPath, routeAround, routeKey, type Point, type Route } from "./flowRoute";
 
 const W = 180;
 const H = 76;
@@ -32,7 +32,8 @@ function draw(pairs: string[]) {
     lines.map((l) => ({ ...l, call_count: 1, error_count: 0 })),
     H,
   );
-  return { positions, routes: routeAround(positions, lines, W, H) };
+  const routes = routeAround(positions, lines, W, H);
+  return { positions, routes, labels: placeLabels(positions, lines, routes, W, H) };
 }
 
 describe("routeAround", () => {
@@ -114,6 +115,31 @@ describe("routeAround", () => {
       const { positions, routes } = draw([...pairs]);
       for (const [key, r] of routes) expect(hits(r, positions), `${round}: ${key}`).toEqual([]);
     }
+  });
+});
+
+describe("placeLabels", () => {
+  // As seen: the first document's line to the carrier and the third one's to
+  // the translator have their middle in the same spot.
+  it("keeps labels apart where lines meet", () => {
+    const pairs = ["erp>d1", "erp>d2", "erp>d3", "web>d4", "web>d5", "d1>translator", "d3>translator", "d2>carrier", "d4>carrier", "d5>import", "d5>warehouse"];
+    const { labels } = draw(pairs);
+    expect(labels.size).toBe(pairs.length);
+    const at = [...labels.values()];
+    at.forEach((a, i) => at.slice(i + 1).forEach((b) => expect(Math.abs(a.x - b.x) >= 24 || Math.abs(a.y - b.y) >= 16).toBe(true)));
+  });
+
+  it("puts a label beside the box only its line touches", () => {
+    const { positions, labels } = draw(["a>x", "b>x", "c>x", "x>p", "x>q"]);
+    const row = (id: string) => positions.get(id)!.y + H / 2;
+    for (const id of ["a", "b", "c"]) expect(labels.get(`${id}|x`)!.y).toBe(row(id));
+    for (const id of ["p", "q"]) expect(labels.get(`x|${id}`)!.y).toBe(row(id));
+  });
+
+  it("stays halfway when there is room", () => {
+    const positions = new Map([["a", { x: 0, y: 0 }], ["b", { x: 260, y: 200 }]]);
+    expect(placeLabels(positions, [line("a>b")], new Map(), W, H).get("a|b")).toEqual({ x: 220, y: 138 });
+    expect(placeLabels(positions, [{ ...line("a>b"), labelWidth: 0 }], new Map(), W, H).size).toBe(0);
   });
 });
 

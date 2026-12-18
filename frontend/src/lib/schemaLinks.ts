@@ -14,8 +14,10 @@ export const DIRECTION_VERB: Record<SchemaDirection, string> = {
   handles: "handles",
 };
 
+// The dot keeps the version apart from a name that ends in one, like
+// "order-created.v1".
 export const schemaLabel = (s: { name: string; version?: string }): string =>
-  s.version ? `${s.name} ${s.version}` : s.name;
+  s.version ? `${s.name} · ${s.version}` : s.name;
 
 // crossing is what one service sends and another receives. The schema
 // itself is compared, not its name: two versions are two shapes.

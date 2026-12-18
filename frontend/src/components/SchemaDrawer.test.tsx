@@ -31,7 +31,7 @@ describe("SchemaDrawer", () => {
     document.addEventListener("keydown", under);
     page();
     fireEvent.click(screen.getByRole("button", { name: "order.created" }));
-    const drawer = await screen.findByRole("dialog", { name: "order.created 2" });
+    const drawer = await screen.findByRole("dialog", { name: "order.created · 2" });
     expect(getSchema).toHaveBeenCalledWith("7");
     expect(drawer.textContent).toContain("A new order");
     expect(drawer.textContent).toContain("Nobody has added its content yet");

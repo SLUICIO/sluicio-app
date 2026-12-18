@@ -145,7 +145,7 @@ test("a schema is suggested where a registry's message is seen", async ({ page, 
     // Each names the evidence. One yes, one no.
     await card.getByRole("link", { name: "Proposals" }).click();
     const suggested = (label: string) => page.locator(".prop-card").filter({ hasText: label });
-    const sends = suggested(`${service} sends ${order} 1`);
+    const sends = suggested(`${service} sends ${order} version 1`);
     await expect(sends.getByText(`messaging.destination.name = orders.${run}`)).toBeVisible();
     await expect(sends.getByText(`Sluicio · Schema registry ${name}`)).toBeVisible();
     const linked = async () => (await (await api.get(`/api/v1/schemas?q=${order}`)).text()).includes(service);
@@ -153,7 +153,7 @@ test("a schema is suggested where a registry's message is seen", async ({ page, 
     await sends.getByRole("button", { name: /^Approve/ }).click();
     await expect(sends).toHaveCount(0);
     expect(await linked()).toBe(true);
-    const receives = suggested(`${service} receives ${parcel} 1`);
+    const receives = suggested(`${service} receives ${parcel} version 1`);
     await receives.getByRole("button", { name: /^Reject/ }).click();
     await expect(receives).toHaveCount(0);
 

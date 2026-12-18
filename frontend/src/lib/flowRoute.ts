@@ -156,6 +156,53 @@ export function routeAround(positions: Map<string, Point>, lines: Line[], w: num
   return out;
 }
 
+// placeLabels gives every line with a label a place for it, none on top of
+// another. Lines that meet share a stretch, and a label there could be any of
+// theirs, so it goes to the end its line has to itself: beside the box only
+// this line leaves, or only this one enters. Otherwise it is halfway, where
+// React Flow would put it. From there it moves along its line until it is
+// free.
+export function placeLabels(positions: Map<string, Point>, lines: Line[], routes: Map<string, Route>, w: number, h: number): Map<string, Point> {
+  const out = new Map<string, Point>();
+  const placed: { x: number; y: number; w: number }[] = [];
+  const put = (e: Line, at: Point) => {
+    out.set(routeKey(e), at);
+    placed.push({ ...at, w: e.labelWidth ?? 0 });
+  };
+  const direct: { e: Line; x: number; from: number; to: number }[] = [];
+  for (const e of lines) {
+    const s = positions.get(e.source);
+    const t = positions.get(e.target);
+    if (!s || !t || !e.labelWidth) continue;
+    const route = routes.get(routeKey(e));
+    if (route) put(e, route.label);
+    else if (t.x <= s.x) put(e, { x: (s.x + t.x + w) / 2, y: Math.max(s.y, t.y) + h + LOOP_OFFSET });
+    else direct.push({ e, x: (s.x + w + t.x) / 2, from: s.y + h / 2, to: t.y + h / 2 });
+  }
+  // The level parts of the others, which a label had better not cover.
+  const level = direct.flatMap((d) => [{ e: d.e, x: d.x, y: d.from }, { e: d.e, x: d.x, y: d.to }]);
+  const leaving = new Map<string, number>();
+  const entering = new Map<string, number>();
+  for (const { e } of direct) {
+    leaving.set(e.source, (leaving.get(e.source) ?? 0) + 1);
+    entering.set(e.target, (entering.get(e.target) ?? 0) + 1);
+  }
+  // The short ones first: they have the least choice.
+  direct.sort((a, b) => Math.abs(a.to - a.from) - Math.abs(b.to - b.from));
+  for (const { e, x, from, to } of direct) {
+    const lw = e.labelWidth!;
+    const [out1, in1] = [leaving.get(e.source) === 1, entering.get(e.target) === 1];
+    const start = out1 === in1 ? (from + to) / 2 : out1 ? from : to;
+    const ys = [start];
+    const [top, bottom] = [Math.min(from, to), Math.max(from, to)];
+    for (let d = 4; d <= bottom - top; d += 4) ys.push(...[start + d, start - d].filter((y) => y >= top && y <= bottom));
+    const apart = (y: number) => placed.every((l) => Math.abs(l.y - y) >= LABEL_H || Math.abs(l.x - x) >= (l.w + lw) / 2 + 8);
+    const open = (y: number) => level.every((l) => l.e === e || l.x !== x || Math.abs(l.y - y) >= LABEL_H / 2);
+    put(e, { x, y: ys.find((y) => apart(y) && open(y)) ?? ys.find(apart) ?? start });
+  }
+  return out;
+}
+
 // loopIsClear says whether a line that runs back can go from the bottom of
 // one box to the bottom of the other without meeting a third.
 function loopIsClear(positions: Map<string, Point>, e: Line, w: number, h: number): boolean {

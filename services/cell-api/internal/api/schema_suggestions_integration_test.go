@@ -169,9 +169,9 @@ func TestSchemaSuggestions(t *testing.T) {
 
 	// Without discovery there is one per service. The editor sees shop's.
 	pass(now)
-	want("the administrator's inbox", inbox(admin), "erp receives Order 2", "erp sends Parcel 1", "shop sends Order 2")
-	want("the editor's", inbox(editor), "shop sends Order 2")
-	if code, _ := do(editor, http.MethodPost, "/api/v1/proposals/"+ids["erp sends Parcel 1"]+"/reject", nil); code != http.StatusNotFound {
+	want("the administrator's inbox", inbox(admin), "erp receives Order version 2", "erp sends Parcel version 1", "shop sends Order version 2")
+	want("the editor's", inbox(editor), "shop sends Order version 2")
+	if code, _ := do(editor, http.MethodPost, "/api/v1/proposals/"+ids["erp sends Parcel version 1"]+"/reject", nil); code != http.StatusNotFound {
 		t.Errorf("a proposal about a hidden service: %d", code)
 	}
 	list, err := h.Proposals.List(ctx, org, "", 0)
@@ -187,7 +187,7 @@ func TestSchemaSuggestions(t *testing.T) {
 		return rows[slices.IndexFunc(rows, func(s schemas.Schema) bool { return s.Name == "Parcel" })].ID
 	}()
 	must(h.Schemas.SetServiceSchemas(ctx, org, "shop", nil, []uuid.UUID{parcel}))
-	if code, out := do(editor, http.MethodPost, "/api/v1/proposals/"+ids["shop sends Order 2"]+"/approve", nil); code != http.StatusOK {
+	if code, out := do(editor, http.MethodPost, "/api/v1/proposals/"+ids["shop sends Order version 2"]+"/approve", nil); code != http.StatusOK {
 		t.Fatalf("approve: %d %v", code, out)
 	}
 	set := func(svc string) []string {
@@ -202,7 +202,7 @@ func TestSchemaSuggestions(t *testing.T) {
 	want("shop's schemas", set("shop"), "out Order 2", "out Parcel 1")
 
 	// An answer is an answer: rejected, or approved and taken off again.
-	if code, _ := do(admin, http.MethodPost, "/api/v1/proposals/"+ids["erp sends Parcel 1"]+"/reject", nil); code != http.StatusOK {
+	if code, _ := do(admin, http.MethodPost, "/api/v1/proposals/"+ids["erp sends Parcel version 1"]+"/reject", nil); code != http.StatusOK {
 		t.Errorf("reject: %d", code)
 	}
 	must(h.Schemas.SetServiceSchemas(ctx, org, "shop", nil, nil))
@@ -210,7 +210,7 @@ func TestSchemaSuggestions(t *testing.T) {
 	_, err = pool.Exec(ctx, `DELETE FROM background_watermarks`)
 	must(err)
 	pass(now)
-	want("after another look at the same spans", inbox(admin), "erp receives Order 2")
+	want("after another look at the same spans", inbox(admin), "erp receives Order version 2")
 	pass(now.Add(time.Minute))
 	if ch.reads != reads+7+1 {
 		t.Errorf("%d reads: a week once, then only what is new", ch.reads-reads)
@@ -227,7 +227,7 @@ func TestSchemaSuggestions(t *testing.T) {
 	must(err)
 	pass(now)
 	const alias = "com.example.order.created is Order"
-	want("with discovery", inbox(admin), alias, "erp receives Order 2")
+	want("with discovery", inbox(admin), alias, "erp receives Order version 2")
 	want("an alias is an administrator's", inbox(editor))
 	if code, _ := do(editor, http.MethodPost, "/api/v1/proposals/"+ids[alias]+"/approve", nil); code != http.StatusNotFound {
 		t.Errorf("the editor approves an alias: %d", code)

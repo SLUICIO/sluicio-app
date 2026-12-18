@@ -98,7 +98,7 @@ describe("proposal view", () => {
     const pin = { service: "erp", direction: "in", schema_id: "x", schema: "Order", version: "2" };
     expect(proposedRuleLines("service_schema", pin)).toEqual([
       { label: "Service", value: "erp" },
-      { label: "Receives", value: "Order 2" },
+      { label: "Receives", value: "Order · 2" },
     ]);
     expect(proposedRuleLines("service_schema", { ...pin, direction: "out", version: undefined })[1]).toEqual({ label: "Sends", value: "Order" });
   });

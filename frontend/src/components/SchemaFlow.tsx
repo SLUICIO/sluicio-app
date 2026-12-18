@@ -20,8 +20,8 @@ import ReactFlow, {
   type NodeProps,
 } from "reactflow";
 import "reactflow/dist/style.css";
-import { chains, related, type SchemaEdgeState, type SchemaGraph, type SchemaGraphNode } from "../lib/schemaTopology";
-import { LOOP_OFFSET, routeAround, routeKey, type Route } from "../lib/flowRoute";
+import { chains, related, type SchemaEdgeState, type SchemaGraph, type SchemaGraphEdge, type SchemaGraphNode } from "../lib/schemaTopology";
+import { LOOP_OFFSET, placeLabels, routeAround, routeKey, type Point, type Route } from "../lib/flowRoute";
 import {
   EDGE_LABEL_PX,
   NAME_LINE_H,
@@ -33,7 +33,7 @@ import {
   layout,
   maxNameLines,
 } from "./IntegrationFlow";
-import RoutedEdge from "./RoutedEdge";
+import { edgeTypes, labelsOnTop } from "./RoutedEdge";
 
 export const EDGE_DASH: Record<SchemaEdgeState, string | undefined> = {
   step: undefined,
@@ -84,9 +84,12 @@ function FlowBox({ data }: NodeProps<NodeData>) {
         color: "var(--ink-2)",
       }}
     >
-      <div style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: "0.04em", color: "var(--muted)" }}>{data.kind}</div>
+      <div style={{ fontSize: 10, color: "var(--muted)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+        <span style={{ textTransform: "uppercase", letterSpacing: "0.04em" }}>{data.kind}</span>
+        {data.version && ` · version ${data.version}`}
+      </div>
       <div
-        title={data.label}
+        title={data.version ? `${data.label}, version ${data.version}` : data.label}
         style={{
           fontSize: 14,
           fontWeight: 600,
@@ -110,7 +113,6 @@ function FlowBox({ data }: NodeProps<NodeData>) {
 }
 
 const nodeTypes = { box: FlowBox };
-const edgeTypes = { routed: RoutedEdge };
 
 interface Props {
   graph: SchemaGraph;
@@ -124,11 +126,12 @@ function Inner({ graph, selected, onSelect }: Props) {
   const lines = useMemo(() => maxNameLines(graph.nodes.map((n) => n.label), canvasMeasure()), [graph]);
   const height = NODE_H - 18 + (lines - 1) * NAME_LINE_H;
 
-  const { positions, routes } = useMemo(() => {
+  const { positions, routes, places } = useMemo(() => {
     const measure = canvasMeasure(`600 ${EDGE_LABEL_PX}px`);
     const labels = new Map(graph.edges.map((e) => [`${e.source}|${e.target}`, e.label ?? ""]));
     const all = new Map<string, { x: number; y: number }>();
     const around = new Map<string, Route>();
+    const places = new Map<string, Point>();
     const labelWidth = (e: { source: string; target: string }) => {
       const text = labels.get(`${e.source}|${e.target}`) ?? "";
       return measure ? measure(text) : text.length * EDGE_LABEL_PX * 0.6;
@@ -150,10 +153,12 @@ function Inner({ graph, selected, onSelect }: Props) {
       });
       placed.forEach((p, id) => all.set(id, p));
       const lines = chain.edges.map((e) => ({ source: e.source, target: e.target, labelWidth: labelWidth(e) }));
-      routeAround(placed, lines, NODE_W, height).forEach((r, key) => around.set(key, r));
+      const ways = routeAround(placed, lines, NODE_W, height);
+      ways.forEach((r, key) => around.set(key, r));
+      placeLabels(placed, lines, ways, NODE_W, height).forEach((at, key) => places.set(key, at));
       top = bottom + CHAIN_GAP;
     }
-    return { positions: all, routes: around };
+    return { positions: all, routes: around, places };
   }, [graph, height]);
 
   const about = useMemo(
@@ -168,10 +173,11 @@ function Inner({ graph, selected, onSelect }: Props) {
     data: { ...n, height, lines, selected: n.id === selected, dimmed: about !== null && !about.has(n.id) },
     draggable: false,
   }));
-  const edges: Edge[] = graph.edges.map((e) => {
+  const dimmedEdge = (e: { source: string; target: string }) => about !== null && !(about.has(e.source) && about.has(e.target));
+  const draw = (e: SchemaGraphEdge): Edge => {
     const route = routes.get(routeKey(e));
     const back = !route && isBackEdge(positions, e);
-    const dimmed = about !== null && !(about.has(e.source) && about.has(e.target));
+    const dimmed = dimmedEdge(e);
     const guess = e.state === "assumed" || e.state === "confirmed";
     return {
       id: `${e.source}|${e.target}`,
@@ -199,7 +205,9 @@ function Inner({ graph, selected, onSelect }: Props) {
       },
       markerEnd: { type: MarkerType.ArrowClosed, color: EDGE_COLOR[e.state], width: 14, height: 14 },
     };
-  });
+  };
+  // What is not about the selected one goes under what is, labels too.
+  const edges = [true, false].flatMap((dim) => labelsOnTop(graph.edges.filter((e) => dimmedEdge(e) === dim).map(draw), places));
 
   useEffect(() => {
     const t = window.setTimeout(() => rf.fitView({ padding: 0.15, maxZoom: 1.05 }), 0);

@@ -9,6 +9,7 @@ import type { AlertRule, TraceCompletionStage } from "../api/types";
 import { environmentLabel } from "./activeEnvironment";
 import { alertCondition } from "./alertRule";
 import { spanLabel, spansOf } from "./completionStages";
+import { schemaLabel } from "./schemaLinks";
 
 export function proposalKindLabel(kind: string): string {
   switch (kind) {
@@ -64,7 +65,7 @@ export function proposedRuleLines(kind: string, after: unknown): SummaryLine[] {
   if (kind === "service_schema") {
     return [
       { label: "Service", value: String(r.service) },
-      { label: r.direction === "in" ? "Receives" : "Sends", value: [r.schema, r.version].filter(Boolean).join(" ") },
+      { label: r.direction === "in" ? "Receives" : "Sends", value: schemaLabel({ name: String(r.schema), version: r.version as string | undefined }) },
     ];
   }
   if (r.name) lines.push({ label: "Name", value: String(r.name) });

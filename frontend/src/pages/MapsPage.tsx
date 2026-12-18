@@ -14,6 +14,7 @@ import { api } from "../api/client";
 import type { MapDoc, MapExecuteResponse, MapInput, Schema, SchemaRef } from "../api/types";
 import ContentViewerDrawer from "../components/ContentViewerDrawer";
 import { EditDrawer } from "../components/primitives";
+import { schemaLabel } from "../lib/schemaLinks";
 import { usePageTitle } from "../lib/usePageTitle";
 import { useCurrentUser } from "../lib/useCurrentUser";
 
@@ -267,7 +268,7 @@ function SchemaPill({ schema, side }: { schema: SchemaRef | null; side: "from" |
       <span className="muted" style={{ fontSize: 11 }} title={`No ${side}-schema set`}>—</span>
     );
   }
-  const label = schema.version ? `${schema.name} · ${schema.version}` : schema.name;
+  const label = schemaLabel(schema);
   return (
     <Link
       to={`/schemas`}

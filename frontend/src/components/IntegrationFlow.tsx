@@ -36,10 +36,10 @@ import type {
   TraceNodeState,
 } from "../api/types";
 import { formatDateTime, formatNumber, formatRelative } from "../lib/format";
-import { LOOP_OFFSET, routeAround, routeKey } from "../lib/flowRoute";
+import { LOOP_OFFSET, placeLabels, routeAround, routeKey } from "../lib/flowRoute";
 import { crossing, schemaLabel } from "../lib/schemaLinks";
 import { traceNodeVisual } from "../lib/traceNodeVisual";
-import RoutedEdge from "./RoutedEdge";
+import { edgeTypes, labelsOnTop } from "./RoutedEdge";
 
 interface Props {
   nodes: FlowNode[];
@@ -327,7 +327,6 @@ function ServiceNode({ data, selected }: NodeProps<ServiceNodeData>) {
 }
 
 const nodeTypes = { service: ServiceNode };
-const edgeTypes = { routed: RoutedEdge };
 
 const HIDDEN_HANDLE = { opacity: 0, width: 1, height: 1, minWidth: 0, minHeight: 0, border: "none" };
 
@@ -588,7 +587,7 @@ function Inner({
 
   // Labels are measured in their own font, again once the web font has
   // loaded, so the columns open exactly as wide as the labels need.
-  const { positions, routes } = useMemo(() => {
+  const { positions, routes, places } = useMemo(() => {
     const regular = canvasMeasure(`400 ${EDGE_LABEL_PX}px`);
     const bold = canvasMeasure(`600 ${EDGE_LABEL_PX}px`);
     const labelWidth = (e: FlowEdge) => {
@@ -600,7 +599,8 @@ function Inner({
     };
     const positions = layout(rawNodes, rawEdges, nodeH, labelWidth);
     const lines = rawEdges.map((e) => ({ source: e.source, target: e.target, labelWidth: labelWidth(e) }));
-    return { positions, routes: routeAround(positions, lines, NODE_W, nodeH) };
+    const routes = routeAround(positions, lines, NODE_W, nodeH);
+    return { positions, routes, places: placeLabels(positions, lines, routes, NODE_W, nodeH) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rawNodes, rawEdges, nodeH, mapForEdge, crossingOn, fontsReady]);
 
@@ -632,7 +632,7 @@ function Inner({
 
   const edges: Edge[] = useMemo(
     () =>
-      rawEdges.map((e) => {
+      labelsOnTop(rawEdges.map((e) => {
         // The integration graph shows health, not error traces — hops aren't
         // reddened by errored calls any more (only highlighted-path styling).
         const isError = false;
@@ -682,8 +682,8 @@ function Inner({
             height: 14,
           },
         };
-      }),
-    [rawEdges, highlightEdges, mapForEdge, crossingOn, positions, routes],
+      }), places),
+    [rawEdges, highlightEdges, mapForEdge, crossingOn, positions, routes, places],
   );
 
   // Auto-fit whenever the data shape changes.

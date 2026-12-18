@@ -31,11 +31,11 @@ describe("IntegrationSchemas", () => {
     expect(rest).toHaveLength(0);
     const [, inCell, outCell] = within(shop).getAllByRole("cell");
     expect(inCell).toHaveTextContent(/^CheckoutRequest\s*set by hand$/);
-    expect(outCell).toHaveTextContent(/^OrderPlaced 1.0 · json\s*to warehouse · set by hand, seen in telemetry$/);
+    expect(outCell).toHaveTextContent(/^OrderPlaced · 1.0 · json\s*to warehouse · set by hand, seen in telemetry$/);
     const cells = within(warehouse).getAllByRole("cell");
     expect(cells[1]).toHaveTextContent("from shop · seen in telemetry");
     // Another version is another schema: nobody here receives it.
-    expect(cells[2]).toHaveTextContent(/^OrderPlaced 2.0\s*set by hand$/);
+    expect(cells[2]).toHaveTextContent(/^OrderPlaced · 2.0\s*set by hand$/);
   });
 
   it("has a Handles column only when something is handled", () => {

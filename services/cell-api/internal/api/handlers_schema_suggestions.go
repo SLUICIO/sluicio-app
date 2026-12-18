@@ -203,7 +203,7 @@ func versioned(schema, version string) string {
 	if version == "" {
 		return schema
 	}
-	return schema + " " + version
+	return schema + " version " + version
 }
 
 // manualSchemas are the schemas a person set on a service, never nil.
