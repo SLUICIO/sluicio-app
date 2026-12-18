@@ -275,6 +275,9 @@ func TestSeveralSchemasByHand(t *testing.T) {
 	if len(got.Schemas) != 2 || got.In == nil || got.In.Name != "b" || got.Out != nil {
 		t.Errorf("a save replaces the links set before: %+v", got)
 	}
+	if err := e.s.SetServiceSchemas(e.ctx, e.org, "never-seen", ids[:1], nil); !errors.Is(err, schemas.ErrUnknownService) {
+		t.Errorf("a service nobody has seen: %v", err)
+	}
 	if err := e.s.SetServiceSchemas(e.ctx, e.org, "erp", []uuid.UUID{uuid.New()}, nil); !errors.Is(err, schemas.ErrNotFound) {
 		t.Errorf("an unknown schema: %v", err)
 	}

@@ -125,3 +125,44 @@ func exportBundle(t *testing.T, pool *pgxpool.Pool, ctx context.Context, org uui
 	}
 	return b
 }
+
+// A new instance is configured before its services send anything. A schema
+// set by hand on one of them used to refuse the whole import.
+func TestServiceSchemasTravelBeforeTelemetry(t *testing.T) {
+	pool, org, ctx := newDB(t)
+	other := uuid.New()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO orgs (id, slug, name) VALUES ($1, 'target', 'Target')`, []any{other}},
+		{`INSERT INTO services (organization_id, service_name) VALUES ($1, 'erp')`, []any{org}},
+		{`INSERT INTO schemas (organization_id, name) VALUES ($1, 'Order')`, []any{org}},
+		{`INSERT INTO service_schemas (organization_id, service_name, direction, schema_id)
+			SELECT organization_id, 'erp', 'in', id FROM schemas WHERE organization_id = $1`, []any{org}},
+	} {
+		if _, err := pool.Exec(ctx, q.sql, q.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var actor string
+	if err := pool.QueryRow(ctx, `SELECT id::text FROM users LIMIT 1`).Scan(&actor); err != nil {
+		t.Fatal(err)
+	}
+	bundle := exportBundle(t, pool, ctx, org)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var report configtransfer.Report
+	if err := configtransfer.Import(ctx, tx, other.String(), bundle, configtransfer.Options{Mode: configtransfer.ModeStrict, ActorUserID: actor}, &report); err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	if err := tx.QueryRow(ctx, `
+		SELECT s.name FROM service_schemas l JOIN schemas s ON s.id = l.schema_id
+		WHERE l.organization_id = $1 AND l.service_name = 'erp' AND s.organization_id = $1`, other).Scan(&name); err != nil || name != "Order" {
+		t.Fatalf("the link in the target: %q, %v", name, err)
+	}
+}

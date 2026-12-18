@@ -137,11 +137,14 @@ type Usage struct {
 
 // Errors surfaced to callers.
 var (
-	ErrNotFound     = errors.New("schemas: not found")
-	ErrNameExists   = errors.New("schemas: name and version already in use")
-	ErrValidation   = errors.New("schemas: validation error")
-	ErrBadDirection = errors.New("schemas: direction must be 'in' or 'out'")
-	ErrBadKind      = errors.New("schemas: kind must be schema|example|other (transformations belong in Maps)")
+	ErrNotFound = errors.New("schemas: not found")
+
+	// ErrUnknownService is a link to a service no telemetry has named.
+	ErrUnknownService = errors.New("service has not been seen")
+	ErrNameExists     = errors.New("schemas: name and version already in use")
+	ErrValidation     = errors.New("schemas: validation error")
+	ErrBadDirection   = errors.New("schemas: direction must be 'in' or 'out'")
+	ErrBadKind        = errors.New("schemas: kind must be schema|example|other (transformations belong in Maps)")
 )
 
 // validKinds is the allow-list mirrored from the CHECK constraint.
@@ -602,9 +605,19 @@ func (s *Store) ForService(ctx context.Context, orgID uuid.UUID, service string,
 
 // SetServiceSchemas replaces the links set by hand on one service, in one
 // transaction. What telemetry shows is kept apart and is not touched. The
-// service must exist in the catalog (services table); the FK enforces that.
+// service must have been seen (ErrUnknownService), or a misspelt name would
+// be kept; only configuration transfer brings links ahead of the telemetry.
 func (s *Store) SetServiceSchemas(ctx context.Context, orgID uuid.UUID, service string, in, out []uuid.UUID) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if len(in)+len(out) > 0 {
+			var seen bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM services WHERE organization_id = $1 AND service_name = $2)`, orgID, service).Scan(&seen); err != nil {
+				return err
+			}
+			if !seen {
+				return ErrUnknownService
+			}
+		}
 		for dir, ids := range map[Direction][]uuid.UUID{DirectionIn: in, DirectionOut: out} {
 			if ids == nil {
 				ids = []uuid.UUID{}

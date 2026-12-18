@@ -234,9 +234,7 @@ func (h *Handlers) putServiceSchemas(w http.ResponseWriter, r *http.Request) {
 			httpserver.WriteError(w, http.StatusBadRequest, "one of the schemas does not exist")
 			return
 		}
-		// FK violation on services(organization_id, service_name) means
-		// the service isn't in the catalog yet. Surface that clearly.
-		if strings.Contains(err.Error(), "service_schemas_organization_id_service_name_fkey") {
+		if errors.Is(err, schemas.ErrUnknownService) {
 			httpserver.WriteError(w, http.StatusBadRequest,
 				"service is not in the catalog yet (no telemetry seen) — try again after the reconciler picks it up")
 			return
