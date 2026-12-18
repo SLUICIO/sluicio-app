@@ -104,7 +104,7 @@ const navGroups: NavGroup[] = [
       { to: "/service-facets", label: "Service facets", icon: <FacetsIcon />, requiresWrite: true },
       { to: "/tags", label: "Tags", icon: <TagsIcon />, requiresWrite: true },
       { to: "/metadata-fields", label: "Metadata fields", icon: <MetadataIcon />, requiresWrite: true },
-      { to: "/schemas", label: "Schemas", icon: <SchemaIcon />, requiresWrite: true, hidden: true },
+      { to: "/schemas", label: "Schemas", icon: <SchemaIcon />, requiresWrite: true },
       { to: "/maps", label: "Maps", icon: <MapsIcon />, requiresWrite: true, hidden: true },
     ],
   },

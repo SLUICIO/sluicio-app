@@ -15,6 +15,7 @@ import (
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/alerting"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/extlinks"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/payloadlinks"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/schemas"
 )
 
 // ConflictError is a natural-key collision under ModeStrict. The
@@ -81,6 +82,7 @@ func Import(ctx context.Context, tx pgx.Tx, orgID string, b *Bundle, opts Option
 		{"dashboards", r.importDashboards(b.Sections.Dashboards)},
 		{"cell_settings", r.importCellSettings(b.Sections.CellSettings)},
 		{"payload_links", r.importPayloadLinks(b.Sections.PayloadLinks)},
+		{"schema_discovery", r.importSchemaDiscovery(b.Sections.SchemaDiscovery)},
 	}
 	for _, s := range steps {
 		if err := s.fn(); err != nil {
@@ -328,16 +330,22 @@ func (r *resolver) importSchemas(schemas []Schema) func() error {
 				func() (string, error) {
 					var id string
 					err := r.tx.QueryRow(r.ctx, `
-						INSERT INTO schemas (organization_id, name, version, kind, description, format, content)
-						VALUES ($1,$2,NULLIF($3,''),NULLIF($4,''),$5,$6,$7) RETURNING id`,
-						r.org, s.Name, s.Version, s.Kind, s.Description, s.Format, s.Content).Scan(&id)
-					return id, err
+						INSERT INTO schemas (organization_id, name, version, kind, description, format, content, origin, source_attribute)
+						VALUES ($1,$2,$3,COALESCE(NULLIF($4,''),'schema'),$5,$6,$7,COALESCE(NULLIF($8,''),'manual'),$9) RETURNING id`,
+						r.org, s.Name, s.Version, s.Kind, s.Description, s.Format, s.Content, s.Origin, s.SourceAttribute).Scan(&id)
+					if err != nil {
+						return id, err
+					}
+					return id, r.setObservedName(id, s.ObservedName)
 				},
 				func(id string) error {
 					_, err := r.tx.Exec(r.ctx, `
-						UPDATE schemas SET kind=NULLIF($2,''), description=$3, format=$4, content=$5, updated_at=now() WHERE id=$1`,
+						UPDATE schemas SET kind=COALESCE(NULLIF($2,''),'schema'), description=$3, format=$4, content=$5, updated_at=now() WHERE id=$1`,
 						id, s.Kind, s.Description, s.Format, s.Content)
-					return err
+					if err != nil {
+						return err
+					}
+					return r.setObservedName(id, s.ObservedName)
 				})
 			if err != nil {
 				return err
@@ -346,6 +354,19 @@ func (r *resolver) importSchemas(schemas []Schema) func() error {
 		}
 		return nil
 	}
+}
+
+// setObservedName gives a schema the name telemetry knows it by, unless it
+// has one here already or another schema here goes by that name.
+func (r *resolver) setObservedName(id, name string) error {
+	if name == "" {
+		return nil
+	}
+	_, err := r.tx.Exec(r.ctx, `
+		UPDATE schemas SET observed_name=$3
+		WHERE id=$2 AND observed_name IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM schemas WHERE organization_id=$1 AND observed_name=$3)`, r.org, id, name)
+	return err
 }
 
 func (r *resolver) importMaps(maps []MapDef) func() error {
@@ -964,25 +985,34 @@ func (r *resolver) importServiceConfig(meta []ServiceMetadata, tags []ServiceTag
 				return err
 			}
 		}
-		for _, s := range schemas {
-			sid, err := r.schema(s.Schema)
-			if err != nil {
+		// The links of one service in one direction are one object: a
+		// replace sets them to the bundle's, as it does a parent's children.
+		for i := 0; i < len(schemas); {
+			svc, dir := schemas[i].ServiceName, schemas[i].Direction
+			var ids []string
+			for ; i < len(schemas) && schemas[i].ServiceName == svc && schemas[i].Direction == dir; i++ {
+				sid, err := r.schema(schemas[i].Schema)
+				if err != nil {
+					return err
+				}
+				ids = append(ids, sid)
+			}
+			link := func() error {
+				_, err := r.tx.Exec(r.ctx, `
+					INSERT INTO service_schemas (organization_id, service_name, direction, schema_id)
+					SELECT $1, $2, $3, unnest($4::uuid[]) ON CONFLICT DO NOTHING`, r.org, svc, dir, ids)
 				return err
 			}
-			_, err = r.upsert(sec, "service schema", s.ServiceName+"|"+s.Direction,
-				`SELECT service_name FROM service_schemas WHERE organization_id=$1 AND service_name=$2 AND direction=$3`,
-				[]any{r.org, s.ServiceName, s.Direction},
-				func() (string, error) {
-					_, err := r.tx.Exec(r.ctx, `
-						INSERT INTO service_schemas (organization_id, service_name, direction, schema_id)
-						VALUES ($1,$2,$3,$4)`, r.org, s.ServiceName, s.Direction, sid)
-					return s.ServiceName, err
-				},
+			_, err := r.upsert(sec, "service schema", svc+"|"+dir,
+				`SELECT service_name FROM service_schemas WHERE organization_id=$1 AND service_name=$2 AND direction=$3 LIMIT 1`,
+				[]any{r.org, svc, dir},
+				func() (string, error) { return svc, link() },
 				func(string) error {
-					_, err := r.tx.Exec(r.ctx, `
-						UPDATE service_schemas SET schema_id=$4, updated_at=now()
-						WHERE organization_id=$1 AND service_name=$2 AND direction=$3`, r.org, s.ServiceName, s.Direction, sid)
-					return err
+					if _, err := r.tx.Exec(r.ctx, `
+						DELETE FROM service_schemas WHERE organization_id=$1 AND service_name=$2 AND direction=$3`, r.org, svc, dir); err != nil {
+						return err
+					}
+					return link()
 				})
 			if err != nil {
 				return err
@@ -1271,6 +1301,46 @@ func (r *resolver) importPayloadLinks(links *[]PayloadLink) func() error {
 			ON CONFLICT (organization_id) DO UPDATE SET attributes = EXCLUDED.attributes, updated_at = now()`,
 			r.org, raw); err != nil {
 			return err
+		}
+		sec.Updated++
+		return nil
+	}
+}
+
+// importSchemaDiscovery replaces the organization's setting with the
+// bundle's, validated as a save from the settings page is, and adds the
+// bundle's ignored names. The caller applies it to the catalogue after the
+// commit (schemas.Store.ReapplyDiscovery).
+func (r *resolver) importSchemaDiscovery(d *SchemaDiscovery) func() error {
+	return func() error {
+		sec := r.rep.section("schema_discovery")
+		defer r.rep.save("schema_discovery", sec)
+		if d == nil {
+			return nil
+		}
+		in := schemas.Discovery{Aliases: d.Aliases}
+		for _, a := range d.Attributes {
+			in.Attributes = append(in.Attributes, schemas.DiscoveryAttribute{Key: a.Key, Services: a.Services, Kinds: a.Kinds})
+		}
+		norm, err := in.Normalize()
+		if err != nil {
+			return &ValidationError{Msg: "schema_discovery: " + err.Error()}
+		}
+		raw, err := json.Marshal(norm)
+		if err != nil {
+			return err
+		}
+		if _, err := r.tx.Exec(r.ctx, `
+			INSERT INTO org_schema_discovery (organization_id, config) VALUES ($1, $2)
+			ON CONFLICT (organization_id) DO UPDATE SET config = EXCLUDED.config, status = '{}'::jsonb, updated_at = clock_timestamp()`,
+			r.org, raw); err != nil {
+			return err
+		}
+		for _, name := range d.Ignored {
+			if _, err := r.tx.Exec(r.ctx, `
+				INSERT INTO schema_ignored_names (organization_id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING`, r.org, name); err != nil {
+				return err
+			}
 		}
 		sec.Updated++
 		return nil

@@ -75,6 +75,24 @@ type Sections struct {
 	// when the organization never changed the defaults, so the target
 	// keeps its own; an empty list means every attribute was removed.
 	PayloadLinks *[]PayloadLink `json:"payload_links,omitempty"`
+	// SchemaDiscovery is which span attributes name a message type. Absent
+	// when the organization never set it up, so the target keeps its own.
+	// What was seen does not travel: the target sees its own telemetry.
+	SchemaDiscovery *SchemaDiscovery `json:"schema_discovery,omitempty"`
+}
+
+// SchemaDiscovery is the setting that turns message types into schemas.
+type SchemaDiscovery struct {
+	Attributes []SchemaDiscoveryAttribute `json:"attributes"`
+	Aliases    map[string]string          `json:"aliases,omitempty"`
+	// Ignored are the names somebody deleted, which discovery leaves out.
+	Ignored []string `json:"ignored,omitempty"`
+}
+
+type SchemaDiscoveryAttribute struct {
+	Key      string   `json:"key"`
+	Services []string `json:"services,omitempty"`
+	Kinds    []string `json:"kinds,omitempty"`
 }
 
 // PayloadLink is one span attribute shown as a link to a message's payload.
@@ -112,6 +130,11 @@ type Schema struct {
 	Description string `json:"description,omitempty"`
 	Format      string `json:"format,omitempty"`
 	Content     string `json:"content,omitempty"`
+	// The rest is set on a schema telemetry has named. Origin is left out
+	// for one a person made.
+	Origin          string `json:"origin,omitempty"`
+	SourceAttribute string `json:"source_attribute,omitempty"`
+	ObservedName    string `json:"observed_name,omitempty"`
 }
 
 type MapDef struct {
@@ -281,6 +304,8 @@ type ServiceTag struct {
 	Tag         string `json:"tag"` // slug
 }
 
+// ServiceSchema is a link set by hand; a service can have several in each
+// direction.
 type ServiceSchema struct {
 	ServiceName string `json:"service_name"`
 	Direction   string `json:"direction"`

@@ -140,6 +140,13 @@ func (h *Handlers) importConfig(w http.ResponseWriter, r *http.Request) {
 	if h.PayloadLinks != nil {
 		h.PayloadLinks.Forget(orgID)
 	}
+	if bundle.Sections.SchemaDiscovery != nil && h.Schemas != nil {
+		// The setting is in; sort what was already seen here under it.
+		if err := h.Schemas.ReapplyDiscovery(r.Context(), orgID); err != nil {
+			h.Logger.Warn("apply imported schema discovery failed; it applies at the next save", "err", err)
+		}
+		h.SchemaDiscovery.Kick()
+	}
 	h.recordAudit(r, "config.imported", "org", orgID.String(), map[string]any{
 		"mode": string(mode), "source_org": bundle.Source.OrgSlug, "report": report.Sections,
 	})
@@ -156,7 +163,7 @@ func sectionCounts(b *configtransfer.Bundle) map[string]int {
 		"monitoring_templates": len(s.Templates), "notification_channels": len(s.Channels),
 		"notification_profiles": len(s.Profiles), "alert_rules": len(s.AlertRules),
 		"dashboards": len(s.Dashboards), "cell_settings": len(s.CellSettings),
-		"payload_links": payloadLinkCount(s.PayloadLinks),
+		"payload_links": payloadLinkCount(s.PayloadLinks), "schema_discovery": schemaDiscoveryCount(s.SchemaDiscovery),
 	}
 }
 
@@ -165,4 +172,11 @@ func payloadLinkCount(l *[]configtransfer.PayloadLink) int {
 		return 0
 	}
 	return len(*l)
+}
+
+func schemaDiscoveryCount(d *configtransfer.SchemaDiscovery) int {
+	if d == nil {
+		return 0
+	}
+	return len(d.Attributes)
 }

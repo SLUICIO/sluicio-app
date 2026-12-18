@@ -97,14 +97,19 @@ interface ServiceNodeData {
   traceState?: TraceNodeState;
 }
 
-// SchemaChip — one in/out schema pill on a service node. "in" is a
-// downstream arrow (data arriving), "out" an upstream arrow (data
-// leaving), color-coded so the direction reads at a glance.
+// SchemaChip: one schema pill on a service node. "in" is a downstream
+// arrow (data arriving), "out" an upstream arrow (data leaving), and a
+// muted dot is a schema the service handles without the span saying which.
+// Color-coded so the direction reads at a glance.
 function SchemaChip({ s }: { s: FlowSchemaRef }) {
-  const isIn = s.direction === "in";
+  const look = {
+    in: { word: "incoming", mark: "↓", color: "var(--primary)" },
+    out: { word: "outgoing", mark: "↑", color: "var(--ok)" },
+    handles: { word: "handled", mark: "•", color: "var(--muted)" },
+  }[s.direction];
   return (
     <span
-      title={`${isIn ? "incoming" : "outgoing"} schema: ${s.name}`}
+      title={`${look.word} schema: ${s.name}${s.observed ? " (seen in telemetry)" : ""}`}
       style={{
         display: "inline-flex",
         alignItems: "center",
@@ -119,8 +124,8 @@ function SchemaChip({ s }: { s: FlowSchemaRef }) {
         color: "var(--ink-2)",
       }}
     >
-      <span aria-hidden style={{ color: isIn ? "var(--primary)" : "var(--ok)" }}>
-        {isIn ? "↓" : "↑"}
+      <span aria-hidden style={{ color: look.color }}>
+        {look.mark}
       </span>
       <span
         style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
@@ -525,6 +530,7 @@ function Inner({
     const inn = new Map<string, Set<string>>();
     for (const [svc, list] of Object.entries(serviceSchemas ?? {})) {
       for (const s of list) {
+        if (s.direction === "handles") continue; // neither end of a hop
         const m = s.direction === "out" ? out : inn;
         if (!m.has(svc)) m.set(svc, new Set());
         m.get(svc)!.add(s.name);

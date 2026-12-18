@@ -125,8 +125,11 @@ type Handlers struct {
 	Metadata    *metadata.Store
 	Catalog     *catalog.Store
 	Schemas     *schemas.Store
-	Maps        *maps.Store
-	Identity    *identity.Store
+	// SchemaDiscovery is the job that reads message types from the spans;
+	// nil where it does not run.
+	SchemaDiscovery *schemas.Discoverer
+	Maps            *maps.Store
+	Identity        *identity.Store
 	// Settings is the cell-wide key/value store (retention policy and
 	// future global knobs). Nil-safe at the handler level — the cell-
 	// settings endpoints return 503 if it's not wired.
@@ -1598,7 +1601,7 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/v1/system-types/{id}", h.AuthMW.RequireRole(identity.Role.CanWrite, h.deleteSystemType))
 	mux.HandleFunc("PUT /api/v1/services/{name}/schemas", h.writeService(h.putServiceSchemas))
 
-	// Data schemas (In-Schema / Out-Schema per service). Reads open to any
+	// Data schemas and the services that send and receive them. Reads open to any
 	// member; mutations require editor+ (viewers are read-only).
 	mux.HandleFunc("GET /api/v1/schemas", h.listSchemas)
 	mux.HandleFunc("GET /api/v1/schemas/{id}", h.getSchema)
@@ -1897,6 +1900,12 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 		// Every reader needs the list to label the columns; admins change it.
 		mux.HandleFunc("GET /api/v1/settings/payload-links", h.getPayloadLinks)
 		mux.HandleFunc("PUT /api/v1/settings/payload-links", admin(h.blockDemo(h.putPayloadLinks)))
+
+		// Schemas from telemetry: which span attributes name a message type.
+		mux.HandleFunc("GET /api/v1/settings/schema-discovery", admin(h.getSchemaDiscovery))
+		mux.HandleFunc("PUT /api/v1/settings/schema-discovery", admin(h.blockDemo(h.putSchemaDiscovery)))
+		mux.HandleFunc("POST /api/v1/settings/schema-discovery/preview", admin(h.previewSchemaDiscovery))
+		mux.HandleFunc("POST /api/v1/settings/schema-discovery/restore", admin(h.blockDemo(h.restoreIgnoredSchema)))
 
 		// Org-scoped announcement management was removed 2026-07-24 — one
 		// cell serves one org, so cell-wide (operator) is the single

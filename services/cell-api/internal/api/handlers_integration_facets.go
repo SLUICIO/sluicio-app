@@ -179,6 +179,17 @@ func (h *Handlers) DetectIntegrationFacetsForOrg(ctx context.Context, orgID uuid
 // members and its conditions: what the facet pass classifies and the
 // hourly rollups count (internal/rollup), the same slice the cards read.
 func (h *Handlers) IntegrationScopes(ctx context.Context, orgID uuid.UUID) ([]IntegrationFacetScope, error) {
+	return h.integrationScopes(ctx, orgID, false)
+}
+
+// SlicedIntegrations is IntegrationScopes without the integrations that are
+// all of their members' traffic: the ones whose schemas must be read from
+// their own spans (integrations.SelectsSlice).
+func (h *Handlers) SlicedIntegrations(ctx context.Context, orgID uuid.UUID) ([]IntegrationFacetScope, error) {
+	return h.integrationScopes(ctx, orgID, true)
+}
+
+func (h *Handlers) integrationScopes(ctx context.Context, orgID uuid.UUID, slicedOnly bool) ([]IntegrationFacetScope, error) {
 	if h.Integrations == nil || h.Catalog == nil {
 		return nil, nil
 	}
@@ -203,7 +214,7 @@ func (h *Handlers) IntegrationScopes(ctx context.Context, orgID uuid.UUID) ([]In
 
 	scopes := make([]IntegrationFacetScope, 0, len(members))
 	for id, names := range members {
-		if len(names) == 0 {
+		if len(names) == 0 || (slicedOnly && !integrations.SelectsSlice(matchersByIntegration[id], modeByIntegration[id])) {
 			continue
 		}
 		scopes = append(scopes, IntegrationFacetScope{

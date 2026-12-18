@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -14,15 +15,66 @@ import (
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/schemas"
 )
 
-// listSchemas: GET /api/v1/schemas
+// listSchemas: GET /api/v1/schemas?q=&service=&content=0
+//
+// q keeps the names that contain it and service the schemas one service
+// uses. content=0 leaves the bodies out, for a reader that wants the names
+// and who uses them. discovery says whether schemas are read from telemetry.
 func (h *Handlers) listSchemas(w http.ResponseWriter, r *http.Request) {
-	rows, err := h.Schemas.List(r.Context(), middleware.OrgID(r))
+	rows, err := h.visibleSchemas(r)
 	if err != nil {
 		h.Logger.Error("list schemas failed", "err", err)
 		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
 		return
 	}
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"schemas": rows})
+	if q, service := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q"))), r.URL.Query().Get("service"); q != "" || service != "" {
+		rows = slices.DeleteFunc(rows, func(s schemas.Schema) bool {
+			return !strings.Contains(strings.ToLower(s.Name), q) ||
+				(service != "" && !slices.ContainsFunc(s.Usage, func(u schemas.Usage) bool { return u.ServiceName == service }))
+		})
+	}
+	if r.URL.Query().Get("content") == "0" {
+		for i := range rows {
+			rows[i].Content = ""
+		}
+	}
+	st, err := h.Schemas.GetDiscovery(r.Context(), middleware.OrgID(r))
+	if err != nil {
+		h.Logger.Warn("schema discovery state failed", "err", err)
+	}
+	httpserver.WriteJSON(w, http.StatusOK, map[string]any{
+		"schemas":   rows,
+		"discovery": map[string]any{"enabled": st.Config.Enabled(), "last_run_at": st.LastRunAt},
+	})
+}
+
+// schemaForCaller loads one schema and who uses it, as the caller may see
+// it, writing the response itself when there is none.
+func (h *Handlers) schemaForCaller(w http.ResponseWriter, r *http.Request, id uuid.UUID) (sch schemas.Schema, usage []schemas.Usage, ok bool) {
+	sch, err := h.Schemas.Get(r.Context(), middleware.OrgID(r), id)
+	if errors.Is(err, schemas.ErrNotFound) {
+		httpserver.WriteError(w, http.StatusNotFound, "schema not found")
+		return sch, nil, false
+	}
+	var canSee func(string) bool
+	if err == nil {
+		usage, err = h.Schemas.UsageFor(r.Context(), middleware.OrgID(r), id)
+	}
+	if err == nil {
+		canSee, _, err = h.visibleServiceChecker(r)
+	}
+	if err != nil {
+		h.Logger.Error("get schema failed", "err", err)
+		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
+		return sch, nil, false
+	}
+	usage = visibleUsage(usage, canSee)
+	if !schemaVisible(sch, usage) {
+		// The same answer as for one that does not exist.
+		httpserver.WriteError(w, http.StatusNotFound, "schema not found")
+		return sch, nil, false
+	}
+	return sch, usage, true
 }
 
 // getSchema: GET /api/v1/schemas/{id}
@@ -32,20 +84,9 @@ func (h *Handlers) getSchema(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusBadRequest, "invalid schema id")
 		return
 	}
-	sch, err := h.Schemas.Get(r.Context(), middleware.OrgID(r), id)
-	if err != nil {
-		if errors.Is(err, schemas.ErrNotFound) {
-			httpserver.WriteError(w, http.StatusNotFound, "schema not found")
-			return
-		}
-		h.Logger.Error("get schema failed", "err", err)
-		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
+	sch, usage, ok := h.schemaForCaller(w, r, id)
+	if !ok {
 		return
-	}
-	usage, err := h.Schemas.UsageFor(r.Context(), middleware.OrgID(r), id)
-	if err != nil {
-		h.Logger.Warn("schema usage failed", "err", err)
-		usage = nil
 	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{
 		"schema": sch,
@@ -85,6 +126,9 @@ func (h *Handlers) updateSchema(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
+	if _, _, ok := h.schemaForCaller(w, r, id); !ok {
+		return
+	}
 	sch, err := h.Schemas.Update(r.Context(), middleware.OrgID(r), id, in)
 	if err != nil {
 		if errors.Is(err, schemas.ErrNotFound) {
@@ -109,7 +153,12 @@ func (h *Handlers) deleteSchema(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusBadRequest, "invalid schema id")
 		return
 	}
-	if err := h.Schemas.Delete(r.Context(), middleware.OrgID(r), id); err != nil {
+	sch, _, ok := h.schemaForCaller(w, r, id)
+	if !ok {
+		return
+	}
+	ignored, err := h.Schemas.Delete(r.Context(), middleware.OrgID(r), id)
+	if err != nil {
 		if errors.Is(err, schemas.ErrNotFound) {
 			httpserver.WriteError(w, http.StatusNotFound, "schema not found")
 			return
@@ -118,14 +167,21 @@ func (h *Handlers) deleteSchema(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusInternalServerError, "delete failed")
 		return
 	}
-	h.recordAudit(r, "schema.deleted", "schema", id.String(), nil)
+	meta := map[string]any{"name": sch.Name}
+	if ignored != "" {
+		// Discovery will not create it again until it is brought back.
+		meta["ignored"] = ignored
+	}
+	h.recordAudit(r, "schema.deleted", "schema", id.String(), meta)
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // putServiceSchemas: PUT /api/v1/services/{name}/schemas
 //
-// Body: {"in_schema_id": "...", "out_schema_id": "..."} — either may
-// be null/empty to clear the link in that direction.
+// Body: {"in_schema_ids": ["..."], "out_schema_ids": ["..."]}: the schemas
+// set by hand, replacing the ones set before. What telemetry shows is not
+// touched. {"in_schema_id": "...", "out_schema_id": "..."}, from when a
+// service could have one of each, is still taken.
 func (h *Handlers) putServiceSchemas(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(r.PathValue("name"))
 	if name == "" {
@@ -133,24 +189,37 @@ func (h *Handlers) putServiceSchemas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		InSchemaID  *string `json:"in_schema_id"`
-		OutSchemaID *string `json:"out_schema_id"`
+		InSchemaID   *string     `json:"in_schema_id"`
+		OutSchemaID  *string     `json:"out_schema_id"`
+		InSchemaIDs  []uuid.UUID `json:"in_schema_ids"`
+		OutSchemaIDs []uuid.UUID `json:"out_schema_ids"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		httpserver.WriteError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	in, err := parseOptionalUUID(req.InSchemaID)
-	if err != nil {
-		httpserver.WriteError(w, http.StatusBadRequest, "in_schema_id: "+err.Error())
-		return
-	}
-	out, err := parseOptionalUUID(req.OutSchemaID)
-	if err != nil {
-		httpserver.WriteError(w, http.StatusBadRequest, "out_schema_id: "+err.Error())
-		return
+	in, out := req.InSchemaIDs, req.OutSchemaIDs
+	if in == nil && out == nil {
+		for _, side := range []struct {
+			field string
+			raw   *string
+			ids   *[]uuid.UUID
+		}{{"in_schema_id", req.InSchemaID, &in}, {"out_schema_id", req.OutSchemaID, &out}} {
+			id, err := parseOptionalUUID(side.raw)
+			if err != nil {
+				httpserver.WriteError(w, http.StatusBadRequest, side.field+": "+err.Error())
+				return
+			}
+			if id != nil {
+				*side.ids = []uuid.UUID{*id}
+			}
+		}
 	}
 	if err := h.Schemas.SetServiceSchemas(r.Context(), middleware.OrgID(r), name, in, out); err != nil {
+		if errors.Is(err, schemas.ErrNotFound) {
+			httpserver.WriteError(w, http.StatusBadRequest, "one of the schemas does not exist")
+			return
+		}
 		// FK violation on services(organization_id, service_name) means
 		// the service isn't in the catalog yet. Surface that clearly.
 		if strings.Contains(err.Error(), "service_schemas_organization_id_service_name_fkey") {
@@ -162,15 +231,15 @@ func (h *Handlers) putServiceSchemas(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusInternalServerError, "save failed")
 		return
 	}
-	h.recordAudit(r, "service_schemas.updated", "service", name, nil)
-	// Echo the now-saved pair back to the caller.
-	pair, err := h.Schemas.ForService(r.Context(), middleware.OrgID(r), name)
+	h.recordAudit(r, "service_schemas.updated", "service", name, map[string]any{"in": len(in), "out": len(out)})
+	// Echo the now-saved links back to the caller.
+	links, err := h.Schemas.ForService(r.Context(), middleware.OrgID(r), name)
 	if err != nil {
 		h.Logger.Warn("re-read service schemas failed", "err", err)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	httpserver.WriteJSON(w, http.StatusOK, pair)
+	httpserver.WriteJSON(w, http.StatusOK, links)
 }
 
 func parseOptionalUUID(s *string) (*uuid.UUID, error) {

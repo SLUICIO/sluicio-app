@@ -218,7 +218,15 @@ test.describe("MCP — declared output schemas match the cell", () => {
     expect(ruleResp.ok(), `create rule: ${ruleResp.status()}`).toBeTruthy();
     const ruleId = (await ruleResp.json()).id as string;
 
+    // A schema of the test's own for the catalogue tools, taken away below.
+    const schemaResp = await admin.post("/api/v1/schemas", {
+      data: { name: `e2e-mcp-${Date.now().toString(36)}`, kind: "schema", format: "json", content: "{}" },
+    });
+    expect(schemaResp.ok(), `create schema: ${schemaResp.status()}`).toBeTruthy();
+    const schemaId = (await schemaResp.json()).id as string;
+
     const args: Record<string, Record<string, unknown>> = {
+      sluicio_get_schema: { id: schemaId },
       sluicio_get_integration: { id: integrations[0].id },
       sluicio_get_system: { id: systems[0].id },
       sluicio_get_trace: { trace_id: traces[0].trace_id },
@@ -287,6 +295,7 @@ test.describe("MCP — declared output schemas match the cell", () => {
         .toEqual([]);
     } finally {
       await admin.delete(`/api/v1/alert-rules/${ruleId}`).catch(() => {});
+      await admin.delete(`/api/v1/schemas/${schemaId}`).catch(() => {});
       if (markedService) {
         await admin
           .put(`/api/v1/services/${encodeURIComponent(markedService)}/system`, {

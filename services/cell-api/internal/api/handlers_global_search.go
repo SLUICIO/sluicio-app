@@ -296,10 +296,10 @@ func (h *Handlers) searchNames(r *http.Request, q string) (groups []GlobalSearch
 		failed("map", err)
 	}
 
-	if rows, err := h.Schemas.List(ctx, orgID); err == nil {
+	if rows, err := h.visibleSchemas(r); err == nil {
 		var cands []GlobalSearchHit
 		for _, s := range rows {
-			cands = append(cands, GlobalSearchHit{Type: "schema", Label: s.Name, Sublabel: s.Format, Href: "/schemas"})
+			cands = append(cands, GlobalSearchHit{Type: "schema", Label: s.Name, Sublabel: s.Format, Href: "/schemas?q=" + url.QueryEscape(s.Name)})
 		}
 		groups = append(groups, nameGroup("schema", "Schemas", "/schemas", nq, cands))
 	} else {

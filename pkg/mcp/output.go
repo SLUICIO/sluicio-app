@@ -120,6 +120,34 @@ var errorServiceItem = map[string]any{
 	"sample_trace_id": strOut("A trace id to pass to sluicio_get_trace. Absent if none was captured."),
 }
 
+// schemaUsageItem is one service's link to a schema.
+var schemaUsageItem = map[string]any{
+	"service_name":  strOut("The service."),
+	"direction":     strOut("in (receives it), out (sends it) or handles (works with it; the span said neither)."),
+	"manual":        boolOut("A person set the link."),
+	"observed":      boolOut("The telemetry shows it."),
+	"environments":  strArr("The environments it was seen in; an empty string is telemetry without one."),
+	"first_seen_at": strOut("First seen (RFC3339)."),
+	"last_seen_at":  strOut("Last seen (RFC3339)."),
+}
+
+var schemaItem = map[string]any{
+	"id":               strOut("Schema id (uuid), pass to sluicio_get_schema."),
+	"name":             strOut("The message type."),
+	"version":          strOut("Version, when the catalogue keeps several."),
+	"kind":             strOut("schema, example or other."),
+	"description":      strOut("What it is."),
+	"format":           strOut("The body's syntax: json, xml, avro and so on. Empty when it has no body."),
+	"content":          strOut("The body. Empty in a list, and for a discovered schema nobody has described yet."),
+	"origin":           strOut("manual (a person made it) or discovered (read from telemetry)."),
+	"source_attribute": strOut("The span attribute a discovered one was read from."),
+	"observed_name":    strOut("The name the telemetry uses, which stays when the schema is renamed."),
+	"first_seen_at":    strOut("First seen in telemetry (RFC3339)."),
+	"last_seen_at":     strOut("Last seen in telemetry (RFC3339)."),
+	"usage_count":      intOut("Entries in usage."),
+	"usage":            arrOf("The services that use it, of those the caller may see.", schemaUsageItem),
+}
+
 // serviceSummaryItem is the per-service rollup the services list
 // returns. The errors feed reuses it verbatim, so it lives here rather
 // than being described twice and drifting apart.
@@ -244,6 +272,19 @@ var (
 			"docs_url":     strOut("Documentation for this system type on docs.sluicio.com."),
 		}),
 	}, "systems")
+
+	listSchemasOut = outSchema(map[string]any{
+		"schemas": arrOf("The schema catalogue, by name.", schemaItem),
+		"discovery": objOf("Whether schemas are read from telemetry.", map[string]any{
+			"enabled":     boolOut("An attribute that names the message type is configured."),
+			"last_run_at": strOut("When the telemetry was last read for it (RFC3339)."),
+		}),
+	}, "schemas")
+
+	getSchemaOut = outSchema(map[string]any{
+		"schema": objOf("The schema, with its body.", schemaItem),
+		"usage":  arrOf("The services that use it.", schemaUsageItem),
+	}, "schema")
 
 	getSystemOut = outSchema(map[string]any{
 		"system": objOf("The system entity.", map[string]any{

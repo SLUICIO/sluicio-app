@@ -1,22 +1,26 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 //
-// Package schemas owns the data-schema catalogue and the per-service
-// In-Schema / Out-Schema links. A schema describes the shape of a
+// Package schemas owns the data-schema catalogue, the schemas it learns from
+// telemetry (discovery.go) and the per-service in and out links. A schema describes the shape of a
 // message that a service consumes or produces; pinning schemas on
 // services lets the UI surface a new dependency dimension ("which
 // services share a schema", "whose out → whose in").
 package schemas
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/store"
 )
 
 // Direction enumerates the two link directions a schema can have on
@@ -24,6 +28,8 @@ import (
 type Direction string
 
 const (
+	// DirectionIn and DirectionOut are what a person can set; telemetry can
+	// also say DirectionHandles.
 	DirectionIn  Direction = "in"
 	DirectionOut Direction = "out"
 )
@@ -58,14 +64,34 @@ type Schema struct {
 	Content     string    `json:"content"`
 	CreatedAt   time.Time `json:"created_at,omitempty"`
 	UpdatedAt   time.Time `json:"updated_at,omitempty"`
-	// UsageCount is the number of (service, direction) rows pointing
-	// to this schema. Populated on list responses; absent on detail
-	// (caller can compute via UsageFor).
+	// Origin is who made it: "manual", or "discovered" from telemetry (#52),
+	// in which case SourceAttribute is the span attribute it was read from.
+	Origin          string `json:"origin"`
+	SourceAttribute string `json:"source_attribute,omitempty"`
+	// ObservedName is the name the telemetry uses, when it has been seen.
+	// Renaming the schema does not change it.
+	ObservedName string     `json:"observed_name,omitempty"`
+	FirstSeenAt  *time.Time `json:"first_seen_at,omitempty"`
+	LastSeenAt   *time.Time `json:"last_seen_at,omitempty"`
+	// UsageCount is the number of entries in Usage. Populated on list
+	// responses.
 	UsageCount int `json:"usage_count,omitempty"`
 	// Usage is the full per-service link list pointing at this schema,
 	// populated on list responses so the table can render clickable
 	// service chips without a per-row round-trip.
 	Usage []Usage `json:"usage,omitempty"`
+}
+
+// schemaColumns is what every read of a schema selects, in schemaFields'
+// order, from a table aliased s.
+const schemaColumns = `s.id, s.organization_id, s.name, s.kind, s.version,
+	       s.description, s.format, s.content, s.created_at, s.updated_at,
+	       s.origin, s.source_attribute, COALESCE(s.observed_name, ''), s.first_seen_at, s.last_seen_at`
+
+func schemaFields(sch *Schema) []any {
+	return []any{&sch.ID, &sch.OrganizationID, &sch.Name, &sch.Kind, &sch.Version,
+		&sch.Description, &sch.Format, &sch.Content, &sch.CreatedAt, &sch.UpdatedAt,
+		&sch.Origin, &sch.SourceAttribute, &sch.ObservedName, &sch.FirstSeenAt, &sch.LastSeenAt}
 }
 
 // Input is the write payload accepted by Create / Update.
@@ -78,10 +104,23 @@ type Input struct {
 	Content     string `json:"content"`
 }
 
+// Link says how a service is linked to a schema: set by a person, seen in
+// telemetry, or both.
+type Link struct {
+	Direction Direction `json:"direction"`
+	Manual    bool      `json:"manual"`
+	Observed  bool      `json:"observed"`
+	// Environments are the ones it was seen in; "" is telemetry without an
+	// environment. Set on observed links.
+	Environments []string   `json:"environments,omitempty"`
+	FirstSeenAt  *time.Time `json:"first_seen_at,omitempty"`
+	LastSeenAt   *time.Time `json:"last_seen_at,omitempty"`
+}
+
 // Usage describes one service that points at a schema.
 type Usage struct {
-	ServiceName string    `json:"service_name"`
-	Direction   Direction `json:"direction"`
+	ServiceName string `json:"service_name"`
+	Link
 }
 
 // Errors surfaced to callers.
@@ -110,18 +149,11 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // List returns all schemas for the org, ordered by name, each
 // decorated with its usage count.
 func (s *Store) List(ctx context.Context, orgID uuid.UUID) ([]Schema, error) {
-	const q = `
-		SELECT s.id, s.organization_id, s.name, s.kind, s.version,
-		       s.description, s.format, s.content,
-		       s.created_at, s.updated_at,
-		       COALESCE(u.cnt, 0) AS usage
+	rows, err := s.pool.Query(ctx, `
+		SELECT `+schemaColumns+`
 		FROM schemas s
-		LEFT JOIN (
-			SELECT schema_id, COUNT(*) AS cnt FROM service_schemas GROUP BY schema_id
-		) u ON u.schema_id = s.id
 		WHERE s.organization_id = $1
-		ORDER BY lower(s.name) ASC, s.version ASC`
-	rows, err := s.pool.Query(ctx, q, orgID)
+		ORDER BY lower(s.name) ASC, s.version ASC`, orgID)
 	if err != nil {
 		return nil, fmt.Errorf("list schemas: %w", err)
 	}
@@ -129,11 +161,7 @@ func (s *Store) List(ctx context.Context, orgID uuid.UUID) ([]Schema, error) {
 	out := make([]Schema, 0)
 	for rows.Next() {
 		var sch Schema
-		if err := rows.Scan(
-			&sch.ID, &sch.OrganizationID, &sch.Name, &sch.Kind, &sch.Version,
-			&sch.Description, &sch.Format, &sch.Content,
-			&sch.CreatedAt, &sch.UpdatedAt, &sch.UsageCount,
-		); err != nil {
+		if err := rows.Scan(schemaFields(&sch)...); err != nil {
 			return nil, err
 		}
 		out = append(out, sch)
@@ -142,63 +170,29 @@ func (s *Store) List(ctx context.Context, orgID uuid.UUID) ([]Schema, error) {
 		return nil, err
 	}
 
-	// Second query: pull every (schema, service, direction) row for the
-	// org in one round-trip and fan it out onto each schema. The list is
-	// already in memory; this is just so each row carries its clickable
-	// service chips without a per-row request.
-	usageByID, err := s.usageByOrg(ctx, orgID)
+	// Every link of the org in one round-trip, fanned out onto the schemas,
+	// so each row carries its clickable service chips without a per-row
+	// request.
+	links, err := s.links(ctx, linkFilter{org: orgID})
 	if err != nil {
-		// Don't fail the list — usage decoration is best-effort.
-		return out, nil
+		return nil, err
+	}
+	usage := make(map[uuid.UUID][]Usage)
+	for _, l := range links {
+		usage[l.schemaID] = append(usage[l.schemaID], Usage{ServiceName: l.service, Link: l.Link})
 	}
 	for i := range out {
-		if u, ok := usageByID[out[i].ID]; ok {
-			out[i].Usage = u
-		}
+		out[i].Usage = usage[out[i].ID]
+		out[i].UsageCount = len(out[i].Usage)
 	}
 	return out, nil
 }
 
-// usageByOrg returns every service_schemas row for the org, grouped by
-// schema id. Used by List to populate Schema.Usage in one query rather
-// than per-row.
-func (s *Store) usageByOrg(ctx context.Context, orgID uuid.UUID) (map[uuid.UUID][]Usage, error) {
-	const q = `
-		SELECT schema_id, service_name, direction
-		FROM service_schemas
-		WHERE organization_id = $1
-		ORDER BY service_name, direction`
-	rows, err := s.pool.Query(ctx, q, orgID)
-	if err != nil {
-		return nil, fmt.Errorf("usage by org: %w", err)
-	}
-	defer rows.Close()
-	out := make(map[uuid.UUID][]Usage)
-	for rows.Next() {
-		var sid uuid.UUID
-		var u Usage
-		if err := rows.Scan(&sid, &u.ServiceName, &u.Direction); err != nil {
-			return nil, err
-		}
-		out[sid] = append(out[sid], u)
-	}
-	return out, rows.Err()
-}
-
 // Get returns one schema by id.
 func (s *Store) Get(ctx context.Context, orgID, id uuid.UUID) (Schema, error) {
-	const q = `
-		SELECT id, organization_id, name, kind, version,
-		       description, format, content,
-		       created_at, updated_at
-		FROM schemas WHERE organization_id = $1 AND id = $2`
-	row := s.pool.QueryRow(ctx, q, orgID, id)
+	row := s.pool.QueryRow(ctx, `SELECT `+schemaColumns+` FROM schemas s WHERE s.organization_id = $1 AND s.id = $2`, orgID, id)
 	var sch Schema
-	if err := row.Scan(
-		&sch.ID, &sch.OrganizationID, &sch.Name, &sch.Kind, &sch.Version,
-		&sch.Description, &sch.Format, &sch.Content,
-		&sch.CreatedAt, &sch.UpdatedAt,
-	); err != nil {
+	if err := row.Scan(schemaFields(&sch)...); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Schema{}, ErrNotFound
 		}
@@ -212,22 +206,16 @@ func (s *Store) Create(ctx context.Context, orgID uuid.UUID, in Input) (Schema, 
 	if err := normalise(&in); err != nil {
 		return Schema{}, err
 	}
-	const q = `
-		INSERT INTO schemas (organization_id, name, kind, version,
+	q := `
+		INSERT INTO schemas AS s (organization_id, name, kind, version,
 		                     description, format, content)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
-		RETURNING id, organization_id, name, kind, version,
-		          description, format, content,
-		          created_at, updated_at`
+		RETURNING ` + schemaColumns
 	row := s.pool.QueryRow(ctx, q,
 		orgID, in.Name, in.Kind, in.Version,
 		in.Description, in.Format, in.Content)
 	var sch Schema
-	if err := row.Scan(
-		&sch.ID, &sch.OrganizationID, &sch.Name, &sch.Kind, &sch.Version,
-		&sch.Description, &sch.Format, &sch.Content,
-		&sch.CreatedAt, &sch.UpdatedAt,
-	); err != nil {
+	if err := row.Scan(schemaFields(&sch)...); err != nil {
 		if isNameClash(err) {
 			return Schema{}, ErrNameExists
 		}
@@ -242,24 +230,18 @@ func (s *Store) Update(ctx context.Context, orgID, id uuid.UUID, in Input) (Sche
 	if err := normalise(&in); err != nil {
 		return Schema{}, err
 	}
-	const q = `
-		UPDATE schemas
+	q := `
+		UPDATE schemas s
 		SET name = $3, kind = $4, version = $5,
 		    description = $6, format = $7, content = $8,
 		    updated_at = now()
 		WHERE organization_id = $1 AND id = $2
-		RETURNING id, organization_id, name, kind, version,
-		          description, format, content,
-		          created_at, updated_at`
+		RETURNING ` + schemaColumns
 	row := s.pool.QueryRow(ctx, q,
 		orgID, id, in.Name, in.Kind, in.Version,
 		in.Description, in.Format, in.Content)
 	var sch Schema
-	if err := row.Scan(
-		&sch.ID, &sch.OrganizationID, &sch.Name, &sch.Kind, &sch.Version,
-		&sch.Description, &sch.Format, &sch.Content,
-		&sch.CreatedAt, &sch.UpdatedAt,
-	); err != nil {
+	if err := row.Scan(schemaFields(&sch)...); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Schema{}, ErrNotFound
 		}
@@ -303,131 +285,303 @@ func isNameClash(err error) bool {
 		strings.Contains(msg, "schemas_organization_id_name_version_key")
 }
 
-// Delete removes a schema (and CASCADEs all service_schemas links).
-func (s *Store) Delete(ctx context.Context, orgID, id uuid.UUID) error {
-	tag, err := s.pool.Exec(ctx,
-		`DELETE FROM schemas WHERE organization_id = $1 AND id = $2`,
-		orgID, id)
-	if err != nil {
-		return fmt.Errorf("delete schema: %w", err)
+// Delete removes a schema and its links. One that telemetry had named is
+// remembered as ignored, so discovery does not create it again; ignored is
+// then the name it was seen under.
+func (s *Store) Delete(ctx context.Context, orgID, id uuid.UUID) (ignored string, err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// The discovery job may be about to link it.
+		if err := lockDiscovery(ctx, tx, orgID); err != nil {
+			return err
+		}
+		err := tx.QueryRow(ctx, `
+			DELETE FROM schemas WHERE organization_id = $1 AND id = $2
+			RETURNING COALESCE(observed_name, '')`, orgID, id).Scan(&ignored)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil || ignored == "" {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			INSERT INTO schema_ignored_names (organization_id, name) VALUES ($1, $2)
+			ON CONFLICT DO NOTHING`, orgID, ignored)
+		return err
+	})
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return "", fmt.Errorf("delete schema: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return ignored, err
 }
 
-// UsageFor returns every (service, direction) row pointing at the
-// given schema. Used to populate the schema detail "used by" panel.
+// UsageFor returns every service linked to the given schema.
 func (s *Store) UsageFor(ctx context.Context, orgID, schemaID uuid.UUID) ([]Usage, error) {
-	const q = `
-		SELECT service_name, direction
-		FROM service_schemas
-		WHERE organization_id = $1 AND schema_id = $2
-		ORDER BY service_name, direction`
-	rows, err := s.pool.Query(ctx, q, orgID, schemaID)
+	links, err := s.links(ctx, linkFilter{org: orgID, schema: schemaID})
 	if err != nil {
-		return nil, fmt.Errorf("usage for: %w", err)
+		return nil, err
 	}
-	defer rows.Close()
-	out := make([]Usage, 0)
-	for rows.Next() {
-		var u Usage
-		if err := rows.Scan(&u.ServiceName, &u.Direction); err != nil {
-			return nil, err
-		}
-		out = append(out, u)
+	out := make([]Usage, 0, len(links))
+	for _, l := range links {
+		out = append(out, Usage{ServiceName: l.service, Link: l.Link})
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // ── per-service links ───────────────────────────────────────────────────
 
-// ServiceSchemas is the pair of schema ids attached to one service,
-// keyed by direction. Either may be nil.
-type ServiceSchemas struct {
-	In  *Schema `json:"in,omitempty"`
-	Out *Schema `json:"out,omitempty"`
+// linkRow is one (schema, service, direction), however it was learned.
+type linkRow struct {
+	schemaID uuid.UUID
+	service  string
+	Link
 }
 
-// ForService returns the in / out schemas of one service, hydrated with
-// the full schema rows. Either side may be nil if no link exists.
-func (s *Store) ForService(ctx context.Context, orgID uuid.UUID, service string) (ServiceSchemas, error) {
-	const q = `
-		SELECT ss.direction,
-		       s.id, s.organization_id, s.name, s.kind, s.version,
-		       s.description, s.format, s.content,
-		       s.created_at, s.updated_at
-		FROM service_schemas ss
-		JOIN schemas s ON s.id = ss.schema_id
-		WHERE ss.organization_id = $1 AND ss.service_name = $2`
-	rows, err := s.pool.Query(ctx, q, orgID, service)
+// linkFilter picks the links to read. Zero fields do not filter.
+type linkFilter struct {
+	org      uuid.UUID
+	schema   uuid.UUID
+	services []string
+	// slice reads the observed links from the integration's own sightings
+	// instead of from the services'.
+	slice uuid.UUID
+	// inEnvironment keeps the sightings from these environments.
+	inEnvironment func(env string) bool
+}
+
+// links merges the links people set with the ones telemetry shows, ordered
+// by service, direction and schema.
+func (s *Store) links(ctx context.Context, f linkFilter) ([]linkRow, error) {
+	type key struct {
+		schema    uuid.UUID
+		service   string
+		direction Direction
+	}
+	index := map[key]int{}
+	var out []linkRow
+	at := func(schema uuid.UUID, service string, dir Direction) *linkRow {
+		k := key{schema, service, dir}
+		i, ok := index[k]
+		if !ok {
+			i = len(out)
+			index[k] = i
+			out = append(out, linkRow{schemaID: schema, service: service, Link: Link{Direction: dir}})
+		}
+		return &out[i]
+	}
+	var schema *uuid.UUID
+	if f.schema != uuid.Nil {
+		schema = &f.schema
+	}
+	const narrow = ` WHERE x.organization_id = $1 AND ($2::uuid IS NULL OR x.schema_id = $2) AND ($3::text[] IS NULL OR x.service_name = ANY($3))`
+
+	rows, err := s.pool.Query(ctx, `SELECT x.schema_id, x.service_name, x.direction FROM service_schemas x`+narrow, f.org, schema, f.services)
 	if err != nil {
-		return ServiceSchemas{}, fmt.Errorf("for service: %w", err)
+		return nil, fmt.Errorf("schema links: %w", err)
+	}
+	for rows.Next() {
+		var id uuid.UUID
+		var service string
+		var dir Direction
+		if err := rows.Scan(&id, &service, &dir); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		at(id, service, dir).Manual = true
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	from, args := ` FROM schema_sightings x`+narrow, []any{f.org, schema, f.services}
+	last := "x.last_seen_at"
+	if f.slice != uuid.Nil {
+		from = ` FROM schema_sightings x JOIN integration_schema_sightings i
+			  ON i.integration_id = $4 AND i.organization_id = x.organization_id AND i.attribute = x.attribute AND i.value = x.value
+			 AND i.service_name = x.service_name AND i.span_kind = x.span_kind AND i.environment = x.environment` + narrow
+		args = append(args, f.slice)
+		last = "i.last_seen_at"
+	}
+	rows, err = s.pool.Query(ctx, `SELECT x.schema_id, x.service_name, x.span_kind, x.environment, x.first_seen_at, `+last+from, args...)
+	if err != nil {
+		return nil, fmt.Errorf("schema sightings: %w", err)
 	}
 	defer rows.Close()
-	var out ServiceSchemas
 	for rows.Next() {
-		var dir Direction
-		var sch Schema
-		if err := rows.Scan(
-			&dir,
-			&sch.ID, &sch.OrganizationID, &sch.Name, &sch.Kind, &sch.Version,
-			&sch.Description, &sch.Format, &sch.Content,
-			&sch.CreatedAt, &sch.UpdatedAt,
-		); err != nil {
-			return ServiceSchemas{}, err
+		var id uuid.UUID
+		var service, kind, env string
+		var first, last time.Time
+		if err := rows.Scan(&id, &service, &kind, &env, &first, &last); err != nil {
+			return nil, err
 		}
-		switch dir {
-		case DirectionIn:
-			c := sch
-			out.In = &c
-		case DirectionOut:
-			c := sch
-			out.Out = &c
+		env = store.CanonicalEnvironment(env)
+		if f.inEnvironment != nil && !f.inEnvironment(env) {
+			continue
+		}
+		l := at(id, service, DirectionOf(kind))
+		l.Observed = true
+		if !slices.Contains(l.Environments, env) {
+			l.Environments = append(l.Environments, env)
+		}
+		if l.FirstSeenAt == nil || first.Before(*l.FirstSeenAt) {
+			l.FirstSeenAt = &first
+		}
+		if l.LastSeenAt == nil || last.After(*l.LastSeenAt) {
+			l.LastSeenAt = &last
 		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		slices.Sort(out[i].Environments)
+	}
+	slices.SortFunc(out, func(a, b linkRow) int {
+		if c := strings.Compare(a.service, b.service); c != 0 {
+			return c
+		}
+		if c := compareDirections(a.Direction, b.Direction); c != 0 {
+			return c
+		}
+		return bytes.Compare(a.schemaID[:], b.schemaID[:])
+	})
+	return out, nil
 }
 
-// SetServiceSchemas writes the in / out links for one service in one
-// transaction. A nil id clears the link in that direction. The service
-// must exist in the catalog (services table); the FK enforces that.
-func (s *Store) SetServiceSchemas(ctx context.Context, orgID uuid.UUID, service string, in, out *uuid.UUID) error {
-	tx, err := s.pool.Begin(ctx)
+// SchemaLink is one schema on a service, with how it is linked.
+type SchemaLink struct {
+	SchemaID uuid.UUID `json:"schema_id"`
+	Name     string    `json:"name"`
+	Version  string    `json:"version,omitempty"`
+	Format   string    `json:"format,omitempty"`
+	Origin   string    `json:"origin"`
+	Link
+}
+
+// LinksFor returns the schemas of the given services, by service, each
+// service's in direction and then name order. inEnvironment narrows what
+// was seen to some environments; nil takes them all. slice, when set, is an
+// integration that selects part of its members' traffic: what was seen then
+// comes from its own spans, because a member can serve other integrations
+// with other messages.
+func (s *Store) LinksFor(ctx context.Context, orgID uuid.UUID, services []string, slice uuid.UUID, inEnvironment func(env string) bool) (map[string][]SchemaLink, error) {
+	out := map[string][]SchemaLink{}
+	if len(services) == 0 {
+		return out, nil
+	}
+	links, err := s.links(ctx, linkFilter{org: orgID, services: services, slice: slice, inEnvironment: inEnvironment})
+	if err != nil || len(links) == 0 {
+		return out, err
+	}
+	ids := make([]uuid.UUID, 0, len(links))
+	for _, l := range links {
+		ids = append(ids, l.schemaID)
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id, name, version, format, origin FROM schemas WHERE organization_id = $1 AND id = ANY($2)`, orgID, ids)
 	if err != nil {
-		return fmt.Errorf("begin: %w", err)
+		return nil, fmt.Errorf("linked schemas: %w", err)
 	}
-	defer tx.Rollback(ctx)
-
-	if err := writeOne(ctx, tx, orgID, service, DirectionIn, in); err != nil {
-		return err
+	defer rows.Close()
+	byID := map[uuid.UUID]SchemaLink{}
+	for rows.Next() {
+		var l SchemaLink
+		if err := rows.Scan(&l.SchemaID, &l.Name, &l.Version, &l.Format, &l.Origin); err != nil {
+			return nil, err
+		}
+		byID[l.SchemaID] = l
 	}
-	if err := writeOne(ctx, tx, orgID, service, DirectionOut, out); err != nil {
-		return err
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
-	return tx.Commit(ctx)
+	for _, l := range links {
+		if sl, ok := byID[l.schemaID]; ok {
+			sl.Link = l.Link
+			out[l.service] = append(out[l.service], sl)
+		}
+	}
+	for _, list := range out {
+		slices.SortStableFunc(list, func(a, b SchemaLink) int {
+			if c := compareDirections(a.Direction, b.Direction); c != 0 {
+				return c
+			}
+			return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+		})
+	}
+	return out, nil
 }
 
-func writeOne(ctx context.Context, tx pgx.Tx, orgID uuid.UUID, service string, dir Direction, schemaID *uuid.UUID) error {
-	if schemaID == nil || *schemaID == uuid.Nil {
-		_, err := tx.Exec(ctx,
-			`DELETE FROM service_schemas
-			   WHERE organization_id = $1 AND service_name = $2 AND direction = $3`,
-			orgID, service, dir)
+// ServiceSchemas is the schemas of one service.
+type ServiceSchemas struct {
+	// In and Out are the first schema a person set in each direction: what
+	// the API returned when a service could have only one.
+	In  *Schema `json:"in,omitempty"`
+	Out *Schema `json:"out,omitempty"`
+	// Schemas is every link, set or seen.
+	Schemas []SchemaLink `json:"schemas"`
+}
+
+// ForService returns one service's schemas.
+func (s *Store) ForService(ctx context.Context, orgID uuid.UUID, service string) (ServiceSchemas, error) {
+	out := ServiceSchemas{Schemas: []SchemaLink{}}
+	byService, err := s.LinksFor(ctx, orgID, []string{service}, uuid.Nil, nil)
+	if err != nil {
+		return out, err
+	}
+	if l := byService[service]; l != nil {
+		out.Schemas = l
+	}
+	for _, l := range out.Schemas {
+		var side **Schema
+		switch {
+		case !l.Manual:
+			continue
+		case l.Direction == DirectionIn:
+			side = &out.In
+		case l.Direction == DirectionOut:
+			side = &out.Out
+		}
+		if side == nil || *side != nil {
+			continue
+		}
+		sch, err := s.Get(ctx, orgID, l.SchemaID)
 		if err != nil {
-			return fmt.Errorf("clear %s: %w", dir, err)
+			return out, err
+		}
+		*side = &sch
+	}
+	return out, nil
+}
+
+// SetServiceSchemas replaces the links set by hand on one service, in one
+// transaction. What telemetry shows is kept apart and is not touched. The
+// service must exist in the catalog (services table); the FK enforces that.
+func (s *Store) SetServiceSchemas(ctx context.Context, orgID uuid.UUID, service string, in, out []uuid.UUID) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		for dir, ids := range map[Direction][]uuid.UUID{DirectionIn: in, DirectionOut: out} {
+			if ids == nil {
+				ids = []uuid.UUID{}
+			}
+			if _, err := tx.Exec(ctx, `
+				DELETE FROM service_schemas
+				WHERE organization_id = $1 AND service_name = $2 AND direction = $3 AND schema_id <> ALL($4)`,
+				orgID, service, dir, ids); err != nil {
+				return fmt.Errorf("clear %s: %w", dir, err)
+			}
+			for _, id := range ids {
+				var mine bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schemas WHERE organization_id = $1 AND id = $2)`, orgID, id).Scan(&mine); err != nil {
+					return err
+				}
+				if !mine {
+					return ErrNotFound
+				}
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO service_schemas (organization_id, service_name, direction, schema_id)
+					VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING`, orgID, service, dir, id); err != nil {
+					return fmt.Errorf("set %s: %w", dir, err)
+				}
+			}
 		}
 		return nil
-	}
-	_, err := tx.Exec(ctx,
-		`INSERT INTO service_schemas (organization_id, service_name, direction, schema_id)
-		   VALUES ($1, $2, $3, $4)
-		   ON CONFLICT (organization_id, service_name, direction)
-		   DO UPDATE SET schema_id = EXCLUDED.schema_id, updated_at = now()`,
-		orgID, service, dir, *schemaID)
-	if err != nil {
-		return fmt.Errorf("set %s: %w", dir, err)
-	}
-	return nil
+	})
 }

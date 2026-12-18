@@ -326,6 +326,9 @@ export interface ServiceMetadata {
   // PUT /services/{name}/schemas.
   in_schema?: Schema | null;
   out_schema?: Schema | null;
+  // Every schema the service works with, set by hand or seen in its
+  // telemetry. in_schema and out_schema are the first set by hand.
+  schemas?: ServiceSchemaLink[];
 }
 
 // ── Data schemas ────────────────────────────────────────────────────────
@@ -350,6 +353,14 @@ export interface Schema {
   // Full per-service link list, populated on the list endpoint so the
   // table can render clickable service chips without a per-row fetch.
   usage?: SchemaUsage[];
+  // "discovered" is a schema telemetry named (Settings > System >
+  // Schemas); it has no format and no content until somebody adds them.
+  origin?: "manual" | "discovered";
+  source_attribute?: string;
+  // The name the telemetry uses, which stays when the schema is renamed.
+  observed_name?: string;
+  first_seen_at?: string;
+  last_seen_at?: string;
 }
 
 export interface SchemaInput {
@@ -361,9 +372,67 @@ export interface SchemaInput {
   content: string;
 }
 
-export interface SchemaUsage {
+// "handles" is a link seen on a span that neither sends nor receives.
+export type SchemaDirection = "in" | "out" | "handles";
+
+// SchemaLink says how a service works with a schema, and who says so: a
+// person (manual), its telemetry (observed) or both.
+export interface SchemaLink {
+  direction: SchemaDirection;
+  manual: boolean;
+  observed: boolean;
+  environments?: string[];
+  first_seen_at?: string;
+  last_seen_at?: string;
+}
+
+export interface SchemaUsage extends SchemaLink {
   service_name: string;
-  direction: "in" | "out";
+}
+
+export interface ServiceSchemaLink extends SchemaLink {
+  schema_id: string;
+  name: string;
+  version?: string;
+  format?: string;
+  origin: "manual" | "discovered";
+}
+
+// ── Schemas from telemetry ──────────────────────────────────────────────
+export type SchemaSpanKind = "consumer" | "producer" | "server" | "client" | "internal";
+
+export interface SchemaDiscoveryAttribute {
+  key: string;
+  services?: string[];
+  kinds: SchemaSpanKind[];
+}
+
+export interface SchemaDiscoveryConfig {
+  attributes: SchemaDiscoveryAttribute[];
+  // A value as sent, in lower case, to the schema's name.
+  aliases: Record<string, string>;
+}
+
+export interface SchemaDiscovery extends SchemaDiscoveryConfig {
+  // Attributes with more values than the limit, which create no more.
+  stopped?: Record<string, { over: number; examples: string[] }>;
+  last_run_at?: string;
+  ignored?: { name: string; created_at: string }[];
+  limit: number;
+}
+
+export interface SchemaDiscoveryPreview {
+  values: {
+    name: string;
+    attribute: string;
+    values?: string[];
+    spans: number;
+    services: string[];
+    directions: SchemaDirection[];
+  }[];
+  totals: Record<string, number>;
+  limit: number;
+  days: number;
 }
 
 // ── Maps (data transformations) ─────────────────────────────────────────
@@ -586,11 +655,13 @@ export interface FlowEdge {
 }
 
 // FlowSchemaRef — a schema pinned to a service with its direction
-// ("in" = incoming/consumed, "out" = outgoing/produced).
+// ("in" = incoming/consumed, "out" = outgoing/produced, "handles" = seen
+// on a span that does neither).
 export interface FlowSchemaRef {
   schema_id: string;
   name: string;
-  direction: "in" | "out";
+  direction: SchemaDirection;
+  observed?: boolean;
 }
 
 // FlowMap — a transformation relevant to the integration (its input or

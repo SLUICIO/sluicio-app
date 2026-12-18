@@ -30,6 +30,7 @@ import (
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/metadata"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/schemas"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/servicetypes"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/store"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/tags"
 )
 
@@ -203,6 +204,75 @@ func TestGlobalSearchFollowsTheGrants(t *testing.T) {
 		}
 		if !a.Logs.EmptyAccess || !a.Metrics.EmptyAccess {
 			t.Error("a grant without logs and metrics reads them in the search")
+		}
+	})
+
+	// A schema telemetry named is part of that telemetry: its name and who
+	// uses it reach only those who may see a service that carried it (#52).
+	t.Run("a discovered schema follows its services", func(t *testing.T) {
+		d, err := schemas.Discovery{Attributes: []schemas.DiscoveryAttribute{{Key: "type"}}}.Normalize()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.Schemas.SaveDiscovery(ctx, org, d); err != nil {
+			t.Fatal(err)
+		}
+		st, err := h.Schemas.GetDiscovery(ctx, org)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rows []store.SchemaValue
+		for _, v := range [][2]string{{"payslip.sent", "payroll-api"}, {"payslip.shared", "payroll-api"}, {"payslip.shared", "orders-api"}} {
+			rows = append(rows, store.SchemaValue{Attribute: "type", Value: v[0], ServiceName: v[1], SpanKind: "producer", Spans: 1, FirstSeenAt: now, LastSeenAt: now})
+		}
+		if _, err := h.Schemas.RecordSightings(ctx, org, st, rows, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.Schemas.Create(ctx, org, schemas.Input{Name: "payslip by hand"}); err != nil {
+			t.Fatal(err)
+		}
+		listed := func(cookie string) (out []string) {
+			t.Helper()
+			var resp struct{ Schemas []schemas.Schema }
+			if err := json.Unmarshal(get(cookie, h.listSchemas, "content=0").Body.Bytes(), &resp); err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range resp.Schemas {
+				for _, u := range s.Usage {
+					out = append(out, s.Name+"<-"+u.ServiceName)
+				}
+				if len(s.Usage) != s.UsageCount {
+					t.Errorf("%s says it has %d links and shows %d", s.Name, s.UsageCount, len(s.Usage))
+				}
+			}
+			return out
+		}
+		boss, desk, newcomer := session("boss2", identity.RoleAdmin, nil),
+			session("desk2", identity.RoleViewer, &identity.AccessPolicyInput{Kind: identity.PolicyService, TargetServiceName: "orders-api"}),
+			session("newcomer2", identity.RoleViewer, nil)
+		want(t, listed(boss), "payslip.sent<-payroll-api", "payslip.shared<-orders-api", "payslip.shared<-payroll-api")
+		want(t, listed(desk), "payslip.shared<-orders-api")
+		want(t, listed(newcomer))
+		want(t, found(desk, "payslip"), "schema:payslip by hand", "schema:payslip.shared")
+		want(t, found(newcomer, "payslip"), "schema:payslip by hand")
+
+		var hidden uuid.UUID
+		all, err := h.Schemas.List(ctx, org)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range all {
+			if s.Name == "payslip.sent" {
+				hidden = s.ID
+			}
+		}
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/schemas/"+hidden.String(), nil)
+		req.SetPathValue("id", hidden.String())
+		req.AddCookie(&http.Cookie{Name: middleware.SessionCookieName, Value: desk})
+		rec := httptest.NewRecorder()
+		h.AuthMW.Require(h.getSchema)(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("a hidden schema answers %d %s", rec.Code, rec.Body)
 		}
 	})
 }

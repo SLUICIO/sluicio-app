@@ -292,13 +292,17 @@ type FlowEdge struct {
 	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
 }
 
-// FlowSchemaRef is one schema pinned to a service, with the direction
-// it plays for that service ("in" = consumed/incoming, "out" =
-// produced/outgoing). Surfaced on the flow graph as a node chip.
+// FlowSchemaRef is one schema on a service, set by hand or seen in its
+// telemetry, with the direction it plays for that service ("in" =
+// consumed/incoming, "out" = produced/outgoing, "handles" = seen on a span
+// that neither sends nor receives). Surfaced on the flow graph as a node
+// chip.
 type FlowSchemaRef struct {
 	SchemaID  string `json:"schema_id"`
 	Name      string `json:"name"`
-	Direction string `json:"direction"` // "in" | "out"
+	Direction string `json:"direction"` // "in" | "out" | "handles"
+	// Observed says the telemetry shows it, not only a person.
+	Observed bool `json:"observed,omitempty"`
 }
 
 // FlowMap is one transformation (Maps catalogue) relevant to this
@@ -327,9 +331,9 @@ type FlowResponse struct {
 	// out costs a self-join across ninety days of traces, so the client
 	// asks for it (?historical=1) rather than getting it on every visit.
 	HistoricalAvailable bool `json:"historical_available,omitempty"`
-	// ServiceSchemas maps a member service name to the schemas pinned
-	// to it (with in/out direction) — the data shapes flowing through
-	// that node. Omitted when no member service has schema links.
+	// ServiceSchemas maps a member service name to its schemas (with
+	// direction): the data shapes flowing through that node. Omitted when
+	// no member service has any.
 	ServiceSchemas map[string][]FlowSchemaRef `json:"service_schemas,omitempty"`
 	// Maps are the transformations whose input or output schema is used
 	// by a member service — "schema 1 → map x → schema 2", scoped to

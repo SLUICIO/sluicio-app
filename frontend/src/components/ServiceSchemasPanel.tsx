@@ -1,23 +1,32 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 //
-// ServiceSchemasPanel — shows a service's In-Schema / Out-Schema and
-// lets the user pick from the org's schema catalogue. View mode renders
-// the linked schemas (clickable to the admin page); edit mode is a
-// pair of SearchableSelects backed by the catalogue.
+// ServiceSchemasPanel: the schemas a service receives, sends and handles.
+// Some are set by hand, some are seen in its telemetry, and each says
+// which. Editing changes only the ones set by hand: several in each
+// direction, picked from the catalogue.
 
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import SearchableSelect from "./SearchableSelect";
-import type { Schema } from "../api/types";
+import type { Schema, SchemaDirection, ServiceSchemaLink } from "../api/types";
+import { describeLink } from "../lib/schemaLinks";
+
+const ROWS: { direction: SchemaDirection; label: string }[] = [
+  { direction: "in", label: "In" },
+  { direction: "out", label: "Out" },
+  { direction: "handles", label: "Handles" },
+];
 
 interface Props {
-  in?: Schema | null;
-  out?: Schema | null;
-  onSave: (next: { in_schema_id: string | null; out_schema_id: string | null }) => Promise<void>;
+  schemas: ServiceSchemaLink[];
+  onSave: (next: { in_schema_ids: string[]; out_schema_ids: string[] }) => Promise<void>;
   title?: string;
 }
 
-export default function ServiceSchemasPanel({ in: inSchema, out: outSchema, onSave, title = "Schemas" }: Props) {
+const label = (s: { name: string; version?: string }) => (s.version ? `${s.name} ${s.version}` : s.name);
+
+export default function ServiceSchemasPanel({ schemas, onSave, title = "Schemas" }: Props) {
   const [editing, setEditing] = useState(false);
 
   return (
@@ -29,10 +38,10 @@ export default function ServiceSchemasPanel({ in: inSchema, out: outSchema, onSa
         <div>
           <h2 className="text-base font-semibold">{title}</h2>
           <p className="text-xs text-muted">
-            Data shapes this service consumes (In) and produces (Out). Pick from{" "}
-            <a href="/schemas" className="hover:underline" style={{ color: "var(--primary)" }}>
+            Data shapes this service consumes (In) and produces (Out), from{" "}
+            <Link to="/schemas" className="hover:underline" style={{ color: "var(--primary)" }}>
               the schema catalogue
-            </a>
+            </Link>
             .
           </p>
         </div>
@@ -45,8 +54,7 @@ export default function ServiceSchemasPanel({ in: inSchema, out: outSchema, onSa
 
       {editing ? (
         <SchemasEditor
-          inSchema={inSchema ?? null}
-          outSchema={outSchema ?? null}
+          schemas={schemas}
           onCancel={() => setEditing(false)}
           onSave={async (next) => {
             await onSave(next);
@@ -54,43 +62,44 @@ export default function ServiceSchemasPanel({ in: inSchema, out: outSchema, onSa
           }}
         />
       ) : (
-        // Rendered as a proper table — one row per direction, Key /
-        // Value columns — to match the new metadata-table treatment
-        // and stay readable when sat next to it on the rail.
+        // One row per direction, Key / Value columns, to match the
+        // metadata table it sits next to on the rail.
         <table className="table">
           <thead>
             <tr>
-              <th style={{ width: "40%" }}>Key</th>
+              <th style={{ width: "25%" }}>Key</th>
               <th>Value</th>
             </tr>
           </thead>
           <tbody>
-            <tr>
-              <td>In</td>
-              <td style={{ wordBreak: "break-word" }}>
-                {inSchema ? (
-                  <a href="/schemas" style={{ color: "var(--primary)" }}>
-                    {inSchema.name}{" "}
-                    <span className="muted">· {inSchema.format}</span>
-                  </a>
-                ) : (
-                  <span className="muted">—</span>
-                )}
-              </td>
-            </tr>
-            <tr>
-              <td>Out</td>
-              <td style={{ wordBreak: "break-word" }}>
-                {outSchema ? (
-                  <a href="/schemas" style={{ color: "var(--primary)" }}>
-                    {outSchema.name}{" "}
-                    <span className="muted">· {outSchema.format}</span>
-                  </a>
-                ) : (
-                  <span className="muted">—</span>
-                )}
-              </td>
-            </tr>
+            {ROWS.map(({ direction, label: name }) => {
+              const links = schemas.filter((s) => s.direction === direction);
+              // "Handles" comes only from telemetry: no empty row for it.
+              if (direction === "handles" && links.length === 0) return null;
+              return (
+                <tr key={direction}>
+                  <td style={{ verticalAlign: "top" }}>{name}</td>
+                  <td style={{ wordBreak: "break-word" }}>
+                    {links.length === 0 ? (
+                      <span className="muted">-</span>
+                    ) : (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                        {links.map((l) => (
+                          <div key={l.schema_id}>
+                            <Link to={`/schemas?q=${encodeURIComponent(l.name)}`} style={{ color: "var(--primary)" }}>
+                              {label(l)} {l.format && <span className="muted">· {l.format}</span>}
+                            </Link>
+                            <div className="muted" style={{ fontSize: 12 }}>
+                              {describeLink(l)}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       )}
@@ -100,78 +109,87 @@ export default function ServiceSchemasPanel({ in: inSchema, out: outSchema, onSa
 
 // ── edit mode ───────────────────────────────────────────────────────────
 function SchemasEditor({
-  inSchema,
-  outSchema,
+  schemas,
   onCancel,
   onSave,
 }: {
-  inSchema: Schema | null;
-  outSchema: Schema | null;
+  schemas: ServiceSchemaLink[];
   onCancel: () => void;
-  onSave: (next: { in_schema_id: string | null; out_schema_id: string | null }) => Promise<void>;
+  onSave: Props["onSave"];
 }) {
-  const [catalog, setCatalog] = useState<Schema[]>([]);
+  const setByHand = (d: SchemaDirection) => schemas.filter((s) => s.manual && s.direction === d).map((s) => s.schema_id);
+  const [catalog, setCatalog] = useState<Pick<Schema, "id" | "name" | "version">[]>(
+    schemas.map((s) => ({ id: s.schema_id, name: s.name, version: s.version ?? "" })),
+  );
   const [loadErr, setLoadErr] = useState<string | null>(null);
-  const [inId, setInId] = useState<string>(inSchema?.id ?? "");
-  const [outId, setOutId] = useState<string>(outSchema?.id ?? "");
+  const [inIds, setInIds] = useState<string[]>(() => setByHand("in"));
+  const [outIds, setOutIds] = useState<string[]>(() => setByHand("out"));
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
     api
-      .listSchemas()
+      .listSchemaNames()
       .then((r) => setCatalog(r.schemas ?? []))
       .catch((e) => setLoadErr(String(e.message ?? e)));
   }, []);
 
-  // SearchableSelect needs string options; we'll show the label via labelFor.
-  const options = catalog.map((s) => s.id);
   const labelFor = (id: string) => {
     const s = catalog.find((x) => x.id === id);
-    return s ? `${s.name}  ·  ${s.format}` : id;
+    return s ? label(s) : id;
   };
 
   const submit = async () => {
     setErr(null);
     setSaving(true);
     try {
-      await onSave({
-        in_schema_id: inId ? inId : null,
-        out_schema_id: outId ? outId : null,
-      });
+      await onSave({ in_schema_ids: inIds, out_schema_ids: outIds });
     } catch (e) {
       setErr(String((e as Error).message ?? e));
-    } finally {
       setSaving(false);
     }
   };
+
+  const picker = (name: string, ids: string[], set: (ids: string[]) => void) => (
+    <div className="flex flex-col gap-1">
+      <span className="text-sm font-medium">{name}</span>
+      <span style={{ display: "inline-flex", flexWrap: "wrap", gap: 4, alignItems: "center" }}>
+        {ids.map((id) => (
+          <span key={id} className="pill" style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
+            {labelFor(id)}
+            <button
+              type="button"
+              className="btn btn--sm"
+              style={{ padding: "0 4px", lineHeight: 1 }}
+              aria-label={`Remove ${labelFor(id)} from ${name}`}
+              onClick={() => set(ids.filter((x) => x !== id))}
+            >
+              ×
+            </button>
+          </span>
+        ))}
+        <SearchableSelect
+          value=""
+          onChange={(id) => id && set([...ids, id])}
+          options={catalog.map((s) => s.id).filter((id) => !ids.includes(id))}
+          labelFor={labelFor}
+          withoutAll
+          allLabel={ids.length > 0 ? "Add another…" : "Pick a schema…"}
+          placeholder="Filter schemas…"
+        />
+      </span>
+    </div>
+  );
 
   return (
     <div className="flex flex-col gap-3">
       {loadErr && <div className="alert alert--error">Couldn't load catalogue: {loadErr}</div>}
       {err && <div className="alert alert--error">{err}</div>}
-      <label className="flex flex-col gap-1">
-        <span className="text-sm font-medium">In-Schema</span>
-        <SearchableSelect
-          value={inId}
-          onChange={setInId}
-          options={options}
-          labelFor={labelFor}
-          placeholder="Filter schemas…"
-          allLabel="— none —"
-        />
-      </label>
-      <label className="flex flex-col gap-1">
-        <span className="text-sm font-medium">Out-Schema</span>
-        <SearchableSelect
-          value={outId}
-          onChange={setOutId}
-          options={options}
-          labelFor={labelFor}
-          placeholder="Filter schemas…"
-          allLabel="— none —"
-        />
-      </label>
+      {picker("In", inIds, setInIds)}
+      {picker("Out", outIds, setOutIds)}
+      {schemas.some((s) => s.observed) && (
+        <p className="text-xs text-muted">Schemas seen in the telemetry stay on the list whatever you set here.</p>
+      )}
       <div className="flex items-center justify-end gap-2">
         <button type="button" className="btn" onClick={onCancel} disabled={saving}>
           Cancel

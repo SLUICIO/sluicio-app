@@ -10,6 +10,10 @@ import type {
   TraceCompletionStatus,
   PayloadLinkAttribute,
   PayloadLinks,
+  SchemaDiscovery,
+  SchemaDiscoveryConfig,
+  SchemaDiscoveryPreview,
+  ServiceSchemaLink,
   IntegrationSource,
   IntegrationSourceView,
   EnvironmentRole,
@@ -766,17 +770,28 @@ export const api = {
       `/services/${encodeURIComponent(name)}/metadata-extras`, values),
 
   // ── Data schemas ──────────────────────────────────────────────────
-  listSchemas: () => get<{ schemas: Schema[] }>("/schemas"),
+  listSchemas: () =>
+    get<{ schemas: Schema[]; discovery?: { enabled: boolean; last_run_at?: string } }>("/schemas"),
+  // The names without the bodies, for a picker.
+  listSchemaNames: () => get<{ schemas: Schema[] }>("/schemas?content=0"),
   getSchema: (id: string) =>
     get<{ schema: Schema; usage: SchemaUsage[] }>(`/schemas/${encodeURIComponent(id)}`),
   createSchema: (body: SchemaInput) => post<Schema>("/schemas", body),
   updateSchema: (id: string, body: SchemaInput) =>
     patch<Schema>(`/schemas/${encodeURIComponent(id)}`, body),
   deleteSchema: (id: string) => del(`/schemas/${encodeURIComponent(id)}`),
-  // Set / clear a service's In-Schema and Out-Schema. Either id may be
-  // null to clear that direction.
-  setServiceSchemas: (name: string, body: { in_schema_id?: string | null; out_schema_id?: string | null }) =>
-    put<{ in?: Schema; out?: Schema }>(`/services/${encodeURIComponent(name)}/schemas`, body),
+  // Set the schemas a service receives and sends by hand. What its
+  // telemetry shows is not touched.
+  setServiceSchemas: (name: string, body: { in_schema_ids: string[]; out_schema_ids: string[] }) =>
+    put<{ schemas: ServiceSchemaLink[] }>(`/services/${encodeURIComponent(name)}/schemas`, body),
+
+  // Schemas from telemetry: which span attributes name a message type.
+  getSchemaDiscovery: () => get<SchemaDiscovery>(`/settings/schema-discovery`),
+  putSchemaDiscovery: (body: SchemaDiscoveryConfig) =>
+    put<SchemaDiscoveryConfig & { created?: string[]; removed?: string[] }>(`/settings/schema-discovery`, body),
+  previewSchemaDiscovery: (body: SchemaDiscoveryConfig) =>
+    post<SchemaDiscoveryPreview>(`/settings/schema-discovery/preview`, body),
+  restoreIgnoredSchema: (name: string) => post<void>(`/settings/schema-discovery/restore`, { name }),
 
   // ── Maps (data transformations) ───────────────────────────────────
   listMaps: () => get<{ maps: MapDoc[] }>("/maps"),

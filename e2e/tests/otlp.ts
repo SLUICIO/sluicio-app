@@ -49,7 +49,12 @@ export interface SpanInput {
   /** 32 hex chars. Give several spans the same one to make them one
    *  trace - the default is a fresh id per span, so each is its own. */
   traceId?: string;
+  /** defaults to server */
+  kind?: keyof typeof SPAN_KINDS;
 }
+
+// SpanKind in trace.proto.
+const SPAN_KINDS = { internal: 1n, server: 2n, client: 3n, producer: 4n, consumer: 5n } as const;
 
 // Resource{attributes(1): KeyValue}, service.name first, wrapped in the
 // resource field (1) of ResourceSpans / ResourceMetrics.
@@ -75,7 +80,7 @@ export function encodeTraceExport(
       lenDelim(1, s.traceId ? Buffer.from(s.traceId, "hex") : crypto.randomBytes(16)), // trace_id
       lenDelim(2, crypto.randomBytes(8)), // span_id
       str(5, s.name),
-      uvarintField(6, 2n), // kind = SERVER
+      uvarintField(6, SPAN_KINDS[s.kind ?? "server"]), // kind
       fixed64(7, at - 25_000_000n), // start
       fixed64(8, at), // end
     ];

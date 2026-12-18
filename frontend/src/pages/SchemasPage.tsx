@@ -1,18 +1,22 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 //
-// Schemas admin page. Each schema describes the shape of a message a
-// service consumes / produces; services pick from this catalogue via
-// their In-Schema / Out-Schema fields. The right-hand column also
-// shows which services point at each schema, so a delete is informed.
+// Schemas admin page. Each schema is a type of message a service consumes
+// or produces. People add them with their shape, and telemetry names them
+// when an attribute is chosen under Settings (issue #52); those have no
+// body until somebody adds one. The right-hand column shows which services
+// use each schema, so a delete is informed.
 
 import { FormEvent, lazy, Suspense, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import type { Schema, SchemaInput, SchemaKind, SchemaUsage } from "../api/types";
 import ContentViewerDrawer from "../components/ContentViewerDrawer";
 import { EditDrawer } from "../components/primitives";
 import { usePageTitle } from "../lib/usePageTitle";
 import { useCurrentUser } from "../lib/useCurrentUser";
+import { formatRelative } from "../lib/format";
+import { DIRECTION_VERB, SCHEMA_DIRECTIONS, describeLink, filterSchemas, type OriginFilter } from "../lib/schemaLinks";
+import { canSeeSettingsTab } from "../lib/settingsAccess";
 
 // CodeMirror is ~150 KB gzip — lazy-loaded so the schemas list page
 // itself stays cheap; the bundle hit is paid only when the editor
@@ -44,9 +48,28 @@ export default function SchemasPage() {
   usePageTitle("Schemas");
   // Editing the schema catalogue is an editor+ action; viewers are
   // read-only (the cell-api enforces the same with RequireRole(CanWrite)).
-  const { can } = useCurrentUser();
+  const { can, isOperator, managed } = useCurrentUser();
   const canWrite = can("integration.write");
   const canDelete = can("integration.delete");
+
+  // Where the attributes are chosen. The server refuses everyone but an
+  // org admin, so nobody else is sent there.
+  const canConfigure = can("org.manage") && canSeeSettingsTab("system", { isOperator, managed, isAdmin: can("org.manage") });
+
+  // The search is in the address, so a schema can be linked to by name.
+  const [params, setParams] = useSearchParams();
+  const query = params.get("q") ?? "";
+  const setQuery = (q: string) =>
+    setParams(
+      (prev) => {
+        if (q) prev.set("q", q);
+        else prev.delete("q");
+        return prev;
+      },
+      { replace: true },
+    );
+  const [origin, setOrigin] = useState<OriginFilter>("all");
+  const [discovering, setDiscovering] = useState(false);
 
   const [schemas, setSchemas] = useState<Schema[]>([]);
   const [loading, setLoading] = useState(true);
@@ -66,7 +89,10 @@ export default function SchemasPage() {
     setError(null);
     api
       .listSchemas()
-      .then((r) => setSchemas(r.schemas ?? []))
+      .then((r) => {
+        setSchemas(r.schemas ?? []);
+        setDiscovering(r.discovery?.enabled ?? false);
+      })
       .catch((e) => setError(String(e.message ?? e)))
       .finally(() => setLoading(false));
   };
@@ -77,17 +103,22 @@ export default function SchemasPage() {
     setSchemas((curr) =>
       isNew
         ? [...curr, saved].sort((a, b) => a.name.localeCompare(b.name))
-        : curr.map((s) => (s.id === saved.id ? { ...saved, usage_count: s.usage_count } : s)),
+        : curr.map((s) => (s.id === saved.id ? { ...s, ...saved, usage: s.usage, usage_count: s.usage_count } : s)),
     );
     setEditing(null);
   };
 
   const onDelete = async (s: Schema) => {
-    const used = s.usage_count ?? 0;
-    const msg =
-      used > 0
-        ? `Delete "${s.name}"? ${used} service link${used === 1 ? "" : "s"} will also be removed.`
-        : `Delete "${s.name}"?`;
+    const set = (s.usage ?? []).filter((u) => u.manual).length;
+    const msg = [
+      `Delete "${s.name}"?`,
+      set > 0 ? `${set} service link${set === 1 ? "" : "s"} set by hand will also be removed.` : "",
+      s.observed_name
+        ? "It is left out from now on, also when it is seen in the telemetry again. An admin can bring it back under Settings, System, Schemas."
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
     if (!confirm(msg)) return;
     try {
       await api.deleteSchema(s.id);
@@ -97,17 +128,20 @@ export default function SchemasPage() {
     }
   };
 
+  const shown = filterSchemas(schemas, query, origin);
+  const hasBoth = schemas.some((s) => s.origin === "discovered") && schemas.some((s) => s.origin !== "discovered");
+  const settingsLink = <Link to="/settings?tab=system&sub=schemas">Settings, System, Schemas</Link>;
+
   return (
     <div>
       <div className="page__header">
         <div>
           <h1 className="page__title">Schemas</h1>
           <p className="page__subtitle">
-            Data schemas describing the shape of messages flowing between
-            services. Each service can declare an <b>In-Schema</b> (what it
-            consumes) and an <b>Out-Schema</b> (what it produces). When two
-            services share a schema — one's Out matches another's In — that's
-            a dependency you can see at a glance.
+            The types of message that flow between services: which service
+            sends each one (<b>Out</b>) and which receives it (<b>In</b>). Add
+            them by hand with their shape, or have them read from the
+            telemetry{canConfigure ? <> under {settingsLink}</> : null}.
           </p>
         </div>
         <div>
@@ -163,14 +197,48 @@ export default function SchemasPage() {
         <div className="placeholder">
           {canWrite ? (
             <>
-              No schemas yet. Click <b>+ New schema</b> to define one — for example,
+              No schemas yet. Click <b>+ New schema</b> to define one, for example
               an order JSON Schema, an OpenAPI doc, or a proto definition.
+              {discovering
+                ? " The telemetry is being read for message types; they appear here within a few minutes."
+                : canConfigure && <> Or choose the span attribute that names a message type under {settingsLink}.</>}
             </>
           ) : (
             <>No schemas have been defined yet.</>
           )}
         </div>
       ) : (
+        <>
+        <div className="toolbar" style={{ marginBottom: 12 }}>
+          <input
+            className="search__input"
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter on schema or service…"
+            aria-label="Filter schemas"
+            style={{ flex: "0 1 280px" }}
+          />
+          {hasBoth && (
+            <select
+              className="search__input"
+              value={origin}
+              onChange={(e) => setOrigin(e.target.value as OriginFilter)}
+              aria-label="Filter on origin"
+              style={{ flex: "0 0 auto", width: "auto" }}
+            >
+              <option value="all">All schemas</option>
+              <option value="discovered">Found in telemetry</option>
+              <option value="manual">Added by hand</option>
+            </select>
+          )}
+          <span className="muted" style={{ fontSize: 13 }}>
+            {shown.length === schemas.length ? `${schemas.length}` : `${shown.length} of ${schemas.length}`} schema
+            {schemas.length === 1 ? "" : "s"}
+          </span>
+        </div>
+        {shown.length === 0 && <div className="placeholder">No schema matches the filter.</div>}
+        {shown.length > 0 && (
         <div className="card">
           <table className="table">
             <thead>
@@ -181,11 +249,12 @@ export default function SchemasPage() {
                 <th>Format</th>
                 <th>Description</th>
                 <th>Used by</th>
+                <th>Last seen</th>
                 <th></th>
               </tr>
             </thead>
             <tbody>
-              {schemas.map((s) => (
+              {shown.map((s) => (
                 <SchemaRow
                   key={s.id}
                   schema={s}
@@ -199,6 +268,8 @@ export default function SchemasPage() {
             </tbody>
           </table>
         </div>
+        )}
+        </>
       )}
     </div>
   );
@@ -234,9 +305,19 @@ function SchemaRow({ schema, canWrite, canDelete, onView, onEdit, onDelete }: Ro
         >
           {schema.name} <span className="muted" style={{ fontSize: 11 }}>⤢</span>
         </button>
+        {schema.origin === "discovered" && (
+          <div className="muted" style={{ fontSize: 12 }}>
+            from <span className="mono">{schema.source_attribute}</span>
+          </div>
+        )}
+        {schema.observed_name && schema.observed_name !== schema.name && (
+          <div className="muted" style={{ fontSize: 12 }}>
+            sent as <span className="mono">{schema.observed_name}</span>
+          </div>
+        )}
       </td>
       <td className="mono">
-        {schema.version || <span className="muted">—</span>}
+        {schema.version || <span className="muted">-</span>}
       </td>
       <td>
         <span
@@ -250,51 +331,57 @@ function SchemaRow({ schema, canWrite, canDelete, onView, onEdit, onDelete }: Ro
           {kindLabel}
         </span>
       </td>
-      <td className="mono">{schema.format}</td>
+      <td className="mono">{schema.format || <span className="muted">-</span>}</td>
       <td>
-        {schema.description ? schema.description : <span className="muted">—</span>}
+        {schema.description ? schema.description : <span className="muted">-</span>}
       </td>
       <td>
         {usage.length === 0 ? (
           <span className="muted">unused</span>
         ) : (
           <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-            {usage.map((u) => (
+            {SCHEMA_DIRECTIONS.flatMap((d) => usage.filter((u) => u.direction === d)).map((u) => (
               <ServiceChip key={`${u.service_name}|${u.direction}`} usage={u} />
             ))}
           </div>
         )}
       </td>
-      <td className="num">
+      <td className="muted" style={{ whiteSpace: "nowrap" }}>
+        {schema.last_seen_at ? formatRelative(schema.last_seen_at) : "-"}
+      </td>
+      <td className="num" style={{ whiteSpace: "nowrap" }}>
         {canWrite && <button className="btn btn--link" onClick={onEdit}>Edit</button>}
         {canDelete && <button className="btn btn--link" style={{ color: "var(--err)" }} onClick={onDelete}>Delete</button>}
-        {!canWrite && !canDelete && <span className="muted">—</span>}
+        {!canWrite && !canDelete && <span className="muted">-</span>}
       </td>
     </tr>
   );
 }
 
-// ServiceChip renders one (service, direction) link as a colored chip
-// — green for "in" (this service consumes the schema), blue for "out"
-// (this service produces it). Both are clickable.
+// ServiceChip renders one (service, direction) link as a colored chip:
+// green for "in" (this service consumes the schema), blue for "out" (this
+// service produces it), neutral for one it handles without the span saying
+// which. The title says who says so: a person, the telemetry or both.
+const CHIP_TINT: Record<SchemaUsage["direction"], string> = {
+  in: "var(--ok)",
+  out: "var(--primary)",
+  handles: "var(--muted)",
+};
+
 function ServiceChip({ usage }: { usage: SchemaUsage }) {
-  const isIn = usage.direction === "in";
+  const tint = CHIP_TINT[usage.direction];
   return (
     <Link
       to={`/services/${encodeURIComponent(usage.service_name)}`}
       className="badge"
-      title={`${usage.service_name} · ${isIn ? "consumes (In-Schema)" : "produces (Out-Schema)"}`}
+      title={`${usage.service_name} ${DIRECTION_VERB[usage.direction]} it. ${describeLink(usage)}`}
       style={{
         textDecoration: "none",
         display: "inline-flex",
         alignItems: "center",
         gap: 4,
-        background: isIn
-          ? "color-mix(in oklab, var(--ok) 18%, transparent)"
-          : "color-mix(in oklab, var(--primary) 18%, transparent)",
-        borderColor: isIn
-          ? "color-mix(in oklab, var(--ok) 30%, transparent)"
-          : "color-mix(in oklab, var(--primary) 30%, transparent)",
+        background: `color-mix(in oklab, ${tint} 18%, transparent)`,
+        borderColor: `color-mix(in oklab, ${tint} 30%, transparent)`,
       }}
     >
       <span style={{ fontSize: 10, fontWeight: 600, textTransform: "uppercase", letterSpacing: 0.4 }}>
@@ -328,6 +415,8 @@ interface EditorProps {
 
 function SchemaEditor({ initial, existingNames, onCancel, onSaved, onDirtyChange }: EditorProps) {
   const isNew = !initial;
+  // A discovered schema has no format yet; the form starts at the default.
+  const initialFormat = initial?.format || EMPTY.format;
   // initialSnapshot is the JSON we compare current form state against
   // for the dirty signal. For a new-record editor that's EMPTY; for
   // an edit-record it's the row we opened with. Captured once on
@@ -343,7 +432,7 @@ function SchemaEditor({ initial, existingNames, onCancel, onSaved, onDirtyChange
             kind: initial.kind,
             version: initial.version,
             description: initial.description,
-            format: initial.format,
+            format: initialFormat,
             content: initial.content,
           }
         : EMPTY,
@@ -356,7 +445,7 @@ function SchemaEditor({ initial, existingNames, onCancel, onSaved, onDirtyChange
           kind: initial.kind,
           version: initial.version,
           description: initial.description,
-          format: initial.format,
+          format: initialFormat,
           content: initial.content,
         }
       : { ...EMPTY },

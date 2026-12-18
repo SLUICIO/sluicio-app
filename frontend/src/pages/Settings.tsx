@@ -17,6 +17,7 @@
 
 import TelemetryEnvironmentSettings from "../components/TelemetryEnvironmentSettings";
 import PayloadLinkSettings from "../components/PayloadLinkSettings";
+import SchemaDiscoverySettings from "../components/SchemaDiscoverySettings";
 import BrandingCard from "../components/BrandingCard";
 import { FormEvent, Fragment, useEffect, useMemo, useState } from "react";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
@@ -127,11 +128,12 @@ function TabIcon({ k }: { k: TabKey }) {
 // (general knobs + SMTP + MFA + templates + announcements), so each area
 // gets its own panel. `?sub=` addresses them like `?tab=` does the page,
 // so other pages can deep-link (e.g. the email-channel hint on Alerts).
-type SystemSubKey = "general" | "environments" | "payload-links" | "email" | "security" | "templates" | "branding" | "announcements";
+type SystemSubKey = "general" | "environments" | "payload-links" | "schemas" | "email" | "security" | "templates" | "branding" | "announcements";
 const SYSTEM_SUBTABS: { key: SystemSubKey; label: string }[] = [
   { key: "general", label: "General" },
   { key: "environments", label: "Environments" },
   { key: "payload-links", label: "Payload links" },
+  { key: "schemas", label: "Schemas" },
   { key: "email", label: "Email" },
   { key: "security", label: "Security" },
   { key: "templates", label: "Notification templates" },
@@ -3347,6 +3349,8 @@ function SystemSettingsSection() {
       {sub === "environments" && <TelemetryEnvironmentSettings />}
       {/* Span attributes shown as links to a message's payload. */}
       {sub === "payload-links" && <PayloadLinkSettings isAdmin={isAdmin} />}
+      {/* Span attributes that name a message type (issue #52). */}
+      {sub === "schemas" && <SchemaDiscoverySettings />}
       {sub === "email" && <SmtpSettings isAdmin={isAdmin} />}
       {sub === "security" && <SecurityPolicy isAdmin={isAdmin} />}
       {sub === "templates" && <NotificationTemplateEditor scope="org" />}

@@ -487,6 +487,10 @@ Machine spec: /api/v1/openapi.json · Interactive: /api/docs · AI agents: prefe
 - PUT /api/v1/settings/groups/{id}/notification-template — Update setting
 - GET /api/v1/settings/payload-links — List settings
 - PUT /api/v1/settings/payload-links — Update setting
+- GET /api/v1/settings/schema-discovery — List settings
+- PUT /api/v1/settings/schema-discovery — Update setting
+- POST /api/v1/settings/schema-discovery/preview — Create setting
+- POST /api/v1/settings/schema-discovery/restore — Create setting
 - GET /api/v1/settings/config-export — List settings
 - POST /api/v1/settings/config-import — Create setting
 - GET /api/v1/settings/groups — List settings

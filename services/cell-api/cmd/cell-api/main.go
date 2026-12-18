@@ -541,6 +541,26 @@ func main() {
 	}
 	go rollupWorker.Run(bgCtx)
 
+	// Message types in the spans become schemas, for the attributes the
+	// organization chose (#52). Does nothing until it has.
+	schemaDiscovery := &schemas.Discoverer{
+		CH: chStore, Store: schemasStore, Org: integrations.DefaultOrgID, Log: logger,
+		Busy: imclickhouse.PagesBusy,
+		Slices: func(ctx context.Context) ([]schemas.Slice, error) {
+			selects, err := handlers.SlicedIntegrations(ctx, integrations.DefaultOrgID)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]schemas.Slice, 0, len(selects))
+			for _, sc := range selects {
+				out = append(out, schemas.Slice{ID: sc.ID, Services: sc.Services, Groups: sc.Groups})
+			}
+			return out, nil
+		},
+	}
+	handlers.SchemaDiscovery = schemaDiscovery
+	go schemaDiscovery.Run(bgCtx)
+
 	// Background alerting: evaluate metric rules and deliver firings to
 	// channels. Shares the ClickHouse + Postgres stores; stops with ctx.
 	alertEngine := alerting.NewEngine(alertStore, metricEvaluatorAdapter{chStore, catalogStore, integrationStore, integrations.DefaultOrgID}, logCounterAdapter{chStore, catalogStore, integrationStore, integrations.DefaultOrgID}, traceErrorCounterAdapter{chStore, catalogStore, integrationStore, erroracksStore, integrations.DefaultOrgID}, integrations.DefaultOrgID, logger)

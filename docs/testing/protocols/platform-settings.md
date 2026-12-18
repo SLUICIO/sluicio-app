@@ -112,5 +112,14 @@
 - **Note:** There is exactly ONE announcement surface since v0.11.37 (the Settings → Organization section was removed; `/api/v1/settings/announcements` now 404s).
 - **Automation:** yes — `e2e/tests/maintenance.spec.ts`.
 
+## Schemas
+
+### Case 17 - Schemas from telemetry
+- **Surface:** Settings → System → Schemas, and the Schemas page. **Endpoints:** `GET/PUT /api/v1/settings/schema-discovery`, `POST …/preview`, `POST …/restore`, `GET /api/v1/schemas`
+- **Steps:** Send spans whose attribute names a message type → add the attribute → "Show what it finds" → Save → open Schemas → delete one → "Bring back" on the settings page.
+- **Expected:** Each value becomes a schema with the service that sends or receives it, read on queue spans only unless other kinds are ticked. A deleted schema stays away until it is brought back. Removing the attribute removes the schemas found only through it, except those somebody added something to. Hand-made schemas and links never change.
+- **Also check by hand:** two spellings joined by a name; an attribute with more than 200 values stops and says so; an integration that follows part of a service shows only that part's schemas in its flow.
+- **Automation:** yes, `e2e/tests/schemas.spec.ts`; the rest in `internal/schemas` integration tests.
+
 ## Notes
 - EE gates: notification profiles, long retention (>14d), MFA-required policy, audit log. Verify Community builds hide/deny these and EE builds expose them.

@@ -48,7 +48,7 @@ export default function ContentViewerDrawer({ title, content, format, onClose }:
             className="muted"
             style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: 0.5 }}
           >
-            Content · {format}
+            Content{format && ` · ${format}`}
           </div>
           <button
             type="button"

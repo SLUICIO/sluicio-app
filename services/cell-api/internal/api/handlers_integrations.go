@@ -737,10 +737,10 @@ func (h *Handlers) integrationFlow(w http.ResponseWriter, r *http.Request) {
 	}
 	tr := ParseRange(r, time.Hour)
 
-	// Existence check: the integration must still be there; we don't
-	// otherwise need anything off the integration itself for the flow
-	// graph now that membership lives in the catalog.
-	if _, err := h.Integrations.Get(r.Context(), middleware.OrgID(r), id); err != nil {
+	// The integration must still be there. Membership lives in the catalog;
+	// its rules are read for whether it selects part of its members' traffic.
+	full, err := h.Integrations.Get(r.Context(), middleware.OrgID(r), id)
+	if err != nil {
 		if errors.Is(err, integrations.ErrNotFound) {
 			httpserver.WriteError(w, http.StatusNotFound, "integration not found")
 			return
@@ -925,32 +925,35 @@ func (h *Handlers) integrationFlow(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Data-shape overlay: the schemas pinned to member services (with
-	// in/out direction) and the maps that transform between them. This
-	// is structural knowledge from the Schemas + Maps catalogue, not
-	// per-trace data — "schema 1 in → map x → schema 2 out". Failures
-	// here are non-fatal: the graph still renders without the overlay.
-	memberSet := make(map[string]struct{}, len(memberNames))
-	for _, n := range memberNames {
-		memberSet[n] = struct{}{}
+	// Data-shape overlay: the schemas of the member services (with the
+	// direction) and the maps that transform between them. This is
+	// structural knowledge, not per-trace data: "schema 1 in → map x →
+	// schema 2 out". Failures here are non-fatal: the graph still renders
+	// without the overlay.
+	//
+	// What was seen in telemetry follows the integration's own slice and the
+	// chosen environments, so two integrations on one runtime each show the
+	// messages they carry.
+	seenBy := uuid.Nil
+	if integrations.SelectsSlice(full.Matchers, full.Integration.RuleMatch) {
+		seenBy = id
 	}
 	serviceSchemas := map[string][]FlowSchemaRef{}
 	relevantSchemaIDs := map[string]struct{}{}
-	if schemaRows, sErr := h.Schemas.List(r.Context(), middleware.OrgID(r)); sErr != nil {
+	links, sErr := h.Schemas.LinksFor(r.Context(), middleware.OrgID(r), memberNames, seenBy,
+		func(env string) bool { return envctx.In(r.Context(), env) })
+	if sErr != nil {
 		h.Logger.Warn("list schemas for flow failed", "err", sErr)
-	} else {
-		for _, s := range schemaRows {
-			for _, u := range s.Usage {
-				if _, ok := memberSet[u.ServiceName]; !ok {
-					continue
-				}
-				serviceSchemas[u.ServiceName] = append(serviceSchemas[u.ServiceName], FlowSchemaRef{
-					SchemaID:  s.ID.String(),
-					Name:      s.Name,
-					Direction: string(u.Direction),
-				})
-				relevantSchemaIDs[s.ID.String()] = struct{}{}
-			}
+	}
+	for service, list := range links {
+		for _, l := range list {
+			serviceSchemas[service] = append(serviceSchemas[service], FlowSchemaRef{
+				SchemaID:  l.SchemaID.String(),
+				Name:      l.Name,
+				Direction: string(l.Direction),
+				Observed:  l.Observed,
+			})
+			relevantSchemaIDs[l.SchemaID.String()] = struct{}{}
 		}
 	}
 	var flowMaps []FlowMap

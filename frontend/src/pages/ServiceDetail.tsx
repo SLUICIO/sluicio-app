@@ -611,8 +611,7 @@ export default function ServiceDetail() {
                     title="Custom metadata"
                   />
                   <ServiceSchemasPanel
-                    in={meta?.in_schema}
-                    out={meta?.out_schema}
+                    schemas={meta?.schemas ?? []}
                     onSave={async (next) => {
                       await api.setServiceSchemas(name, next);
                       const fresh = await api.getServiceMetadata(name);

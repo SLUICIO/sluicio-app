@@ -480,6 +480,28 @@ func buildTools(s *Server) []tool {
 			}},
 		{Name: "sluicio_system_types", Output: systemTypesOut, Description: "List the system-types catalog (built-in + custom): detection prefixes and starter health checks per type.", Schema: objSchema(nil),
 			Call: func(a map[string]any) (string, error) { return s.get("/api/v1/system-types", nil) }},
+		{Name: "sluicio_list_schemas", Output: listSchemasOut, Description: "List the schema catalogue: the types of message the organization's services send and receive, each with the services that use it and in which direction. A schema is made by a person or discovered from a span attribute that names the message type (origin), in which case it says when it was last seen. Links say whether a person set them, the telemetry shows them, or both. The bodies are left out; use sluicio_get_schema for one. `query` filters on the name. Use it to find who produces and who consumes a message type.", Schema: objSchema(map[string]any{
+			"query":   strProp("Only schemas whose name contains this, ignoring case."),
+			"service": strProp("Only schemas this service sends, receives or handles."),
+		}),
+			Call: func(a map[string]any) (string, error) {
+				q := url.Values{"content": {"0"}}
+				if v := argStr(a, "query"); v != "" {
+					q.Set("q", v)
+				}
+				if v := argStr(a, "service"); v != "" {
+					q.Set("service", v)
+				}
+				return s.get("/api/v1/schemas", q)
+			}},
+		{Name: "sluicio_get_schema", Output: getSchemaOut, Description: "Get one schema by id, with its body (empty for a discovered one nobody has described yet) and the services that use it.", Schema: objSchema(map[string]any{"id": strProp("The schema id (uuid) from sluicio_list_schemas.")}, "id"),
+			Call: func(a map[string]any) (string, error) {
+				id := argStr(a, "id")
+				if id == "" {
+					return "", fmt.Errorf("id is required")
+				}
+				return s.get("/api/v1/schemas/"+url.PathEscape(id), nil)
+			}},
 		{Name: "sluicio_errors", Output: errorsOut, Description: "The 'in trouble' feed — integrations and systems with failing health checks + open errors, for triage.", Schema: objSchema(map[string]any{"window": strProp("Time window, e.g. 1h, 24h, 7d. Default 24h.")}),
 			Call: func(a map[string]any) (string, error) { return s.get("/api/v1/errors", rangeArg(a, "24h")) }},
 		{Name: "sluicio_health", Output: unhealthyOut, Description: "What's unhealthy and WHY. Integrations and systems that are unhealthy or in error right now, each GROUPED with the failing health checks (rule, severity, since when) and error services that explain it — e.g. 'INT002 is unhealthy because HTTP 5xx rate is critical on order-api'. Use this over sluicio_errors when you want the reason per entity, not a flat list. Current-state: firing checks aren't windowed; the window scopes only the error/traffic portion.", Schema: objSchema(map[string]any{"window": strProp("Time window for the error/traffic portion, e.g. 1h, 24h, 7d. Default 24h.")}),

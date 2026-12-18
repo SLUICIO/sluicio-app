@@ -67,6 +67,7 @@ func Export(ctx context.Context, tx pgx.Tx, orgID string, appVersion string) (*B
 		{"dashboards", func() error { return exportDashboards(ctx, tx, orgID, b, groupSlug, integSlug) }},
 		{"cell_settings", func() error { return exportCellSettings(ctx, tx, b) }},
 		{"payload_links", func() error { return exportPayloadLinks(ctx, tx, orgID, b) }},
+		{"schema_discovery", func() error { return exportSchemaDiscovery(ctx, tx, orgID, b) }},
 	}
 	for _, s := range steps {
 		if err := s.fn(); err != nil {
@@ -129,7 +130,8 @@ func schemaNK(name, version string) string {
 func exportSchemas(ctx context.Context, tx pgx.Tx, org string, b *Bundle, ids map[string]string) error {
 	rows, err := tx.Query(ctx, `
 		SELECT id, name, COALESCE(version,''), COALESCE(kind,''), COALESCE(description,''),
-		       COALESCE(format,''), COALESCE(content,'')
+		       COALESCE(format,''), COALESCE(content,''),
+		       CASE WHEN origin = 'manual' THEN '' ELSE origin END, source_attribute, COALESCE(observed_name,'')
 		FROM schemas WHERE organization_id=$1 ORDER BY name, version`, org)
 	if err != nil {
 		return err
@@ -138,7 +140,7 @@ func exportSchemas(ctx context.Context, tx pgx.Tx, org string, b *Bundle, ids ma
 	for rows.Next() {
 		var id string
 		var s Schema
-		if err := rows.Scan(&id, &s.Name, &s.Version, &s.Kind, &s.Description, &s.Format, &s.Content); err != nil {
+		if err := rows.Scan(&id, &s.Name, &s.Version, &s.Kind, &s.Description, &s.Format, &s.Content, &s.Origin, &s.SourceAttribute, &s.ObservedName); err != nil {
 			return err
 		}
 		ids[id] = schemaNK(s.Name, s.Version)
@@ -761,7 +763,9 @@ func exportServiceConfig(ctx context.Context, tx pgx.Tx, org string, b *Bundle, 
 		return err
 	}
 
-	srows, err := tx.Query(ctx, `SELECT service_name, direction, schema_id FROM service_schemas WHERE organization_id=$1 ORDER BY service_name, direction`, org)
+	srows, err := tx.Query(ctx, `
+		SELECT l.service_name, l.direction, l.schema_id FROM service_schemas l JOIN schemas s ON s.id = l.schema_id
+		WHERE l.organization_id=$1 ORDER BY l.service_name, l.direction, s.name, s.version`, org)
 	if err != nil {
 		return err
 	}
@@ -1007,5 +1011,36 @@ func exportPayloadLinks(ctx context.Context, tx pgx.Tx, org string, b *Bundle) e
 		return err
 	}
 	b.Sections.PayloadLinks = &links
+	return nil
+}
+
+// exportSchemaDiscovery carries which attributes name a message type, with
+// the aliases and the ignored names, when the organization has any.
+func exportSchemaDiscovery(ctx context.Context, tx pgx.Tx, org string, b *Bundle) error {
+	var d SchemaDiscovery
+	var raw []byte
+	err := tx.QueryRow(ctx, `SELECT config FROM org_schema_discovery WHERE organization_id=$1`, org).Scan(&raw)
+	saved := err == nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if saved {
+		if err := json.Unmarshal(raw, &d); err != nil {
+			return err
+		}
+	}
+	rows, err := tx.Query(ctx, `SELECT name FROM schema_ignored_names WHERE organization_id=$1 ORDER BY name`, org)
+	if err != nil {
+		return err
+	}
+	if d.Ignored, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+		return err
+	}
+	if saved || len(d.Ignored) > 0 {
+		if d.Attributes == nil {
+			d.Attributes = []SchemaDiscoveryAttribute{}
+		}
+		b.Sections.SchemaDiscovery = &d
+	}
 	return nil
 }
