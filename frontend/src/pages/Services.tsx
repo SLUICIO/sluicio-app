@@ -3,8 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import ServicesTable from "../components/ServicesTable";
-import { ListEnvironmentPicker } from "../components/EnvironmentListControls";
-import { useEnvironmentParam } from "../lib/activeEnvironment";
+import { useEnvironmentChoice, useInEnvironments } from "../lib/activeEnvironment";
 import TagChip from "../components/tags/TagChip";
 import IntegrationFilterBar, {
   matchesFilter,
@@ -104,9 +103,10 @@ export default function Services() {
   const ingestBase = useIngestBaseUrl();
   usePageTitle("Services");
   const [windowVal] = useTimeWindow();
-  // The list read in one environment (issue #40), or all with a chip per
-  // environment on each row.
-  const [listEnv, setListEnv] = useEnvironmentParam();
+  // A chip per environment on each row, unless it is read in some of them.
+  const showEnvironments = useEnvironmentChoice().envs === null;
+  // " in production" when the top bar narrows what is read.
+  const where = useInEnvironments();
   const [data, setData] = useState<ServicesResponse | null>(null);
   const [allTags, setAllTags] = useState<Tag[]>([]);
   const [metadataFields, setMetadataFields] = useState<MetadataField[]>([]);
@@ -193,7 +193,7 @@ export default function Services() {
     api
       // Only pay for dependency degrees when the filter that reads them
       // is actually set. Flipping the filter refetches.
-      .listServices(windowVal, wantDeps, { env: listEnv, environments: listEnv === null })
+      .listServices(windowVal, wantDeps, { environments: showEnvironments })
       .then((d) => {
         setData(d);
         setDepsLoaded(wantDeps);
@@ -219,7 +219,7 @@ export default function Services() {
     // filter is chosen: switching between "has upstream" and "no
     // downstream" needs no new data.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [windowVal, dep !== "", listEnv]);
+  }, [windowVal, dep !== ""]);
 
   // Live state: service statuses change while the list is open.
   const tick = useAutoRefresh();
@@ -383,7 +383,6 @@ export default function Services() {
           </p>
         </div>
         <div className="toolbar">
-          <ListEnvironmentPicker env={listEnv} setEnv={setListEnv} window={windowVal} />
           <button className="btn" onClick={() => refresh()} disabled={loading}>
             {loading ? "Loading…" : "Refresh"}
           </button>
@@ -596,8 +595,14 @@ export default function Services() {
 
       {!error && services.length === 0 && !loading && (
         <div className="placeholder">
-          No services yet. Point an OpenTelemetry collector at{" "}
-          <code>{otlpEndpoint(ingestBase, "traces")}</code>.
+          {where ? (
+            <>Nothing sent telemetry{where} in this window.</>
+          ) : (
+            <>
+              No services yet. Point an OpenTelemetry collector at{" "}
+              <code>{otlpEndpoint(ingestBase, "traces")}</code>.
+            </>
+          )}
         </div>
       )}
 
@@ -672,7 +677,7 @@ export default function Services() {
                       onTagClick={toggleSlug}
                       activeTagIds={activeTagIds}
                       showIntegrations={groupBy !== "integration"}
-                      showEnvironments={listEnv === null}
+                      showEnvironments={showEnvironments}
                     />
                   )}
                 </div>
@@ -685,7 +690,7 @@ export default function Services() {
               services={visibleServices}
               onTagClick={toggleSlug}
               activeTagIds={activeTagIds}
-              showEnvironments={listEnv === null}
+              showEnvironments={showEnvironments}
             />
           </div>
         ))}

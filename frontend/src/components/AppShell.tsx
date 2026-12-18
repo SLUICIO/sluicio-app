@@ -22,17 +22,20 @@
 // Main background = --surface (warm off-white / deep navy).
 // Active nav item = --primary-soft + --primary-ink + --primary glyph.
 
-import { ReactNode, useEffect, useRef, useState } from "react";
+import { Fragment, ReactNode, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import { onErrorCountsChanged } from "../lib/errorCountsChanged";
 import type { NavigationReach, Organization, OrganizationMembership } from "../api/types";
+import { pageFollowsEnvironment, useEnvironmentChoice } from "../lib/activeEnvironment";
 import { switchToOrg } from "../lib/activeOrg";
 import { BreadcrumbProvider, useBreadcrumbLeafValue, useBreadcrumbTrailValue, type Crumb } from "../lib/breadcrumb";
 import { useCurrentUser } from "../lib/useCurrentUser";
 import { useBranding, brandingLogoFor, applyBrandingToDocument } from "../lib/useBranding";
 import { useResolvedTheme } from "../lib/useResolvedTheme";
 import { LogoMark } from "./brand/Logo";
+import EnvironmentMenu from "./EnvironmentMenu";
+import EnvironmentScope from "./EnvironmentScope";
 import TimeWindowPicker from "./TimeWindowPicker";
 import DigestBell from "./DigestBell";
 import { AnnouncementsBanner } from "./AnnouncementsBanner";
@@ -141,7 +144,7 @@ const navGroups: NavGroup[] = [
 const NAV_HIDDEN_KEY = "sluicio.nav.hidden";
 
 export default function AppShell() {
-  const { user } = useCurrentUser();
+  const { user, environmentsOpenOn } = useCurrentUser();
   const [navHidden, setNavHidden] = useState(() => {
     try {
       return localStorage.getItem(NAV_HIDDEN_KEY) === "1";
@@ -167,23 +170,37 @@ export default function AppShell() {
   return (
     <AutoRefreshProvider>
       <BreadcrumbProvider>
-        <div className="flex h-screen flex-col bg-background text-foreground">
-          <TopBar navHidden={navHidden} onToggleNav={toggleNav} />
-          <div className="flex min-h-0 flex-1">
-            {!navHidden && <SideNav />}
-            <main className="flex min-w-0 flex-1 flex-col overflow-auto">
-              <div className="flex-1 px-8 py-6">
-                <AnnouncementsBanner />
-                <MFAEnrollmentBanner />
-                <DeploymentLimitsBanner />
-                <IntegrationLimitBanner />
-                <Outlet />
-              </div>
-            </main>
+        <EnvironmentScope startsOn={environmentsOpenOn}>
+          <div className="flex h-screen flex-col bg-background text-foreground">
+            <TopBar navHidden={navHidden} onToggleNav={toggleNav} />
+            <div className="flex min-h-0 flex-1">
+              {!navHidden && <SideNav />}
+              <main className="flex min-w-0 flex-1 flex-col overflow-auto">
+                <div className="flex-1 px-8 py-6">
+                  <AnnouncementsBanner />
+                  <MFAEnrollmentBanner />
+                  <DeploymentLimitsBanner />
+                  <IntegrationLimitBanner />
+                  <Page />
+                </div>
+              </main>
+            </div>
           </div>
-        </div>
+        </EnvironmentScope>
       </BreadcrumbProvider>
     </AutoRefreshProvider>
+  );
+}
+
+/** The page, read again as a whole when other environments are chosen,
+ *  rather than leaving half of it on the previous ones. */
+function Page() {
+  const { pathname } = useLocation();
+  const { key } = useEnvironmentChoice();
+  return (
+    <Fragment key={pageFollowsEnvironment(pathname) ? key : "whole"}>
+      <Outlet />
+    </Fragment>
   );
 }
 
@@ -210,7 +227,7 @@ function TopBar({ navHidden, onToggleNav }: { navHidden: boolean; onToggleNav: (
       <OrgBadge />
       {/* Which Sluicio instance this is, beside the org ("Acme
           Logistics · staging"). It used to sit on the right as "ENV ·
-          PRODUCTION", where next to an integration's environment picker
+          PRODUCTION", where next to the environment menu
           (issue #40) it read as the telemetry's environment. */}
       <EnvLabel />
       <Breadcrumb />
@@ -218,6 +235,8 @@ function TopBar({ navHidden, onToggleNav }: { navHidden: boolean; onToggleNav: (
       <div className="flex-1" />
       {/* Only while the open page re-reads on its own (lib/autoRefresh). */}
       <LivePulse />
+      {/* What every page reads: which environments, and how far back. */}
+      <EnvironmentMenu />
       <TimeWindowPicker />
       <DigestBell />
       <UserMenu />
@@ -889,6 +908,7 @@ function SideNav() {
       clearInterval(t);
     };
   }, []);
+  const { key: environments } = useEnvironmentChoice();
   useEffect(() => {
     let cancelled = false;
     const load = () =>
@@ -913,7 +933,8 @@ function SideNav() {
       off();
       clearInterval(t);
     };
-  }, []);
+    // Other environments have other failing checks.
+  }, [environments]);
   // Drop admin-only items (Settings) for non-admins and write-only items
   // (the whole Config section) for read-only viewers, then any group left
   // empty. A viewer is left with just the Monitoring section.

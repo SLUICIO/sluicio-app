@@ -67,7 +67,7 @@ export default function SchemaDiscoverySettings() {
       })
       .catch(() => setKeys([]));
     api
-      .listServices("7d")
+      .listServices("7d", false, { env: [] })
       .then((r) => setServices([...new Set((r.services ?? []).map((s) => s.service_name))].sort()))
       .catch(() => setServices([]));
     api

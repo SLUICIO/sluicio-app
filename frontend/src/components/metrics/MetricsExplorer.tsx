@@ -30,6 +30,7 @@ import MetricsDrawer from "./MetricsDrawer";
 import TrimIngestionModal from "./TrimIngestionModal";
 import { formatNumber } from "../../lib/format";
 import { useTimeWindow } from "../../lib/useTimeWindow";
+import { useInEnvironments } from "../../lib/activeEnvironment";
 
 const TYPE_TABS: { label: string; value: string }[] = [
   { label: "All", value: "all" },
@@ -89,6 +90,8 @@ export default function MetricsExplorer({
   integration?: string;
   embedded?: boolean;
 }) {
+  // " in production" when the top bar narrows what is read.
+  const where = useInEnvironments();
   const [windowVal] = useTimeWindow();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -583,7 +586,7 @@ export default function MetricsExplorer({
             <div className="mtbl">
               <div className="placeholder" style={{ margin: 12 }}>
                 {metrics.length === 0
-                  ? "No metrics in this window."
+                  ? `No metrics${where} in this window.`
                   : "No metrics match the filters."}
               </div>
             </div>

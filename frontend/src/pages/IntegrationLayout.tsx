@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 //
 // IntegrationLayout - what every tab of an integration shares: the header
-// (name, status, sub-line, tags, environment picker, Clone, Delete, Edit)
+// (name, status, sub-line, tags, Clone, Delete, Edit)
 // and the tab strip, around the tab itself (an Outlet).
 //
 // Each tab used to be its own page that read the integration and drew the
@@ -20,6 +20,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, Outlet, useMatch, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import type { CreateTagRequest, IntegrationDetail, Tag } from "../api/types";
+import EnvironmentNotice from "../components/EnvironmentNotice";
 import IntegrationPageHeader from "../components/IntegrationPageHeader";
 import IntegrationTabs from "../components/IntegrationTabs";
 import CloneIntegrationButton from "../components/integrations/CloneIntegrationButton";
@@ -205,6 +206,7 @@ function IntegrationShell({ id }: { id: string }) {
         messagesCount={messagesCount ?? undefined}
         errorsCount={integrationProblemCount(detail)}
       />
+      {detail && <EnvironmentNotice kind="integration" id={id} />}
       {error && !detail && <div className="alert alert--error">Failed to load integration: {error}</div>}
       {!error && !detail && <div className="placeholder">Loading…</div>}
       {ctx && <Outlet context={ctx} />}

@@ -2,7 +2,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("../EnvironmentPicker", () => ({
+vi.mock("../../lib/useEnvironments", () => ({
   useIntegrationEnvironments: () => [{ environment: "production" }, { environment: "test" }],
 }));
 

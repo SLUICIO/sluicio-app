@@ -12,6 +12,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
 import type { GlobalSearchGroup, GlobalSearchType } from "../api/types";
+import { useEnvironmentChoice } from "../lib/activeEnvironment";
 import { formatRelative } from "../lib/format";
 import { isMac, isSearchShortcut } from "../lib/shortcut";
 
@@ -42,7 +43,9 @@ interface Half {
 }
 const NOTHING: Half = { term: "", groups: [], unavailable: [] };
 
-function useHalf(term: string, part: "names" | "telemetry", delay: number, minChars: number): Half {
+// environments is what the API client narrows the search to; another choice is
+// another search.
+function useHalf(term: string, part: "names" | "telemetry", delay: number, minChars: number, environments: string): Half {
   const [half, setHalf] = useState<Half>(NOTHING);
   useEffect(() => {
     if (term.length < minChars) {
@@ -66,7 +69,7 @@ function useHalf(term: string, part: "names" | "telemetry", delay: number, minCh
       window.clearTimeout(t);
       ctl.abort();
     };
-  }, [term, part, delay, minChars]);
+  }, [term, part, delay, minChars, environments]);
   return half;
 }
 
@@ -84,8 +87,9 @@ export default function TopSearch() {
   const activeRef = useRef<HTMLAnchorElement | null>(null);
 
   const term = q.trim();
-  const names = useHalf(term, "names", NAMES_DELAY_MS, 1);
-  const telemetry = useHalf(term, "telemetry", TELEMETRY_DELAY_MS, TELEMETRY_MIN_CHARS);
+  const { key: environments } = useEnvironmentChoice();
+  const names = useHalf(term, "names", NAMES_DELAY_MS, 1, environments);
+  const telemetry = useHalf(term, "telemetry", TELEMETRY_DELAY_MS, TELEMETRY_MIN_CHARS, environments);
   const namesReady = names.term === term;
   const telemetryReady = telemetry.term === term;
 
@@ -169,6 +173,7 @@ export default function TopSearch() {
     }
   };
 
+  const elsewhere = names.groups.reduce((n, g) => n + (g.in_other_environments ?? 0), 0);
   const error = (namesReady && names.error) || (telemetryReady && telemetry.error) || "";
   const silent = [...(namesReady ? names.unavailable : []), ...(telemetryReady ? telemetry.unavailable : [])];
   const done = namesReady && telemetryReady;
@@ -298,6 +303,11 @@ export default function TopSearch() {
             ) : done && groups.length === 0 && silent.length === 0 ? (
               <div className="px-2 py-1.5">No matches for “{term}”. Messages, logs and metrics are searched 7 days back.</div>
             ) : null}
+            {namesReady && elsewhere > 0 && (
+              <div className="px-2 py-1.5" data-testid="search-elsewhere">
+                {elsewhere} more {elsewhere === 1 ? "name matches" : "names match"} in other environments.
+              </div>
+            )}
             {silent.length > 0 && (
               <div className="px-2 py-1.5" style={{ color: "var(--warn-ink)" }}>
                 No answer in time for {silent.map((t) => SOURCE_NAMES[t] ?? t).join(", ")}. Open the page to search there.

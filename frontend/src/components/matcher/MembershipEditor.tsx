@@ -68,7 +68,7 @@ export default function MembershipEditor({
   const [attrKeys, setAttrKeys] = useState<string[]>([]);
   useEffect(() => {
     api
-      .listServices(windowVal)
+      .listServices(windowVal, false, { env: [] })
       .then((r) => setServices(r.services ?? []))
       .catch(() => setServices([]));
     api

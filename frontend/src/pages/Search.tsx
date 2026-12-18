@@ -51,6 +51,7 @@ import {
   messageRowsToCsv,
 } from "../lib/messagesCsv";
 import { uid } from "../lib/uid";
+import { useInEnvironments } from "../lib/activeEnvironment";
 
 // ── view ↔ wire conversion ───────────────────────────────────────────
 // SavedView (UI) <-> MessageView (wire). The shapes are nearly
@@ -143,6 +144,8 @@ function isDraft(view: SavedView | undefined): boolean {
 }
 
 export default function Search() {
+  // " in production" when the top bar narrows what is read.
+  const where = useInEnvironments();
   usePageTitle("Messages");
   const [windowVal] = useTimeWindow();
 
@@ -636,7 +639,7 @@ export default function Search() {
               empty={
                 <div className="px-4 py-6 text-sm text-muted">
                   {hasResults
-                    ? "No messages match this view in the current time window."
+                    ? `No messages match this view${where} in the current time window.`
                     : "Set up filters above to run a search."}
                 </div>
               }

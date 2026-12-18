@@ -1028,7 +1028,7 @@ export interface TelemetryEnvironmentSetting {
   aliases: Record<string, string>;
   /** Confirmed roles; an environment not in it has its suggested role. */
   roles: Record<string, "production" | "non-production">;
-  /** What an integration's page opens on. */
+  /** What every page starts on until somebody chooses (#49). */
   open_on: "production" | "all";
 }
 
@@ -1531,6 +1531,8 @@ export interface GlobalSearchGroup {
   hits: GlobalSearchHit[];
   has_more: boolean;
   see_all_href?: string;
+  // Names that match but do not run in the environments being read.
+  in_other_environments?: number;
 }
 
 export interface GlobalSearchResponse {
@@ -1796,6 +1798,8 @@ export interface CurrentUserResponse {
   email_disabled?: boolean;
   // True when the org's name and slug are fixed for the instance. A hint.
   org_management_disabled?: boolean;
+  // What every page reads until the reader chooses environments (#49).
+  environments_open_on?: "production" | "all";
   // Operators only: the orgs on the cell they are not a member of, which
   // the org switcher offers them to open as a viewer.
   other_orgs?: Organization[];
@@ -3073,6 +3077,8 @@ export interface MeResponse {
   // True when the org's name and slug can't be changed from inside the
   // instance.
   org_management_disabled?: boolean;
+  // What every page reads until the reader chooses environments (#49).
+  environments_open_on?: "production" | "all";
   // Operators only: every org on the cell they are not a member of.
   other_orgs?: { id: string; slug: string; name: string }[];
 }
@@ -3358,7 +3364,8 @@ export interface DigestResponse {
   new_services: DigestNewService[];
   failures: DigestFailure[];
   shared?: DigestShared[];
-  counts: { new_services: number; failures: number; shared?: number };
+  // other_environments: what is new outside the environments being read.
+  counts: { new_services: number; failures: number; shared?: number; other_environments?: number };
 }
 
 // One viewer-only share of an integration/system (RBAC v2 phase 3).

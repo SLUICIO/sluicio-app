@@ -38,7 +38,7 @@ export default function OnboardingGuide() {
   useEffect(() => {
     let cancelled = false;
     Promise.all([
-      api.listServices(windowVal).then((r) => r.services ?? []).catch(() => []),
+      api.listServices(windowVal, false, { env: [] }).then((r) => r.services ?? []).catch(() => []),
       // Only whether any exist: the Postgres half, not the counts.
       api.listIntegrations(windowVal, { stats: "defer" }).then((r) => r.integrations ?? []).catch(() => []),
       api.listIngestKeys().then((r) => r.keys ?? []).catch(() => [] as IngestKey[]),

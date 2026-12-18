@@ -13,7 +13,6 @@
 //                    which supersedes the read-only chips)
 //
 // Right side (header__actions):
-//   - the environment picker
 //   - actions        optional slot (the layout adds Clone and Delete)
 //   - "Edit integration"
 //
@@ -27,7 +26,6 @@ import { useCanOpenServices } from "../lib/useNavigationReach";
 import type { ReactNode } from "react";
 import { StatusPip, pipForStatus } from "./primitives";
 import TagChip from "./tags/TagChip";
-import EnvironmentPicker from "./EnvironmentPicker";
 import type { IntegrationDetail, ServiceStatus, Tag } from "../api/types";
 import { formatRelative, statusLabel } from "../lib/format";
 import { useBreadcrumbLeaf } from "../lib/breadcrumb";
@@ -97,9 +95,6 @@ export default function IntegrationPageHeader({ detail, actions, belowStats }: P
         {belowStats ?? <HeaderTags tags={detail?.tags ?? []} />}
       </div>
       <div className="flex flex-wrap items-center justify-end gap-2">
-        {/* Which environment every tab reads (issue #40). Hidden for an
-            integration whose telemetry carries no environment. */}
-        <EnvironmentPicker integrationId={detail?.integration.id} />
         {actions}
         {canEdit && detail && (
           <Link

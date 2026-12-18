@@ -10,7 +10,7 @@
 // word such as prod, production, prd or live in it is suggested as
 // production, everything else as not.
 //
-// The role is what a page opens on (an integration's production
+// The role is what a page can start on (the production
 // environments), what a dashboard can show ("production environments",
 // right as environments come and go) and what a check or a notification
 // profile can be scoped to, so adding prod-us needs no rule edited.

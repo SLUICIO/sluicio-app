@@ -9,7 +9,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../../api/client";
 import { environmentLabel } from "../../lib/activeEnvironment";
-import { useIntegrationEnvironments } from "../EnvironmentPicker";
+import { useIntegrationEnvironments } from "../../lib/useEnvironments";
 import SearchableSelect from "../SearchableSelect";
 
 export default function DeclaredEnvironments({

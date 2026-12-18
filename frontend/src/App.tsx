@@ -2,7 +2,6 @@
 import type { ReactElement } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import AppShell from "./components/AppShell";
-import EnvironmentScope from "./components/EnvironmentScope";
 import UserProvider from "./components/UserProvider";
 import { useCurrentUser } from "./lib/useCurrentUser";
 import Alerts from "./pages/Alerts";
@@ -89,24 +88,20 @@ function SignedInApp() {
         <Route path="/systems" element={<Systems />} />
         <Route path="/systems/:id" element={<SystemDetail />} />
         <Route path="/integrations/new" element={<IntegrationNew />} />
-        {/* Read for all environments or one (issue #40): ?env= follows
-            every read on these pages. */}
-        <Route element={<EnvironmentScope />}>
-          <Route path="/services/:name" element={<ServiceDetail />} />
-          <Route path="/integrations" element={<Integrations />} />
-          {/* One layout for every tab: the header and the tab strip stay
-              mounted while the tab under them changes. */}
-          <Route path="/integrations/:id" element={<IntegrationLayout />}>
-            <Route index element={<IntegrationDetail />} />
-            <Route path="messages" element={<IntegrationMessages />} />
-            <Route path="logs" element={<IntegrationLogs />} />
-            <Route path="metrics" element={<IntegrationMetrics />} />
-            <Route path="services" element={<IntegrationServices />} />
-            <Route path="metadata" element={<IntegrationMetadata />} />
-            <Route path="errors" element={<IntegrationErrors />} />
-          </Route>
-          <Route path="/integrations/:id/settings" element={<IntegrationSettings />} />
+        <Route path="/services/:name" element={<ServiceDetail />} />
+        <Route path="/integrations" element={<Integrations />} />
+        {/* One layout for every tab: the header and the tab strip stay
+            mounted while the tab under them changes. */}
+        <Route path="/integrations/:id" element={<IntegrationLayout />}>
+          <Route index element={<IntegrationDetail />} />
+          <Route path="messages" element={<IntegrationMessages />} />
+          <Route path="logs" element={<IntegrationLogs />} />
+          <Route path="metrics" element={<IntegrationMetrics />} />
+          <Route path="services" element={<IntegrationServices />} />
+          <Route path="metadata" element={<IntegrationMetadata />} />
+          <Route path="errors" element={<IntegrationErrors />} />
         </Route>
+        <Route path="/integrations/:id/settings" element={<IntegrationSettings />} />
         <Route path="/monitoring-templates" element={<MonitoringTemplates />} />
         <Route path="/proposals" element={<Proposals />} />
         <Route path="/system-types" element={<SystemTypesPage />} />

@@ -5,8 +5,9 @@
 // at query time, so a change applies to everything at once and rewrites
 // nothing. And which environments are production: a role per
 // environment, confirmed here and suggested by the name until then, that
-// integration pages open on and dashboards, checks and notification
-// profiles can name as "production environments".
+// the top bar, dashboards, checks and notification profiles can name as
+// "production environments". And what every page starts on until the reader
+// chooses (issue #49).
 
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
@@ -42,7 +43,7 @@ export default function TelemetryEnvironmentSettings() {
   const [key, setKey] = useState("");
   const [text, setText] = useState("");
   const [roles, setRoles] = useState<Record<string, Role>>({});
-  const [openOn, setOpenOn] = useState<"production" | "all">("production");
+  const [openOn, setOpenOn] = useState<"production" | "all">("all");
   // The environments seen in the last week, with their roles.
   const [seen, setSeen] = useState<EnvironmentRole[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -57,7 +58,7 @@ export default function TelemetryEnvironmentSettings() {
         setKey(d.key);
         setText(aliasesToText(d.aliases ?? {}));
         setRoles({ ...(d.roles ?? {}) });
-        setOpenOn(d.open_on ?? "production");
+        setOpenOn(d.open_on ?? "all");
       })
       .catch((e) => setError(String((e as Error).message ?? e)));
     api
@@ -157,9 +158,9 @@ export default function TelemetryEnvironmentSettings() {
 
       <h4 style={{ margin: "18px 0 4px", fontSize: 14 }}>Production environments</h4>
       <p className="muted" style={{ fontSize: 13, margin: "0 0 10px", lineHeight: 1.55 }}>
-        Which environments are production, whatever they are called. An integration's page opens on its
-        production environments, and dashboards, checks and notification profiles can name “production
-        environments” and follow this list as environments come and go. Until you decide, a name with a word
+        Which environments are production, whatever they are called. The environment menu in the top bar,
+        dashboards, checks and notification profiles can name “production environments” and follow this list
+        as environments come and go. Until you decide, a name with a word
         like prod, production, prd or live in it is suggested as production.
       </p>
       <div data-testid="environment-roles" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
@@ -223,15 +224,18 @@ export default function TelemetryEnvironmentSettings() {
       </div>
 
       <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 14, fontSize: 13.5 }} data-testid="open-on">
-        <span className="form__label">Open an integration on</span>
-        <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <input type="radio" name="open-on" checked={openOn === "production"} onChange={() => (setOpenOn("production"), setSaved(false))} />
-          its production environments, where it has messages in them
-        </label>
+        <span className="form__label">Every page starts on</span>
         <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <input type="radio" name="open-on" checked={openOn === "all"} onChange={() => (setOpenOn("all"), setSaved(false))} />
           all environments
         </label>
+        <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <input type="radio" name="open-on" checked={openOn === "production"} onChange={() => (setOpenOn("production"), setSaved(false))} />
+          the production environments, once there are any
+        </label>
+        <span className="muted" style={{ fontSize: 12.5 }}>
+          Until somebody chooses environments in the top bar. Their choice is remembered in their browser.
+        </span>
       </div>
 
       {error && <div className="alert alert--error" style={{ marginTop: 8 }}>{error}</div>}

@@ -168,7 +168,7 @@ export default function AlertBuilder({
     // want a service's pill driven by a gateway/queue metric it doesn't
     // emit itself).
     api
-      .listServices("24h")
+      .listServices("24h", false, { env: [] })
       .then((r) => setServices((r.services ?? []).map((s) => s.service_name).sort()))
       .catch(() => setServices([]));
     api

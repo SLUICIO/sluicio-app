@@ -239,7 +239,7 @@ func (h *Handlers) me(w http.ResponseWriter, r *http.Request) {
 		// What every page starts on until the reader chooses environments
 		// (#49): "all" or "production". Here because the app asks before
 		// its first read.
-		"environments_open_on": h.openOn(r.Context()),
+		"environments_open_on": h.startsOn(r),
 	})
 }
 

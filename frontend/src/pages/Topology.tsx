@@ -23,6 +23,7 @@ import SearchableSelect from "../components/SearchableSelect";
 import TimeWindowPicker from "../components/TimeWindowPicker";
 import { usePageTitle } from "../lib/usePageTitle";
 import { useTimeWindow } from "../lib/useTimeWindow";
+import { useInEnvironments } from "../lib/activeEnvironment";
 
 type Perspective = "services" | "integrations" | "systems" | "metadata" | "schemas";
 const PERSPECTIVES: { key: Perspective; label: string }[] = [
@@ -111,6 +112,8 @@ function buildMetadataTree(meta: MetaGraphResponse | null, integrations: Integra
 }
 
 export default function Topology() {
+  // " in production" when the top bar narrows what is read.
+  const where = useInEnvironments();
   usePageTitle("Topology");
   const navigate = useNavigate();
   const [range] = useTimeWindow();
@@ -302,7 +305,7 @@ export default function Topology() {
               onSelect={(name) => name && navigate(`/services/${encodeURIComponent(name)}`)}
             />
           ) : (
-            <div className="muted" style={{ padding: 24 }}>Nothing to show yet.</div>
+            <div className="muted" style={{ padding: 24 }}>Nothing to show{where || " yet"}.</div>
           )
         ) : perspective === "integrations" ? (
           <ExpandableTree roots={integrationRoots} onOpen={openNode} />

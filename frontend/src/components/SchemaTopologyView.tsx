@@ -47,7 +47,6 @@ export default function SchemaTopologyView() {
     );
 
   const [period, setPeriod] = useState("7d");
-  const [env, setEnv] = useState<string | null>(null);
   const [showAssumed, setShowAssumed] = useState(true);
   const [topo, setTopo] = useState<SchemaTopology | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -57,7 +56,7 @@ export default function SchemaTopologyView() {
   useEffect(() => {
     let live = true;
     api
-      .getSchemaTopology(period, env ?? undefined)
+      .getSchemaTopology(period)
       .then((t) => {
         if (!live) return;
         setTopo(t);
@@ -67,7 +66,7 @@ export default function SchemaTopologyView() {
     return () => {
       live = false;
     };
-  }, [period, env, reads]);
+  }, [period, reads]);
 
   const graph = useMemo(() => (topo ? buildSchemaGraph(topo, showAssumed) : null), [topo, showAssumed]);
   const byId = useMemo(() => new Map((topo?.schemas ?? []).map((s) => [s.id, s])), [topo]);
@@ -121,14 +120,6 @@ export default function SchemaTopologyView() {
           allLabel="All schemas"
           placeholder="Find a schema…"
         />
-        <select className="toolbar__select" value={env ?? "\u0000all"} onChange={(e) => setEnv(e.target.value === "\u0000all" ? null : e.target.value)} aria-label="Environment">
-          <option value={"\u0000all"}>All environments</option>
-          {[...new Set([...topo.environments, ...(env === null ? [] : [env])])].map((e) => (
-            <option key={e} value={e}>
-              {environmentLabel(e)}
-            </option>
-          ))}
-        </select>
         <select className="toolbar__select" value={period} onChange={(e) => setPeriod(e.target.value)} aria-label="Period">
           {PERIODS.map((p) => (
             <option key={p.value} value={p.value}>

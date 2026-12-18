@@ -1,110 +1,103 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 //
-// EnvironmentScope wraps the integration pages and a service's page
-// (issue #40). It hands
-// ?env= to the API client before anything below it fetches, and keys the
-// pages by it, so choosing other environments refetches every panel
-// rather than leaving half the page on the previous ones.
+// EnvironmentScope holds the app's one choice of environments (issue #49),
+// around the top bar, the menu and every page. It hands the choice to the
+// API client before anything below it fetches, and writes it into the
+// address of every page that was opened without it (the menus link to plain
+// paths), so a copied address always shows the same thing.
 //
-// An integration's or a service's page opened without ?env opens on its
-// production
-// environments (the role, not the name: prod-eu and prod-us together),
-// so the first thing read is production rather than production and test
-// mixed. Only those its messages run in, or that it declares: one that
-// only logs or metrics come from would open on an empty Messages tab.
-// The environments last chosen in this tab come first (see
-// activeEnvironment). Otherwise one read of its environments decides,
-// before anything below fetches;
-// an integration without any, or a cell set to open on all, opens on all
-// environments.
+// Where the choice comes from, in order: ?env= in the address, what this tab
+// last read, what this browser last chose, and what the app starts on.
 
-import { Fragment, useEffect, useState } from "react";
-import { Outlet, useMatch, useSearchParams } from "react-router-dom";
-import type { IntegrationEnvironment } from "../api/types";
-import { envToParam, envsFromParams, rememberedEnvironmentParams, setActiveEnvironments } from "../lib/activeEnvironment";
-import { useTimeWindow } from "../lib/useTimeWindow";
-import { environmentsOnce, type EnvironmentSubject } from "./EnvironmentPicker";
-
-/** The environments an integration's page opens on: its production
- *  environments with messages or declared, or, for an integration with
- *  no messages anywhere (metrics only), any production one. */
-export function productionToOpen(envs: IntegrationEnvironment[]): string[] {
-  const anyMessages = envs.some((e) => e.trace_count > 0);
-  return envs
-    .filter((e) => e.production && e.environment !== "" && (e.trace_count > 0 || e.declared || !anyMessages))
-    .map((e) => e.environment)
-    .sort();
-}
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useLocation, useNavigate, useNavigationType } from "react-router-dom";
+import {
+  ALL_ENVIRONMENTS_PARAM,
+  EnvironmentChoiceContext,
+  PRODUCTION_TOKEN,
+  envToParam,
+  envsFromValues,
+  rememberEnvironmentParams,
+  rememberedEnvironmentParams,
+  setActiveEnvironments,
+  withEnvironmentParams,
+} from "../lib/activeEnvironment";
 
 // How many EnvironmentScopes are mounted (one, or for a moment none or
-// two while React remounts), so leaving the scoped pages clears the
-// environment and a remount does not.
+// two while React remounts), so signing out clears the environments and a
+// remount does not.
 let mountedScopes = 0;
 
-export default function EnvironmentScope() {
-  const [params, setParams] = useSearchParams();
-  const integration = useMatch("/integrations/:id/*");
-  const service = useMatch("/services/:name");
-  const subject: EnvironmentSubject | undefined = integration?.params.id
-    ? { kind: "integration", id: integration.params.id }
-    : service?.params.name
-      ? { kind: "service", id: service.params.name }
-      : undefined;
-  const subjectKey = subject ? `${subject.kind}:${subject.id}` : undefined;
-  const [window] = useTimeWindow();
-  const needsDefault = subject !== undefined && params.get("env") === null;
-  // The page whose production environments were looked up and found to
-  // be none.
-  const [settled, setSettled] = useState<string | null>(null);
+// In the state of an address the choice was dropped on: without it, an
+// address without ?env= means "what this tab last read".
+interface DroppedState {
+  environmentChoiceDropped?: boolean;
+}
 
-  useEffect(() => {
-    if (!needsDefault || !subject || settled === subjectKey) return;
-    // The environments last chosen in this tab win over the page's
-    // default, so moving through the menus keeps them.
-    const remembered = rememberedEnvironmentParams();
-    if (remembered !== null) {
-      setParams(
-        (prev) => {
-          const p = new URLSearchParams(prev);
-          p.delete("env");
-          for (const e of remembered) p.append("env", e);
-          return p;
-        },
-        { replace: true },
+/** ?env= values of an address; null without any. "all" in any spelling is
+ *  one value, so two ways to write it are not two choices. */
+function valuesIn(search: string): string[] | null {
+  const raw = new URLSearchParams(search).getAll("env");
+  if (raw.length === 0) return null;
+  return envsFromValues(raw) === null ? [ALL_ENVIRONMENTS_PARAM] : raw;
+}
+
+const keyOf = (values: string[] | null) => (values === null ? "" : values.join("\u0000"));
+
+export default function EnvironmentScope({
+  startsOn = "all",
+  children,
+}: {
+  /** What is read until somebody chooses. */
+  startsOn?: "all" | "production";
+  children: ReactNode;
+}) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const navigationType = useNavigationType();
+  const inAddress = valuesIn(location.search);
+  // This tab's choice as ?env= values, null for none, and the address it was
+  // last settled for.
+  const [tab, setTab] = useState(() => ({ at: location.key, values: inAddress ?? rememberedEnvironmentParams() }));
+  const moved = location.key !== tab.at;
+  let values = tab.values;
+  if (inAddress !== null) values = inAddress;
+  else if (
+    moved &&
+    // Back to an address from before anything was chosen, or the one the
+    // choice was dropped on. Every other one had it written in.
+    (navigationType === "POP" || (location.state as DroppedState | null)?.environmentChoiceDropped)
+  )
+    values = null;
+  // During render, so nothing below fetches for a choice that is already
+  // known to be the old one.
+  if (moved || keyOf(values) !== keyOf(tab.values)) setTab({ at: location.key, values });
+
+  const valuesKey = keyOf(values);
+  const choose = useCallback(
+    (next: string[] | null) => {
+      const isStart =
+        startsOn === "production" ? next?.length === 1 && next[0] === PRODUCTION_TOKEN : next === null || next.length === 0;
+      // Choosing what the app starts on is having no choice, so it follows
+      // that when an operator changes it.
+      const chosen = isStart ? null : next === null || next.length === 0 ? [ALL_ENVIRONMENTS_PARAM] : next.map(envToParam);
+      rememberEnvironmentParams(chosen);
+      navigate(
+        { pathname: location.pathname, search: withEnvironmentParams(location.search, chosen), hash: location.hash },
+        { state: { ...(location.state as object | null), environmentChoiceDropped: chosen === null } },
       );
-      return;
-    }
-    let cancelled = false;
-    environmentsOnce(subject, window)
-      .then((r) => {
-        if (cancelled) return;
-        const open = r.open_on === "all" ? [] : productionToOpen(r.environments ?? []);
-        if (open.length > 0) {
-          setParams(
-            (prev) => {
-              const p = new URLSearchParams(prev);
-              p.delete("env");
-              for (const e of open) p.append("env", envToParam(e));
-              return p;
-            },
-            { replace: true },
-          );
-        } else {
-          setSettled(subjectKey ?? null);
-        }
-      })
-      .catch(() => !cancelled && setSettled(subjectKey ?? null));
-    return () => {
-      cancelled = true;
-    };
-    // subject is rebuilt every render; subjectKey stands for it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [needsDefault, subjectKey, window, settled, setParams]);
+    },
+    [startsOn, navigate, location],
+  );
+  const choice = useMemo(() => {
+    const chosen = valuesKey === "" ? null : valuesKey.split("\u0000");
+    const envs = chosen !== null ? envsFromValues(chosen) : startsOn === "production" ? [PRODUCTION_TOKEN] : null;
+    return { envs, chosen: chosen !== null, key: envs === null ? "" : envs.join("\u0000") || "\u0000", choose };
+  }, [valuesKey, startsOn, choose]);
 
-  const envs = envsFromParams(params);
-  // During render, not in an effect: the pages below fetch in their own
+  // During render, not in an effect: what is below fetches in its own
   // effects, which run before this component's.
-  setActiveEnvironments(envs);
+  setActiveEnvironments(choice.envs, location.pathname);
   useEffect(() => {
     mountedScopes++;
     return () => {
@@ -118,10 +111,28 @@ export default function EnvironmentScope() {
       });
     };
   }, []);
-  if (needsDefault && settled !== subjectKey) return null;
-  return (
-    <Fragment key={envs === null ? "\u0000all" : `env:${envs.join("\u0000")}`}>
-      <Outlet />
-    </Fragment>
-  );
+
+  // Write the choice into an address opened without it.
+  const missing = inAddress === null && values !== null;
+  useEffect(() => {
+    if (!missing) return;
+    // After the page's own effects: one that writes its filters into the
+    // address starts from the address it rendered with, and would undo this
+    // (or be undone by it) when both ran at once.
+    const t = window.setTimeout(() => {
+      // Already on its way somewhere else.
+      if (((window.history.state as { key?: string } | null)?.key ?? "default") !== location.key) return;
+      navigate(
+        {
+          pathname: location.pathname,
+          search: withEnvironmentParams(location.search, valuesKey.split("\u0000")),
+          hash: location.hash,
+        },
+        { replace: true, state: location.state },
+      );
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [missing, valuesKey, location, navigate]);
+
+  return <EnvironmentChoiceContext.Provider value={choice}>{children}</EnvironmentChoiceContext.Provider>;
 }

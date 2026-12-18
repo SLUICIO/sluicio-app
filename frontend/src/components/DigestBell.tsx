@@ -11,6 +11,7 @@ import { Link, useLocation } from "react-router-dom";
 import { api } from "../api/client";
 import type { DigestResponse } from "../api/types";
 import { formatRelative } from "../lib/format";
+import { useEnvironmentChoice } from "../lib/activeEnvironment";
 import AlertEgg from "./AlertEgg";
 
 export default function DigestBell() {
@@ -30,7 +31,9 @@ export default function DigestBell() {
       .catch(() => setDigest(null))
       .finally(() => setLoading(false));
   };
-  useEffect(() => load(), []);
+  // What is new follows the chosen environments, like the pages.
+  const { key: environments } = useEnvironmentChoice();
+  useEffect(() => load(), [environments]);
 
   useEffect(() => {
     if (!open) return;
@@ -49,6 +52,10 @@ export default function DigestBell() {
   }, [open]);
 
   const count = (digest?.counts.new_services ?? 0) + (digest?.counts.failures ?? 0) + (digest?.counts.shared ?? 0);
+
+  // Never silent about what the chosen environments leave out: a reader of
+  // production still learns that test is failing.
+  const elsewhere = digest?.counts.other_environments ?? 0;
 
   const markSeen = async () => {
     try {
@@ -124,8 +131,8 @@ export default function DigestBell() {
         >
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 12px", borderBottom: "1px solid var(--border)" }}>
             <strong style={{ fontSize: 13 }}>Since your last visit</strong>
-            {count > 0 && (
-              <button type="button" className="btn btn--sm" onClick={markSeen}>Mark all as seen</button>
+            {(count > 0 || elsewhere > 0) && (
+              <button type="button" className="btn btn--sm" onClick={markSeen} title={elsewhere > 0 ? "In every environment, the other ones included" : undefined}>Mark all as seen</button>
             )}
           </div>
 
@@ -219,6 +226,11 @@ export default function DigestBell() {
               </>
             )}
           </div>
+          {elsewhere > 0 && (
+            <div className="muted" style={{ fontSize: 12, padding: "8px 12px", borderTop: "1px solid var(--border)" }} data-testid="digest-elsewhere">
+              {elsewhere} more in other environments
+            </div>
+          )}
         </div>
       )}
     </div>

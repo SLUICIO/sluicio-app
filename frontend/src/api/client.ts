@@ -180,12 +180,18 @@ import type {
   EventDelivery,
 } from "./types";
 import { getActiveOrgSlug } from "../lib/activeOrg";
-import { envToParam, getActiveEnvironments, readsIntegrationData } from "../lib/activeEnvironment";
+import { envToParam, getActiveEnvironments, followsEnvironment } from "../lib/activeEnvironment";
 
 /** An API error: the HTTP status and the parsed body of the answer. */
 export type ApiError = Error & { status?: number; body?: unknown };
 
 const BASE = "/api/v1";
+
+/** "&env=…" for each environment; "&env=" for none, which reads them all
+ *  whatever is chosen in the top bar. */
+function envParams(envs: string[]): string {
+  return envs.length === 0 ? "&env=" : envs.map((e) => `&env=${encodeURIComponent(envToParam(e))}`).join("");
+}
 
 async function request<T>(
   path: string,
@@ -195,11 +201,11 @@ async function request<T>(
   // resolves scope per request from this header (membership-checked
   // server-side). Absent header = first membership.
   const activeOrg = getActiveOrgSlug();
-  // The environment an integration page reads (issue #40) follows every
-  // read of integration data made while it is on screen, unless the
-  // caller already chose one.
+  // The environments chosen in the top bar (issue #49) follow every read
+  // they narrow, unless the caller already chose (an explicit empty env=
+  // reads them all, which a list to pick from wants).
   const envs = getActiveEnvironments();
-  if (envs !== null && readsIntegrationData(path, init.method ?? "GET") && !/[?&]env=/.test(path)) {
+  if (envs !== null && followsEnvironment(path, init.method ?? "GET") && !/[?&]env=/.test(path)) {
     path += (path.includes("?") ? "&" : "?") + envs.map((e) => "env=" + encodeURIComponent(envToParam(e))).join("&");
   }
   const res = await fetch(BASE + path, {
@@ -294,19 +300,20 @@ export const api = {
   // degrees. Off by default: they cost a self-join of the traces table
   // across the window - seconds on a busy cell - and the only thing that
   // reads them is the Dependencies filter, which is usually not set.
-  // env narrows every service's traffic and status to one environment
-  // (issue #40; null = all), environments adds its status per
-  // environment.
-  listServices: (window: string = "1h", withDependencies = false, opts: { env?: string | null; environments?: boolean } = {}) =>
+  // environments adds each service's status per environment. env reads it
+  // in these environments whatever is chosen in the top bar; [] reads all,
+  // for a list to pick a service from.
+  listServices: (window: string = "1h", withDependencies = false, opts: { env?: string[]; environments?: boolean } = {}) =>
     get<ServicesResponse>(
       `/services?range=${encodeURIComponent(window)}${withDependencies ? "&dependencies=1" : ""}${
-        opts.env !== undefined && opts.env !== null ? `&env=${encodeURIComponent(envToParam(opts.env))}` : ""
+        opts.env ? envParams(opts.env) : ""
       }${opts.environments ? "&environments=1" : ""}`,
     ),
 
   // Services flagged as monitored "systems" (RabbitMQ, SQL Server, …).
   // System entities (phase 2). The list returns entities with visible members.
-  listSystems: () => get<{ systems: System[] }>(`/systems`),
+  // env as in listServices.
+  listSystems: (env?: string[]) => get<{ systems: System[] }>(`/systems${env ? `?${envParams(env).slice(1)}` : ""}`),
   getSystem: (id: string, window: string = "1h") =>
     get<SystemDetailResponse>(`/systems/${encodeURIComponent(id)}?range=${encodeURIComponent(window)}`),
   createSystem: (body: { name: string; type_key: string; description?: string }) =>
@@ -498,10 +505,9 @@ export const api = {
   // integrations renders at once instead of after every count is in.
   listIntegrations: (
     window: string = "1h",
-    // env reads every integration in one environment or a set of them
-    // (issue #40; null = all), environments adds each row's status per
+    // env as in listServices; environments adds each row's status per
     // environment.
-    opts: { series?: boolean; stats?: "defer"; env?: string | string[] | null; environments?: boolean } = {},
+    opts: { series?: boolean; stats?: "defer"; env?: string[]; environments?: boolean } = {},
   ) =>
     get<{
       integrations: Integration[];
@@ -510,40 +516,27 @@ export const api = {
     }>(
       `/integrations?range=${encodeURIComponent(window)}${opts.series ? "&series=1" : ""}${
         opts.stats === "defer" ? "&stats=defer" : ""
-      }${(opts.env === undefined || opts.env === null ? [] : Array.isArray(opts.env) ? opts.env : [opts.env])
-        .map((e) => `&env=${encodeURIComponent(envToParam(e))}`)
-        .join("")}${
+      }${opts.env ? envParams(opts.env) : ""}${
         opts.environments ? "&environments=1" : ""
       }`
     ),
 
   // The deferred half: the numbers for a handful of integrations. The
   // server caps the batch, so the caller chunks.
-  // env as in listIntegrations: the dashboard reads its own
-  // environments, which the page-wide one does not stamp.
   integrationStats: (
     ids: string[],
     window: string = "1h",
-    opts: { series?: boolean; environments?: boolean; env?: string | string[] | null } = {},
+    opts: { series?: boolean; environments?: boolean; env?: string[] } = {},
   ) =>
     get<{ stats: IntegrationStats[] }>(
       `/integrations/stats?ids=${encodeURIComponent(ids.join(","))}&range=${encodeURIComponent(
         window,
-      )}${opts.series ? "&series=1" : ""}${opts.environments ? "&environments=1" : ""}${(opts.env === undefined ||
-      opts.env === null
-        ? []
-        : Array.isArray(opts.env)
-          ? opts.env
-          : [opts.env]
-      )
-        .map((e) => `&env=${encodeURIComponent(envToParam(e))}`)
-        .join("")}`
+      )}${opts.series ? "&series=1" : ""}${opts.environments ? "&environments=1" : ""}${opts.env ? envParams(opts.env) : ""}`
     ),
 
   // Environments (issue #40).
-  // The integration's environments with their status, for the picker,
-  // and the environment its pages open on. Read across all environments
-  // whatever the page is narrowed to, hence the explicit empty env.
+  // The integration's environments with their status. Read across all
+  // environments whatever is chosen, hence the explicit empty env.
   integrationEnvironments: (id: string, window: string = "1h") =>
     get<{ environments: IntegrationEnvironment[]; declared: string[]; open_on: "production" | "all" }>(
       `/integrations/${encodeURIComponent(id)}/environments?range=${encodeURIComponent(window)}&env=`
@@ -551,8 +544,8 @@ export const api = {
   // Metric and log sources (issue #43).
   setIntegrationSources: (id: string, sources: IntegrationSource[]) =>
     put<{ sources: IntegrationSourceView[] }>(`/integrations/${encodeURIComponent(id)}/sources`, { sources }),
-  // A service's environments with its status in each, for its page's
-  // picker; read across all, hence the explicit empty env.
+  // A service's environments with its status in each; read across all,
+  // hence the explicit empty env.
   serviceEnvironments: (name: string, window: string = "1h") =>
     get<{ environments: IntegrationEnvironment[]; open_on: "production" | "all" }>(
       `/services/${encodeURIComponent(name)}/environments?range=${encodeURIComponent(window)}&env=`,
@@ -561,17 +554,16 @@ export const api = {
     put<{ notify_unacknowledged_errors: boolean }>(`/integrations/${encodeURIComponent(id)}/error-notifications`, { enabled }),
   setDeclaredEnvironments: (id: string, environments: string[]) =>
     put<{ declared: string[] }>(`/integrations/${encodeURIComponent(id)}/declared-environments`, { environments }),
-  // Every environment seen across what the caller can see, for the
-  // list-wide picker.
+  // Every environment seen across what the caller can see, for the picker.
   listEnvironments: (window: string = "24h") =>
     get<{
       environments: string[];
       production: string[];
       roles: EnvironmentRole[];
       open_on: "production" | "all";
-    }>(`/environments?range=${encodeURIComponent(window)}`),
+    }>(`/environments?range=${encodeURIComponent(window)}&env=`),
   // roles: the operator's confirmed role per environment; open_on: what
-  // an integration's page opens on.
+  // every page starts on until the reader chooses.
   getTelemetryEnvironment: () =>
     get<TelemetryEnvironmentSetting & { default_keys: string[] }>(`/cell-settings/telemetry-environment`),
   setTelemetryEnvironment: (body: TelemetryEnvironmentSetting) =>
@@ -669,12 +661,8 @@ export const api = {
         (historical ? "&historical=1" : ""),
     ),
   // How schemas lead to each other, and the dependencies assumed where the
-  // trace stops. env narrows it to one environment.
-  getSchemaTopology: (window: string, env?: string) =>
-    get<SchemaTopology>(
-      `/schema-topology?range=${encodeURIComponent(window)}` +
-        (env === undefined ? "" : `&env=${encodeURIComponent(envToParam(env))}`),
-    ),
+  // trace stops.
+  getSchemaTopology: (window: string) => get<SchemaTopology>(`/schema-topology?range=${encodeURIComponent(window)}`),
   // decision "" leaves it to the telemetry again.
   putSchemaDependency: (body: { schema_id: string; source: string; target: string; decision: "confirmed" | "dismissed" | "" }) =>
     put<void>(`/schema-dependencies`, body),
@@ -783,8 +771,8 @@ export const api = {
   // ── Data schemas ──────────────────────────────────────────────────
   listSchemas: () =>
     get<{ schemas: Schema[]; discovery?: { enabled: boolean; last_run_at?: string } }>("/schemas"),
-  // The names without the bodies, for a picker.
-  listSchemaNames: () => get<{ schemas: Schema[] }>("/schemas?content=0"),
+  // The names without the bodies, for a picker: those of every environment.
+  listSchemaNames: () => get<{ schemas: Schema[] }>("/schemas?content=0&env="),
   getSchema: (id: string) =>
     get<{ schema: Schema; usage: SchemaUsage[] }>(`/schemas/${encodeURIComponent(id)}`),
   createSchema: (body: SchemaInput) => post<Schema>("/schemas", body),

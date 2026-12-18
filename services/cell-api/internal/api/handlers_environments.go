@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"regexp"
 	"sort"
 	"strings"
@@ -132,6 +133,19 @@ func (h *Handlers) integrationEnvironments(w http.ResponseWriter, r *http.Reques
 		"declared":     nonNilStrings(full.Integration.DeclaredEnvironments),
 		"open_on":      h.openOn(ctx),
 	})
+}
+
+// startsOn is openOn for the app to start on: production only where there is
+// some, or a cell without any would show nothing on every page.
+func (h *Handlers) startsOn(r *http.Request) string {
+	open := h.openOn(r.Context())
+	if open == settings.OpenOnProduction {
+		known, err := h.Catalog.Environments(r.Context(), middleware.OrgID(r))
+		if err != nil || !slices.ContainsFunc(known, envrole.IsProduction) {
+			return settings.OpenOnAll
+		}
+	}
+	return open
 }
 
 // openOn is what every page starts on until the reader chooses: "production"

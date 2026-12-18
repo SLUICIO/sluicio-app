@@ -36,6 +36,7 @@ import { useAccess } from "../lib/useAccess";
 import { useInstanceHighlight } from "../lib/useInstanceHighlight";
 import { useSystemKindLabel } from "../lib/useSystemTypes";
 import { useAutoRefresh } from "../lib/autoRefresh";
+import { useInEnvironments } from "../lib/activeEnvironment";
 
 interface IntegrationGroup {
   ref: IntegrationRef;
@@ -44,6 +45,8 @@ interface IntegrationGroup {
 }
 
 export default function StuckMessages() {
+  // " in production" when the top bar narrows what is read.
+  const where = useInEnvironments();
   usePageTitle("Errors");
   const { can } = useCurrentUser();
   const access = useAccess();
@@ -254,7 +257,7 @@ export default function StuckMessages() {
 
       {allClear && (
         <div className="placeholder">
-          All clear — nothing failing in the selected window. Anything you've
+          All clear: nothing failing{where} in the selected window. Anything you've
           cleared won't reappear until new errors arrive.
           {resolved.length > 0 && (
             <>

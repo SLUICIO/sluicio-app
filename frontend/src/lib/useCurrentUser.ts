@@ -115,6 +115,8 @@ export interface CurrentUserContext {
    * server refuses the change.
    */
   orgManagementDisabled: boolean;
+  /** What every page reads until the reader chooses environments. */
+  environmentsOpenOn: "production" | "all";
   /** Sign the user out — POST /api/v1/auth/logout and drop session state. */
   signOut: () => void;
 }
@@ -182,6 +184,7 @@ export function useCurrentUser(): CurrentUserContext {
     managedWhiteLabel: data.managed === true && data.managed_white_label === true,
     emailDisabled: data.email_disabled === true,
     orgManagementDisabled: data.org_management_disabled === true,
+    environmentsOpenOn: data.environments_open_on === "production" ? "production" : "all",
     signOut,
   };
 }

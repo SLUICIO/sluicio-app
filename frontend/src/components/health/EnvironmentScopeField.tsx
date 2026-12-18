@@ -10,7 +10,7 @@
 import { useState } from "react";
 import type { AlertRule } from "../../api/types";
 import { PRODUCTION_TOKEN, environmentLabel } from "../../lib/activeEnvironment";
-import { useIntegrationEnvironments } from "../EnvironmentPicker";
+import { useIntegrationEnvironments } from "../../lib/useEnvironments";
 import type { CheckScope } from "./HealthChecks";
 
 export interface EnvScope {

@@ -152,7 +152,7 @@ export default function IntegrationSources({
   useEffect(() => {
     if (draft === null) return;
     api
-      .listServices("24h")
+      .listServices("24h", false, { env: [] })
       .then((r) => setServices((r.services ?? []).map((s) => s.service_name).sort()))
       .catch(() => setServices([]));
     api

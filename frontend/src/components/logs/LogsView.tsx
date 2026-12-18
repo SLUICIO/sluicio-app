@@ -63,6 +63,7 @@ const SCOPE_CHIP_STYLE: CSSProperties = {
   textDecoration: "none",
 };
 import { useTimeWindow } from "../../lib/useTimeWindow";
+import { useInEnvironments } from "../../lib/activeEnvironment";
 
 const PAGE = 100;
 const GRID = "120px 60px 160px minmax(280px, 1fr) minmax(220px, 1.2fr)";
@@ -123,6 +124,8 @@ export interface LogsViewProps {
 }
 
 export default function LogsView({ forcedIntegration, forcedIntegrationId, forcedService }: LogsViewProps = {}) {
+  // " in production" when the top bar narrows what is read.
+  const where = useInEnvironments();
   const [windowVal, setWindow] = useTimeWindow();
   const [searchParams, setSearchParams] = useSearchParams();
   const { can } = useCurrentUser();
@@ -656,7 +659,7 @@ export default function LogsView({ forcedIntegration, forcedIntegrationId, force
                 onRowClick={(l) => setSelected(selected === l ? null : l)}
                 empty={
                   <div className="placeholder" style={{ margin: 12 }}>
-                    No log events match your filters in this window.
+                    No log events{where} match your filters in this window.
                   </div>
                 }
                 header={

@@ -1,26 +1,23 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 //
-// The environment an integration page reads (issue #40): one
-// integration, read for all environments or for one. It lives in the URL
-// (?env=production) so a shared link opens on the same environment, and
-// the API client stamps it onto every read of integration data while an
-// integration page is on screen (EnvironmentScope sets it). An
-// integration page with no ?env opens on its production environments
-// (?env=prod-eu&env=prod-us), unless an operator set pages to open on all;
-// "All environments" chosen there is ?env=*. Elsewhere the absence of the
-// parameter is all environments.
+// The environments the app reads (issue #49): one choice, made in the top
+// bar, that every page follows. While a page is open the choice is in its
+// address (?env=prod-eu&env=prod-us), so a shared link shows the same thing,
+// and the API client stamps it onto every read it narrows. EnvironmentScope
+// holds it; pages ask useEnvironmentChoice.
 //
-// The last environment chosen is remembered for the tab (sessionStorage,
-// like the time range), so the menus do not drop it: a page opened
-// without ?env picks it up. Choosing all environments (or a dashboard's
-// own) forgets it, and pages open on their defaults again.
+// It is remembered in this browser (localStorage), not on the server. What a
+// link says comes first, and stays in the tab it was opened in: following a
+// colleague's link to test does not change what the next visit opens on.
+// With no choice, pages read all environments, or production when an
+// operator set that.
 //
 // Which environments are production is a role (the settings list), not a
-// name: "@production" stands for all of them in a dashboard's, a check's
-// or a notification profile's list of environments.
+// name. "@production" stands for all of them, in the choice as in a
+// dashboard's, a check's or a notification profile's list of environments,
+// and the server replaces it, so it follows environments as they come and go.
 
-import { useCallback, useEffect } from "react";
-import { useSearchParams } from "react-router-dom";
+import { createContext, useContext } from "react";
 
 /** How ?env= asks for telemetry that carries no environment. */
 export const NO_ENVIRONMENT_PARAM = "(none)";
@@ -33,14 +30,16 @@ export const ALL_ENVIRONMENTS_PARAM = "*";
 export const PRODUCTION_TOKEN = "@production";
 
 let current: string[] | null = null;
+// The page on screen is configuration, or one message.
+let wholePage = false;
 
 const ENV_STORAGE_KEY = "conduit:env";
 
-/** The ?env= values last chosen in this tab, or null when none is
+/** The ?env= values last chosen in this browser, or null when none is
  *  remembered. */
 export function rememberedEnvironmentParams(): string[] | null {
   try {
-    const raw = window.sessionStorage.getItem(ENV_STORAGE_KEY);
+    const raw = window.localStorage.getItem(ENV_STORAGE_KEY);
     if (!raw) return null;
     const v = JSON.parse(raw);
     return Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string") ? v : null;
@@ -52,28 +51,22 @@ export function rememberedEnvironmentParams(): string[] | null {
 /** Remembers a choice as ?env= values; null forgets it. */
 export function rememberEnvironmentParams(values: string[] | null): void {
   try {
-    if (values === null || values.length === 0) window.sessionStorage.removeItem(ENV_STORAGE_KEY);
-    else window.sessionStorage.setItem(ENV_STORAGE_KEY, JSON.stringify(values));
+    if (values === null || values.length === 0) window.localStorage.removeItem(ENV_STORAGE_KEY);
+    else window.localStorage.setItem(ENV_STORAGE_KEY, JSON.stringify(values));
   } catch {
-    /* private mode or storage disabled: the choice lasts as long as the URL */
+    /* private mode or storage disabled: the choice lasts as long as the tab */
   }
 }
 
-/** What a single-environment picker (a list page, the dashboard) takes
- *  from the remembered choice: one named environment, or nothing. A set
- *  of several, or all, leaves the page on its default. */
-export function rememberedSingleEnvironment(remembered: string[] | null): string | null {
-  return remembered !== null && remembered.length === 1 && remembered[0] !== ALL_ENVIRONMENTS_PARAM ? remembered[0] : null;
-}
-
-/** The environments reads are narrowed to: names, "" for "(no
- *  environment)", or null for all environments. */
+/** The environments reads are narrowed to: names, PRODUCTION_TOKEN, "" for
+ *  "(no environment)", or null for all environments. */
 export function getActiveEnvironments(): string[] | null {
   return current;
 }
 
-export function setActiveEnvironments(envs: string[] | null): void {
+export function setActiveEnvironments(envs: string[] | null, pathname = ""): void {
   current = envs === null || envs.length === 0 ? null : envs;
+  wholePage = !pageFollowsEnvironment(pathname);
 }
 
 /** How an environment reads to people. */
@@ -82,11 +75,21 @@ export function environmentLabel(env: string): string {
   return env === "" ? "(no environment)" : env;
 }
 
+/** A choice in a sentence: "nothing in production", "in prod-eu or test". */
+export function choiceLabel(envs: string[]): string {
+  const names = envs.map((e) => (e === PRODUCTION_TOKEN ? "production" : environmentLabel(e)));
+  return names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`;
+}
+
+/** ?env= values as environments; null for all. */
+export function envsFromValues(raw: string[]): string[] | null {
+  if (raw.length === 0 || raw.some((p) => p === "" || p === ALL_ENVIRONMENTS_PARAM)) return null;
+  return [...new Set(raw)].map((p) => (p === NO_ENVIRONMENT_PARAM ? "" : p));
+}
+
 /** Every ?env= value, as environments; null for all. */
 export function envsFromParams(params: URLSearchParams): string[] | null {
-  const raw = params.getAll("env");
-  if (raw.length === 0 || raw.some((p) => p === "" || p === ALL_ENVIRONMENTS_PARAM)) return null;
-  return raw.map((p) => (p === NO_ENVIRONMENT_PARAM ? "" : p));
+  return envsFromValues(params.getAll("env"));
 }
 
 /** A list of environments that may hold PRODUCTION_TOKEN, as names, given
@@ -103,104 +106,96 @@ export function envToParam(env: string): string {
   return env === "" ? NO_ENVIRONMENT_PARAM : env;
 }
 
-export function envFromParam(p: string | null): string | null {
-  if (p === null || p === undefined) return null;
-  if (p === "" || p === ALL_ENVIRONMENTS_PARAM) return null;
-  return p === NO_ENVIRONMENT_PARAM ? "" : p;
-}
-
-/** ?env=, as [environment, set, explicitAll]. set(null) returns to all
- *  environments by dropping the parameter; set(null, true) writes ?env=*,
- *  which an integration page needs so it does not open on the default. */
-export function useEnvironmentParam(): [string | null, (env: string | null, explicitAll?: boolean) => void, boolean] {
-  const [params, setParams] = useSearchParams();
-  const env = envFromParam(params.get("env"));
-  const hasParam = params.has("env");
-  // Opened without ?env (from a menu): take the one remembered.
-  useEffect(() => {
-    if (hasParam) return;
-    const one = rememberedSingleEnvironment(rememberedEnvironmentParams());
-    if (one === null) return;
-    setParams(
-      (prev) => {
-        const p = new URLSearchParams(prev);
-        p.set("env", one);
-        return p;
-      },
-      { replace: true },
-    );
-  }, [hasParam, setParams]);
-  const set = useCallback(
-    (next: string | null, explicitAll = false) => {
-      rememberEnvironmentParams(next !== null ? [envToParam(next)] : explicitAll ? [ALL_ENVIRONMENTS_PARAM] : null);
-      setParams(
-        (prev) => {
-          const p = new URLSearchParams(prev);
-          if (next !== null) p.set("env", envToParam(next));
-          else if (explicitAll) p.set("env", ALL_ENVIRONMENTS_PARAM);
-          else p.delete("env");
-          return p;
-        },
-        { replace: false },
-      );
-    },
-    [setParams],
-  );
-  return [env, set, params.get("env") === ALL_ENVIRONMENTS_PARAM];
-}
-
-/** The environments an integration page reads, as [environments, set,
- *  explicitAll]. set(null, true) writes ?env=*, so the page does not open
- *  on its production environments again. */
-export function useEnvironmentSet(): [string[] | null, (envs: string[] | null, explicitAll?: boolean) => void, boolean] {
-  const [params, setParams] = useSearchParams();
-  const envs = envsFromParams(params);
-  const set = useCallback(
-    (next: string[] | null, explicitAll = false) => {
-      rememberEnvironmentParams(
-        next !== null && next.length > 0 ? next.map(envToParam) : explicitAll ? [ALL_ENVIRONMENTS_PARAM] : null,
-      );
-      setParams(
-        (prev) => {
-          const p = new URLSearchParams(prev);
-          p.delete("env");
-          if (next !== null && next.length > 0) for (const e of next) p.append("env", envToParam(e));
-          else if (explicitAll) p.set("env", ALL_ENVIRONMENTS_PARAM);
-          return p;
-        },
-        { replace: false },
-      );
-    },
-    [setParams],
-  );
-  return [envs, set, params.get("env") === ALL_ENVIRONMENTS_PARAM];
-}
-
-/** The ?env= part of a link, so moving between an integration's tabs or
- *  back to the list keeps the environments. "" when reading all, unless
- *  all was chosen explicitly (then ?env=*, so the next page does not open
- *  on production). */
-export function envQuery(env: string | string[] | null, explicitAll = false): string {
+/** The ?env= part of a link to one or more environments. "" for all. */
+export function envQuery(env: string | string[] | null): string {
   const envs = env === null ? [] : Array.isArray(env) ? env : [env];
-  if (envs.length === 0) return explicitAll ? `?env=${ALL_ENVIRONMENTS_PARAM}` : "";
-  return "?" + envs.map((e) => `env=${encodeURIComponent(envToParam(e))}`).join("&");
+  return envs.length === 0 ? "" : "?" + envs.map((e) => `env=${encodeURIComponent(envToParam(e))}`).join("&");
 }
 
-/** Whether a request reads integration data and so follows the active
- *  environment. Writes never do: an environment narrows what is read,
- *  never what is changed. */
-export function readsIntegrationData(path: string, method: string): boolean {
+/** An address with its ?env= replaced by these values (none for null). */
+export function withEnvironmentParams(search: string, values: string[] | null): string {
+  const p = new URLSearchParams(search);
+  p.delete("env");
+  for (const v of values ?? []) p.append("env", v);
+  const s = p.toString();
+  return s === "" ? "" : `?${s}`;
+}
+
+export interface EnvironmentChoice {
+  /** What is read: names, PRODUCTION_TOKEN, "" for telemetry without one;
+   *  null for all. */
+  envs: string[] | null;
+  /** Whether somebody chose it, here or in the link, rather than it being
+   *  what the app starts on. */
+  chosen: boolean;
+  /** Changes when what is read does. */
+  key: string;
+  choose: (envs: string[] | null) => void;
+}
+
+export const EnvironmentChoiceContext = createContext<EnvironmentChoice>({
+  envs: null,
+  chosen: false,
+  key: "",
+  choose: () => undefined,
+});
+
+/** " in production", to end a sentence about finding nothing; "" when every
+ *  environment is read. */
+export function useInEnvironments(): string {
+  const { envs } = useEnvironmentChoice();
+  return envs === null ? "" : ` in ${choiceLabel(envs)}`;
+}
+
+/** The environments the app reads, and how to change them. */
+export function useEnvironmentChoice(): EnvironmentChoice {
+  return useContext(EnvironmentChoiceContext);
+}
+
+// Pages that are the same in every environment: configuration, and a
+// message, which is shown whole wherever it ran. Choosing another
+// environment leaves them alone, half-filled forms included.
+const WHOLE_PAGES =
+  /^\/(integrations\/new|integrations\/[^/]+\/settings|traces|monitoring-templates|proposals|system-types|developers|service-facets|tags|metadata-fields|maps|usage|settings|account|operator|setup)(\/|$)/;
+
+/** Whether a page shows what the chosen environments narrow it to. */
+export function pageFollowsEnvironment(pathname: string): boolean {
+  return !WHOLE_PAGES.test(pathname);
+}
+
+// What the top bar and the menu read, which follows the choice on every
+// page.
+const AROUND_THE_PAGE = ["/digest", "/global-search", "/errors"];
+
+// What follows the choice: reads of telemetry, and of the lists that are
+// about where something ran or fired. Configuration (a check's rule, a
+// template, the settings) is the same in every environment.
+const NARROWED = [
+  "/integrations",
+  "/services",
+  "/systems",
+  "/messages/",
+  "/logs",
+  "/log-",
+  "/metric-",
+  "/errors",
+  "/unhealthy",
+  "/topology",
+  "/metadata-graph",
+  "/schemas",
+  "/schema-topology",
+  "/alert-instances",
+  // The rules themselves are configuration; whether each is firing is not.
+  "/alert-rules",
+  "/alert-deliveries",
+  "/digest",
+  "/global-search",
+];
+
+/** Whether a request follows the choice of environments. Writes never do: an
+ *  environment narrows what is read, never what is changed. */
+export function followsEnvironment(path: string, method: string): boolean {
   if (method !== "GET" && !(method === "POST" && path.startsWith("/messages/search"))) return false;
-  return (
-    path.startsWith("/integrations") ||
-    // A service's page and everything it reads about the service.
-    path.startsWith("/services/") ||
-    path.startsWith("/messages/search") ||
-    path.startsWith("/logs") ||
-    path.startsWith("/log-") ||
-    path.startsWith("/metric-") ||
-    // The Errors tab reads the org feed and filters it to the integration.
-    path.startsWith("/errors") ||
-    path.includes("integration=")
-  );
+  if (wholePage) return AROUND_THE_PAGE.some((p) => path.startsWith(p));
+  return NARROWED.some((p) => path.startsWith(p)) || path.includes("integration=");
 }

@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 //
 // Environments on a list page (issue #40): one status chip per
-// environment on each row, worst first, and the list-wide picker that
-// narrows the whole list to one environment. Shared by the Integrations
-// and Services lists so both read and behave the same.
+// environment on each row, worst first. Shared by the Integrations and
+// Services lists so both read the same.
 
-import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api } from "../api/client";
 import type { EnvironmentStatus } from "../api/types";
 import { environmentLabel } from "../lib/activeEnvironment";
 import { statusLabel } from "../lib/format";
@@ -42,51 +39,5 @@ export function EnvironmentChips({
         );
       })}
     </div>
-  );
-}
-
-/** The list-wide environment picker, beside the page's toolbar buttons.
- *  Hidden while nothing carries an environment. */
-export function ListEnvironmentPicker({
-  env,
-  setEnv,
-  window,
-}: {
-  env: string | null;
-  setEnv: (env: string | null, explicitAll?: boolean) => void;
-  window: string;
-}) {
-  const [envs, setEnvs] = useState<string[] | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .listEnvironments(window)
-      .then((r) => !cancelled && setEnvs(r.environments ?? []))
-      .catch(() => !cancelled && setEnvs([]));
-    return () => {
-      cancelled = true;
-    };
-  }, [window]);
-  if (envs === null) return null;
-  const names = [...envs];
-  if (env !== null && !names.includes(env)) names.push(env);
-  if (env === null && (names.length === 0 || (names.length === 1 && names[0] === ""))) return null;
-  return (
-    <select
-      className="toolbar__select"
-      aria-label="Environment"
-      data-testid="list-environment-picker"
-      value={env === null ? "\u0000all" : env}
-      // "All environments" is written out (?env=*) so it is remembered
-      // as a choice, like the integration page's picker.
-      onChange={(e) => (e.target.value === "\u0000all" ? setEnv(null, true) : setEnv(e.target.value))}
-    >
-      <option value={"\u0000all"}>All environments</option>
-      {names.map((n) => (
-        <option key={n} value={n}>
-          {environmentLabel(n)}
-        </option>
-      ))}
-    </select>
   );
 }

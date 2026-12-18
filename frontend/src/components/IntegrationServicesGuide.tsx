@@ -33,7 +33,7 @@ export default function IntegrationServicesGuide({ integrationId, compact = fals
   useEffect(() => {
     let cancelled = false;
     api
-      .listServices("24h")
+      .listServices("24h", false, { env: [] })
       .then((r) => {
         if (!cancelled) setHasTelemetry((r.services ?? []).length > 0);
       })

@@ -26,7 +26,7 @@ import { useNavigationReach } from "../lib/useNavigationReach";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import { materializeItems, ruleIntegrations, toItemRequest } from "../lib/dashboardItems";
-import { PRODUCTION_TOKEN, environmentLabel, expandProduction, useEnvironmentParam } from "../lib/activeEnvironment";
+import { PRODUCTION_TOKEN, environmentLabel, expandProduction, useEnvironmentChoice } from "../lib/activeEnvironment";
 import { orderDashboards, pickActiveDashboard } from "../lib/dashboardPick";
 import { byHealthThenName } from "../lib/healthOrder";
 import { carryStats, fillStatsInBatches, mergeStats, prioritise } from "../lib/integrationStats";
@@ -100,25 +100,6 @@ export default function Health() {
   usePageTitle("Dashboard");
   const [windowVal] = useTimeWindow();
 
-  // Environment label from the cell-wide system setting (Settings →
-  // System settings, #27), so the dashboard subtitle reflects reality
-  // instead of a hardcoded "production". Falls back until loaded.
-  const [env, setEnv] = useState("production");
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .getSystemSettings()
-      .then((s) => {
-        if (!cancelled && s.environment) setEnv(s.environment);
-      })
-      .catch(() => {
-        /* keep the fallback */
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
   // Integrations: source of truth for which cards *could* appear.
   const [integrations, setIntegrations] = useState<Integration[] | null>(null);
   const [intError, setIntError] = useState<string | null>(null);
@@ -146,22 +127,21 @@ export default function Health() {
 
   // ── data loading ────────────────────────────────────────────────
 
-  // Environments (issue #40): the dashboard's own, unless the reader
-  // switched to another (?env=, remembered for the tab, never saved on
-  // the dashboard). One
-  // environment narrows every card to it; several add a row per
-  // environment to each card.
-  const [viewEnv, setViewEnv] = useEnvironmentParam();
+  // Environments: those chosen in the top bar, else the ones this dashboard
+  // was saved with, else what the app starts on. One environment narrows
+  // every card to it; several add a row per environment to each card.
+  const choice = useEnvironmentChoice();
   const [envDashSource, setEnvDashSource] = useState<string[]>([]);
-  // "Production environments" on a dashboard is the role, read as the
+  const ownApply = !choice.chosen && envDashSource.length > 0;
+  const readEnvs = ownApply ? envDashSource : (choice.envs ?? []);
+  // "Production environments" is the role, read here as the
   // environments that have it now. With none, the token itself goes to
   // the server, where it names no environment: the dashboard reads
   // nothing rather than everything.
   const known = useKnownEnvironments(windowVal);
-  const expanded = expandProduction(envDashSource, known.production);
-  const effectiveEnvs =
-    viewEnv !== null ? [viewEnv] : expanded.length === 0 && envDashSource.includes(PRODUCTION_TOKEN) ? [PRODUCTION_TOKEN] : expanded;
-  const waitingForRoles = viewEnv === null && envDashSource.includes(PRODUCTION_TOKEN) && !known.loaded;
+  const expanded = expandProduction(readEnvs, known.production);
+  const effectiveEnvs = expanded.length === 0 && readEnvs.includes(PRODUCTION_TOKEN) ? [PRODUCTION_TOKEN] : expanded;
+  const waitingForRoles = readEnvs.includes(PRODUCTION_TOKEN) && !known.loaded;
   const envKey = effectiveEnvs.join("\u0000");
   const [metadataFields, setMetadataFields] = useState<{ key: string; label: string; options?: string[] }[]>([]);
 
@@ -250,7 +230,7 @@ export default function Health() {
     dashError !== null ||
     (dashboards !== null &&
       (dashboards.length === 0 || (activeId !== null && envDashSource.join("\u0000") === sourceEnvKey)));
-  const envReady = !waitingForRoles && (viewEnv !== null || dashReady);
+  const envReady = !waitingForRoles && (choice.chosen || dashReady);
 
   // The names first, then the numbers in batches (the same split
   // as the Integrations page, lib/integrationStats.ts): the cards are on
@@ -264,9 +244,9 @@ export default function Health() {
     // answers describe a read nobody is looking at.
     let current = true;
     const isCurrent = () => current;
-    // Every number on a card is read in the dashboard's environments,
-    // and several add a row per environment.
-    const env = effectiveEnvs.length > 0 ? effectiveEnvs : null;
+    // Every number on a card is read in these, none being all of them, and
+    // several add a row per environment.
+    const env = effectiveEnvs;
     const perEnv = effectiveEnvs.length > 1;
     let timer: number | undefined;
 
@@ -353,13 +333,15 @@ export default function Health() {
   // error count + kind), driven by the flagged-systems list.
   const [systems, setSystems] = useState<ServiceSummary[]>([]);
   useEffect(() => {
+    if (!envReady) return;
     api
-      .listServices(windowVal)
+      .listServices(windowVal, false, { env: effectiveEnvs })
       .then((r) => setSystems(r.services ?? []))
       .catch(() => {
         /* keep what is shown */
       });
-  }, [windowVal, refreshTick]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [windowVal, refreshTick, envKey, envReady]);
 
   const systemCards = useMemo(() => {
     const byName = new Map(systems.map((s) => [s.service_name, s] as const));
@@ -388,14 +370,16 @@ export default function Health() {
   const [systemEntities, setSystemEntities] = useState<System[]>([]);
   const [systemsLoaded, setSystemsLoaded] = useState(false);
   useEffect(() => {
+    if (!envReady) return;
     api
-      .listSystems()
+      .listSystems(effectiveEnvs)
       .then((r) => setSystemEntities(r.systems ?? []))
       .catch(() => {
         /* keep what is shown */
       })
       .finally(() => setSystemsLoaded(true));
-  }, [refreshTick]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshTick, envKey, envReady]);
 
   // Systems pinned as ENTITIES — keyed by id, and carrying the server's
   // rollup status, which already folds in the checks bound to the system
@@ -651,15 +635,10 @@ export default function Health() {
       setSaving(true);
       setDashError(null);
       try {
-        // A new dashboard starts on the production environments when
-        // there are any; untick it in the editor to read them all.
-        const roles = await api.listEnvironments().catch(() => null);
-        const startEnvs = roles && roles.production.length > 0 ? [PRODUCTION_TOKEN] : [];
         const created = await api.createDashboard({
           name,
           autoIncludeAll: start_with_all,
           defaultWidgetType: "traffic_sparkline",
-          environments: startEnvs,
           ...(groupId ? { groupId } : {}),
         });
         setDashboards((all) => [...(all ?? []), created]);
@@ -686,7 +665,7 @@ export default function Health() {
             How are we doing today?
           </h1>
           <p className="mt-1 text-sm text-muted">
-            Last {windowVal} · {env} · auto-refresh 10s
+            Last {windowVal} · auto-refresh 10s
           </p>
         </div>
       </div>
@@ -915,12 +894,7 @@ export default function Health() {
             onNew={access.writeAnywhere ? () => setNewOpen(true) : undefined}
           />
           <div className="flex items-center gap-2 text-xs text-muted">
-            <EnvironmentSwitch
-              dashboardEnvs={visibleSource?.environments ?? []}
-              viewEnv={viewEnv}
-              setViewEnv={setViewEnv}
-              window={windowVal}
-            />
+            <DashboardEnvironmentsNote own={envDashSource} apply={ownApply} />
             {!editing && active && (active.canManage ?? true) && (
               <button
                 type="button"
@@ -2262,44 +2236,22 @@ function IncludeRuleEditor({
   );
 }
 
-/** Reading the dashboard in another environment for a moment, without
- *  changing what it is saved with. */
-function EnvironmentSwitch({
-  dashboardEnvs,
-  viewEnv,
-  setViewEnv,
-  window: windowVal,
-}: {
-  dashboardEnvs: string[];
-  viewEnv: string | null;
-  setViewEnv: (e: string | null) => void;
-  window: string;
-}) {
-  const known = useKnownEnvironments(windowVal);
-  const names = [...known.environments];
-  for (const e of [...dashboardEnvs, ...(viewEnv !== null ? [viewEnv] : [])]) {
-    if (e !== PRODUCTION_TOKEN && !names.includes(e)) names.push(e);
-  }
-  if (names.length === 0 || (names.length === 1 && names[0] === "")) return null;
-  const own =
-    dashboardEnvs.length === 0 ? "all environments" : dashboardEnvs.map(environmentLabel).join(", ");
+/** Says when the dashboard reads something else than the top bar shows, or
+ *  than it was saved with. */
+function DashboardEnvironmentsNote({ own, apply }: { own: string[]; apply: boolean }) {
+  if (own.length === 0) return null;
+  const names = own.map(environmentLabel).join(", ");
   return (
-    <select
-      className="rounded-md border bg-transparent px-2 py-1 text-xs"
-      style={{ borderColor: viewEnv !== null ? "var(--primary)" : "var(--border)", color: "var(--ink)" }}
-      value={viewEnv === null ? "\u0000own" : viewEnv}
-      onChange={(e) => setViewEnv(e.target.value === "\u0000own" ? null : e.target.value)}
-      aria-label="Environment"
-      title="Read this dashboard in another environment for now; the saved dashboard is not changed"
-      data-testid="dashboard-environment-switch"
+    <span
+      data-testid="dashboard-environments-note"
+      title={
+        apply
+          ? "Saved with the dashboard. Environments chosen in the top bar come first."
+          : "The environments chosen in the top bar come before the ones saved with the dashboard."
+      }
     >
-      <option value={"\u0000own"}>Environment: {own}</option>
-      {names.map((n) => (
-        <option key={n} value={n}>
-          Only {environmentLabel(n)} (for now)
-        </option>
-      ))}
-    </select>
+      {apply ? `Reads ${names}` : `Saved for ${names}`}
+    </span>
   );
 }
 

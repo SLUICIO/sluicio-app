@@ -68,7 +68,7 @@ export default function SystemDetail() {
   }, [id, windowVal]);
   useEffect(() => {
     reload();
-    api.listServices(windowVal).then((r) => setAllServices((r.services ?? []).map((s) => s.service_name))).catch(() => {});
+    api.listServices(windowVal, false, { env: [] }).then((r) => setAllServices((r.services ?? []).map((s) => s.service_name))).catch(() => {});
     // Health checks are service-bound alert rules; a failing one has a
     // firing instance. Load both org-wide and filter to this system's
     // members so failing checks show without opening each service.

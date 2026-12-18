@@ -24,9 +24,9 @@ import { useAccess } from "../lib/useAccess";
 import { usePageTitle } from "../lib/usePageTitle";
 import { useTableSort } from "../lib/useTableSort";
 import { useTimeWindow } from "../lib/useTimeWindow";
-import { envQuery, useEnvironmentParam } from "../lib/activeEnvironment";
+import { envQuery, useEnvironmentChoice } from "../lib/activeEnvironment";
 import { fillStatsInBatches, mergeStats } from "../lib/integrationStats";
-import { EnvironmentChips, ListEnvironmentPicker } from "../components/EnvironmentListControls";
+import { EnvironmentChips } from "../components/EnvironmentListControls";
 import { useAutoRefresh } from "../lib/autoRefresh";
 
 const INTEGRATION_STATUS_RANK: Record<string, number> = {
@@ -74,9 +74,8 @@ export default function Integrations() {
   const canOpenServices = useCanOpenServices();
   usePageTitle("Integrations");
   const [windowVal] = useTimeWindow();
-  // The list read for one environment (issue #40): status, counts and
-  // errors all narrow to it.
-  const [listEnv, setListEnv] = useEnvironmentParam();
+  // Status, counts and errors are those of the chosen environments.
+  const { envs: listEnvs } = useEnvironmentChoice();
   const { can } = useCurrentUser();
   const access = useAccess();
   // Group-editors may create integrations (scoped server-side by
@@ -185,8 +184,8 @@ export default function Integrations() {
     fillStatsInBatches(
       ids,
       // Per-environment chips only when reading all environments;
-      // narrowed to one, the row's status already is that environment's.
-      (batch) => api.integrationStats(batch, windowVal, { environments: listEnv === null }).then((d) => d.stats ?? []),
+      // narrowed, the row's status already is theirs.
+      (batch) => api.integrationStats(batch, windowVal, { environments: listEnvs === null }).then((d) => d.stats ?? []),
       {
         // A window change (or a refresh) started a newer pass; this
         // one's answers describe a range nobody is looking at.
@@ -700,7 +699,7 @@ export default function Integrations() {
       case "name":
         return (
           <td key={id}>
-            <Link to={`/integrations/${i.id}${envQuery(listEnv)}`}>{i.name}</Link>
+            <Link to={`/integrations/${i.id}`}>{i.name}</Link>
           </td>
         );
       case "description":
@@ -836,7 +835,7 @@ export default function Integrations() {
                 <span className={`pill pill--${i.status}`}>
                   {statusLabel(i.status)}
                 </span>
-                {listEnv === null && (
+                {listEnvs === null && (
                   <EnvironmentChips envs={i.environments} linkFor={(env) => `/integrations/${i.id}${envQuery(env)}`} />
                 )}
               </>
@@ -872,7 +871,6 @@ export default function Integrations() {
           </p>
         </div>
         <div className="toolbar">
-          <ListEnvironmentPicker env={listEnv} setEnv={setListEnv} window={windowVal} />
           <ColumnPicker
             columns={orderedDefs}
             hidden={hiddenCols}

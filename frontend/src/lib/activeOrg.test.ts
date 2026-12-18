@@ -6,21 +6,7 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { adoptOrgFromURL, getActiveOrgSlug, setActiveOrgSlug } from "./activeOrg";
-
-// The test runtime has no working localStorage; a Map stands in for it.
-function memoryStorage(): Storage {
-  const m = new Map<string, string>();
-  return {
-    get length() {
-      return m.size;
-    },
-    clear: () => m.clear(),
-    getItem: (k) => m.get(k) ?? null,
-    key: (i) => [...m.keys()][i] ?? null,
-    removeItem: (k) => void m.delete(k),
-    setItem: (k, v) => void m.set(k, String(v)),
-  };
-}
+import { memoryStorage } from "../test/memoryStorage";
 
 describe("adoptOrgFromURL", () => {
   beforeEach(() => {
