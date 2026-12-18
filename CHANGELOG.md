@@ -3,8 +3,21 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.255 — 2026-12-18
+
+- test(e2e): pick the schema attribute whether or not its key has loaded (8648c81)
+- fix(configtransfer): a dashboard with a pinned system can be imported again (f5a2ab3)
+- fix(settings): a late answer no longer replaces an edited schema setting (bee269b)
+- feat(schemas): schema topology, with dependencies assumed where a trace stops (#53) (76a03ea)
+- feat(schemas): fill the schema catalogue from the span attribute that names a message type (#52) (0db0f85)
+- feat(seed): name the message type on the synthetic estates' queue and HTTP spans (c70e049)
+- feat(limits): warn about a large integration limit at 90%, and say who to ask about the plan (9faeb11)
+- feat(system-types): Argo CD, Harbor, cert-manager, Kargo, Grafana Alloy, kube-state-metrics and Renovate (bdede83)
+- fix(ingest): a series that went away is not a zero (f248c4b)
+
 ## v0.11.254 — 2026-12-14
 
+- release v0.11.254 - refresh internal changelog (758e040)
 - feat(dashboard): name the time and value under the pointer on every sparkline (94b7f66)
 
 ## v0.11.253 — 2026-12-14
