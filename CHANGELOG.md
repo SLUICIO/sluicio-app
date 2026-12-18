@@ -3,8 +3,15 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.257 — 2026-12-18
+
+- fix(flow): a label sits by the line it belongs to, and a version apart from the name (ef0dcbf)
+- fix(flow): lines go around the boxes between their ends (cefeaae)
+- feat(schemas): suggest where a registry's schemas belong (#44) (6355301)
+
 ## v0.11.256 — 2026-12-18
 
+- release v0.11.256 - refresh internal changelog (2c0ec97)
 - fix(messages): fill the schema and payload-link columns for integration grants (167ff0c)
 - fix(schemas): open the schemas of an integration somebody was granted (fc666ea)
 - fix(schemas): highlight the content of schemas and maps (eb3cb26)
