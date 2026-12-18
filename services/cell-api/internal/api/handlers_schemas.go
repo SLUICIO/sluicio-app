@@ -58,17 +58,27 @@ func (h *Handlers) schemaForCaller(w http.ResponseWriter, r *http.Request, id uu
 	}
 	var canSee func(string) bool
 	if err == nil {
-		usage, err = h.Schemas.UsageFor(r.Context(), middleware.OrgID(r), id, nil)
+		canSee, _, err = h.visibleServiceChecker(r)
+	}
+	usageIn := func(inEnvironment func(string) bool) ([]schemas.Usage, error) {
+		all, err := h.Schemas.UsageFor(r.Context(), middleware.OrgID(r), id, inEnvironment)
+		if err != nil {
+			return nil, err
+		}
+		granted, err := h.grantedSchemaUsage(r, inEnvironment)
+		if err != nil {
+			return nil, err
+		}
+		return withGrantedUsage(visibleUsage(all, canSee), granted[id]), nil
 	}
 	if err == nil {
-		canSee, _, err = h.visibleServiceChecker(r)
+		usage, err = usageIn(nil)
 	}
 	if err != nil {
 		h.Logger.Error("get schema failed", "err", err)
 		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
 		return sch, nil, false
 	}
-	usage = visibleUsage(usage, canSee)
 	if !schemaVisible(sch, usage) {
 		// The same answer as for one that does not exist.
 		httpserver.WriteError(w, http.StatusNotFound, "schema not found")
@@ -77,12 +87,11 @@ func (h *Handlers) schemaForCaller(w http.ResponseWriter, r *http.Request, id uu
 	// Narrowed after that answer: a schema nobody uses in these
 	// environments exists, with nobody using it.
 	if in := environmentFilter(r); in != nil {
-		if usage, err = h.Schemas.UsageFor(r.Context(), middleware.OrgID(r), id, in); err != nil {
+		if usage, err = usageIn(in); err != nil {
 			h.Logger.Error("get schema failed", "err", err)
 			httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
 			return sch, nil, false
 		}
-		usage = visibleUsage(usage, canSee)
 	}
 	return sch, usage, true
 }

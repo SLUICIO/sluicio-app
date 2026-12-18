@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sluicio/sluicio-app/pkg/httpserver"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/api/middleware"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/schemas"
@@ -158,9 +160,10 @@ func (h *Handlers) restoreIgnoredSchema(w http.ResponseWriter, r *http.Request) 
 }
 
 // visibleSchemas is the catalogue as the caller may see it. Who uses a
-// schema is narrowed to the services they may see, and a schema that only
-// telemetry has named is left out when none of those services carried it:
-// its name is part of that telemetry. What a person put in the catalogue is
+// schema is narrowed to the services they may see, with what the
+// integrations granted to them carry, and a schema that only telemetry has
+// named is left out when that leaves nobody: its name is part of that
+// telemetry. What a person put in the catalogue is
 // the organization's and stays.
 func (h *Handlers) visibleSchemas(r *http.Request) ([]schemas.Schema, error) {
 	rows, err := h.Schemas.List(r.Context(), middleware.OrgID(r), environmentFilter(r))
@@ -176,9 +179,13 @@ func (h *Handlers) visibleSchemas(r *http.Request) ([]schemas.Schema, error) {
 	if all && environmentFilter(r) == nil {
 		return rows, nil
 	}
+	granted, err := h.grantedSchemaUsage(r, environmentFilter(r))
+	if err != nil {
+		return nil, err
+	}
 	out := rows[:0]
 	for _, s := range rows {
-		s.Usage = visibleUsage(s.Usage, canSee)
+		s.Usage = withGrantedUsage(visibleUsage(s.Usage, canSee), granted[s.ID])
 		s.UsageCount = len(s.Usage)
 		if schemaVisible(s, s.Usage) {
 			out = append(out, s)
@@ -195,6 +202,71 @@ func visibleUsage(usage []schemas.Usage, canSee func(string) bool) []schemas.Usa
 		}
 	}
 	return out
+}
+
+// grantedSchemaUsage is who uses each schema within the integrations granted
+// to the caller directly, by schema id. Such a grant opens no service (#28),
+// yet the integration's pages name its members' schemas, so each has to open
+// from there. An integration that selects part of its members' traffic adds
+// what its own spans carried, never what a member carries for another one.
+func (h *Handlers) grantedSchemaUsage(r *http.Request, inEnvironment func(string) bool) (map[uuid.UUID][]schemas.Usage, error) {
+	granted, restricted := h.grantedIntegrations(r)
+	if !restricted || len(granted) == 0 {
+		return nil, nil
+	}
+	orgID := middleware.OrgID(r)
+	members, err := h.Catalog.IntegrationServicesBulk(r.Context(), orgID)
+	if err != nil {
+		return nil, err
+	}
+	sliced, err := h.SlicedIntegrations(r.Context(), orgID)
+	if err != nil {
+		return nil, err
+	}
+	out := map[uuid.UUID][]schemas.Usage{}
+	add := func(services []string, slice uuid.UUID) error {
+		links, err := h.Schemas.LinksFor(r.Context(), orgID, services, slice, inEnvironment)
+		for service, list := range links {
+			for _, l := range list {
+				out[l.SchemaID] = withGrantedUsage(out[l.SchemaID], []schemas.Usage{{ServiceName: service, Link: l.Link}})
+			}
+		}
+		return err
+	}
+	// The integrations that take all their members' traffic first, in one
+	// read: what they say of a service is the whole of it.
+	var whole []string
+	for id := range granted {
+		if !slices.ContainsFunc(sliced, func(s IntegrationFacetScope) bool { return s.ID == id }) {
+			whole = append(whole, members[id]...)
+		}
+	}
+	if err := add(whole, uuid.Nil); err != nil {
+		return nil, err
+	}
+	for _, s := range sliced {
+		if _, ok := granted[s.ID]; !ok {
+			continue
+		}
+		if err := add(s.Services, s.ID); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// withGrantedUsage adds the links usage does not have yet, in the order of
+// the services.
+func withGrantedUsage(usage, granted []schemas.Usage) []schemas.Usage {
+	for _, g := range granted {
+		if !slices.ContainsFunc(usage, func(u schemas.Usage) bool {
+			return u.ServiceName == g.ServiceName && u.Direction == g.Direction
+		}) {
+			usage = append(usage, g)
+		}
+	}
+	slices.SortStableFunc(usage, func(a, b schemas.Usage) int { return strings.Compare(a.ServiceName, b.ServiceName) })
+	return usage
 }
 
 func schemaVisible(s schemas.Schema, visible []schemas.Usage) bool {

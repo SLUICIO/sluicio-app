@@ -256,23 +256,71 @@ func TestGlobalSearchFollowsTheGrants(t *testing.T) {
 		want(t, found(desk, "payslip"), "schema:payslip by hand", "schema:payslip.shared")
 		want(t, found(newcomer, "payslip"), "schema:payslip by hand")
 
-		var hidden uuid.UUID
+		ids := map[string]string{}
 		all, err := h.Schemas.List(ctx, org, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, s := range all {
-			if s.Name == "payslip.sent" {
-				hidden = s.ID
+			ids[s.Name] = s.ID.String()
+		}
+		// opened is what the schema itself answers: who uses it, or "hidden".
+		opened := func(cookie, name string) (out []string) {
+			t.Helper()
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/schemas/"+ids[name], nil)
+			req.SetPathValue("id", ids[name])
+			req.AddCookie(&http.Cookie{Name: middleware.SessionCookieName, Value: cookie})
+			rec := httptest.NewRecorder()
+			h.AuthMW.Require(h.getSchema)(rec, req)
+			if rec.Code == http.StatusNotFound {
+				return []string{"hidden"}
 			}
+			var resp struct{ Usage []schemas.Usage }
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || rec.Code != http.StatusOK {
+				t.Fatalf("%s: %d %s", name, rec.Code, rec.Body)
+			}
+			for _, u := range resp.Usage {
+				out = append(out, u.ServiceName)
+			}
+			return out
 		}
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/schemas/"+hidden.String(), nil)
-		req.SetPathValue("id", hidden.String())
-		req.AddCookie(&http.Cookie{Name: middleware.SessionCookieName, Value: desk})
-		rec := httptest.NewRecorder()
-		h.AuthMW.Require(h.getSchema)(rec, req)
-		if rec.Code != http.StatusNotFound {
-			t.Errorf("a hidden schema answers %d %s", rec.Code, rec.Body)
+		want(t, opened(boss, "payslip.shared"), "orders-api", "payroll-api")
+		want(t, opened(desk, "payslip.shared"), "orders-api")
+		want(t, opened(desk, "payslip.sent"), "hidden")
+		want(t, opened(newcomer, "payslip.shared"), "hidden")
+
+		// A granted integration opens no service, but its pages name its
+		// members' schemas, so those open with its members on them.
+		grant := func(name string, id uuid.UUID) string {
+			t.Helper()
+			return session(name, identity.RoleViewer, &identity.AccessPolicyInput{Kind: identity.PolicyIntegration, TargetIntegrationID: id.String()})
 		}
+		whole := grant("orders-desk2", orders)
+		want(t, opened(whole, "payslip.shared"), "orders-api")
+		want(t, opened(whole, "payslip.sent"), "hidden")
+		want(t, listed(whole), "payslip.shared<-orders-api")
+
+		// One that selects part of a service's traffic opens what its own
+		// spans carried, not what the service carries for others.
+		slice, err := ints.Create(ctx, integrations.IntegrationWithMatchers{
+			Integration: integrations.Integration{OrganizationID: org, Slug: "payouts", Name: "payouts", RuleMatch: integrations.RuleMatchAll},
+			Matchers: []integrations.Matcher{
+				{Attribute: "service.name", Operator: "equals", Value: "payroll-api"},
+				{Attribute: "flow", Operator: "equals", Value: "payout", MatchGroup: 1},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cat.ReplaceIntegrationServices(ctx, slice.ID, org, []string{"payroll-api"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.Schemas.RecordSliceSightings(ctx, org, slice.ID, st, schemas.SliceMark(slice.ID, "def"), true, rows[1:2], now); err != nil {
+			t.Fatal(err)
+		}
+		part := grant("payouts-desk", slice.ID)
+		want(t, opened(part, "payslip.shared"), "payroll-api")
+		want(t, opened(part, "payslip.sent"), "hidden")
+		want(t, listed(part), "payslip.shared<-payroll-api")
 	})
 }
