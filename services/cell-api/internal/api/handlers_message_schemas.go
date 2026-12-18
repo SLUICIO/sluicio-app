@@ -58,15 +58,14 @@ func (h *Handlers) messageSchemasFor(r *http.Request, traceIDs []string, from ti
 	if !d.Enabled() {
 		return out
 	}
-	services, ok := h.messagePageServices(r, integID)
+	reach, ok := h.messagePageReach(r, integID, from)
 	if !ok {
 		return out
 	}
-	slice := store.IntegrationSlice{Services: services}
 	if integID != uuid.Nil {
-		slice.Groups = h.integrationGroups(r.Context(), integID)
+		reach.Clause, reach.Args = store.SpanAttrGroupsClause(h.integrationGroups(r.Context(), integID), from, time.Now())
 	}
-	rows, err := h.Store.MessageSchemaValues(r.Context(), ids, d.ReadAttributes(), slice, from)
+	rows, err := h.Store.MessageSchemaValues(r.Context(), ids, d.ReadAttributes(), reach, from)
 	if err != nil {
 		h.Logger.Warn("message schemas: read spans", "err", err)
 		return out

@@ -33,32 +33,20 @@ func SchemaSpanKind(kind string) string {
 }
 
 // MessageSchemaValues reads the message types of the given traces from
-// `from` on, earliest first. slice narrows it to some services and the spans
-// that meet the conditions; one with no services reads them all.
-func (s *Store) MessageSchemaValues(ctx context.Context, traceIDs []string, attrs []SchemaAttribute, slice IntegrationSlice, from time.Time) ([]MessageSchemaValue, error) {
+// `from` on, earliest first, of the spans within reach.
+func (s *Store) MessageSchemaValues(ctx context.Context, traceIDs []string, attrs []SchemaAttribute, reach SpanReach, from time.Time) ([]MessageSchemaValue, error) {
 	if len(traceIDs) == 0 || len(attrs) == 0 {
 		return nil, nil
 	}
-	list := func(vals []string, args []any) (string, []any) {
-		ph := make([]string, len(vals))
-		for i, v := range vals {
-			ph[i] = "?"
-			args = append(args, v)
-		}
-		return "(" + strings.Join(ph, ",") + ")", args
-	}
 	pick := pickSchema(attrs, "kind")
-	ids, args := list(traceIDs, []any{from})
-	where := pick.has + " AND Timestamp >= ? AND TraceId IN " + ids
-	if len(slice.Services) > 0 {
-		var in string
-		in, args = list(slice.Services, args)
-		where += " AND ServiceName IN " + in
+	args := []any{from}
+	for _, id := range traceIDs {
+		args = append(args, id)
 	}
-	if clause, cargs := attrGroupsClause(SpansPrimaryMap, slice.Groups, from, time.Now()); clause != "" {
-		where += " AND " + clause
-		args = append(args, cargs...)
-	}
+	where := pick.has + " AND Timestamp >= ? AND TraceId IN (" + strings.TrimSuffix(strings.Repeat("?,", len(traceIDs)), ",") + ")"
+	reachSQL, reachArgs := reach.and()
+	where += reachSQL
+	args = append(args, reachArgs...)
 	rows, err := s.conn.Query(ctx, `
 		SELECT TraceId, value, toString(ServiceName), toString(kind), min(Timestamp) AS first_at
 		FROM (

@@ -153,6 +153,14 @@ func TestGlobalSearchFollowsTheGrants(t *testing.T) {
 		get(cookie, func(_ http.ResponseWriter, r *http.Request) { a = h.telemetrySearchAccess(r, ParseRange(r, time.Hour)) }, "q=x")
 		return a
 	}
+	// columns is the spans a message list's fetched columns are read from.
+	columns := func(cookie string) (reach store.SpanReach, ok bool) {
+		t.Helper()
+		get(cookie, func(_ http.ResponseWriter, r *http.Request) {
+			reach, ok = h.messagePageReach(r, uuid.Nil, now.Add(-time.Hour))
+		}, "q=x")
+		return reach, ok
+	}
 	want := func(t *testing.T, got []string, want ...string) {
 		t.Helper()
 		if !slices.Equal(got, want) {
@@ -167,6 +175,9 @@ func TestGlobalSearchFollowsTheGrants(t *testing.T) {
 		if a := reach(c); !a.Messages.Unrestricted || a.Logs.EmptyAccess || a.Metrics.EmptyAccess {
 			t.Errorf("an admin is restricted: %+v", a)
 		}
+		if c, ok := columns(c); !ok || c.Clause != "" || c.Services != nil {
+			t.Errorf("an admin's columns are restricted: %+v", c)
+		}
 	})
 
 	t.Run("a member of no team finds nothing", func(t *testing.T) {
@@ -174,6 +185,9 @@ func TestGlobalSearchFollowsTheGrants(t *testing.T) {
 		want(t, found(c, "orders"))
 		if a := reach(c); !a.Messages.Empty || !a.Logs.EmptyAccess || !a.Metrics.EmptyAccess {
 			t.Errorf("a member of no team has reach: %+v", a)
+		}
+		if _, ok := columns(c); ok {
+			t.Error("a member of no team has columns read for them")
 		}
 	})
 
@@ -186,6 +200,9 @@ func TestGlobalSearchFollowsTheGrants(t *testing.T) {
 		a := reach(c)
 		if a.Messages.Empty || a.Messages.Unrestricted || !slices.Equal(a.Messages.ServiceIn, []string{"orders-api"}) {
 			t.Errorf("messages are not bounded to the granted slice: %+v", a.Messages)
+		}
+		if c, ok := columns(c); !ok || c.Clause != a.Messages.Clause || !slices.Equal(c.Services, a.Messages.ServiceIn) {
+			t.Errorf("the columns read other spans than the list: %+v", c)
 		}
 		if !a.Logs.EmptyAccess || !a.Metrics.EmptyAccess {
 			t.Error("an integration grant opened logs or metrics across the cell")

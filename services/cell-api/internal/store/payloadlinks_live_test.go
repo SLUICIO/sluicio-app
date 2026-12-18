@@ -68,7 +68,7 @@ func TestPayloadLinkSpansLive(t *testing.T) {
 	keys := []string{"io.payload.url", "archive.path"}
 	from := now.Add(-time.Hour)
 
-	got, err := s.PayloadLinkSpans(ctx, []string{tid}, keys, nil, from, "", nil)
+	got, err := s.PayloadLinkSpans(ctx, []string{tid}, keys, SpanReach{}, from, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,12 +85,21 @@ func TestPayloadLinkSpansLive(t *testing.T) {
 		t.Errorf("store: %+v", got[2])
 	}
 
-	got, err = s.PayloadLinkSpans(ctx, []string{tid}, keys, []string{mft}, from, "", nil)
+	got, err = s.PayloadLinkSpans(ctx, []string{tid}, keys, SpanReach{Services: []string{mft}}, from, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 2 {
 		t.Fatalf("narrowed to %s: %+v", mft, got)
+	}
+
+	// A condition beside the services: the reach of an integration grant.
+	got, err = s.PayloadLinkSpans(ctx, []string{tid}, keys, SpanReach{Services: []string{mft}, Clause: "(SpanAttributes['io.role'] = ?)", Args: []any{"output"}}, from, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].SpanID != "deliver" {
+		t.Fatalf("narrowed by a condition: %+v", got)
 	}
 
 	// A facet mapping gives the archiver's span a role it does not carry;
@@ -99,7 +108,7 @@ func TestPayloadLinkSpansLive(t *testing.T) {
 		{ServiceName: arc, AttributeSource: facetmappings.AttrSourceSpan, AttributeKey: "archive.path", MatchOperator: facetmappings.OperatorExists, SetIORole: "output"},
 		{ServiceName: mft, AttributeSource: facetmappings.AttrSourceSpan, AttributeKey: "io.payload.url", MatchOperator: facetmappings.OperatorExists, SetIORole: "output"},
 	})
-	got, err = s.PayloadLinkSpans(ctx, []string{tid}, keys, nil, from, roleExpr, roleArgs)
+	got, err = s.PayloadLinkSpans(ctx, []string{tid}, keys, SpanReach{}, from, roleExpr, roleArgs)
 	if err != nil {
 		t.Fatal(err)
 	}

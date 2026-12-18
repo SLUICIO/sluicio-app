@@ -125,9 +125,9 @@ func TestSchemaValuesLive(t *testing.T) {
 	for i := range ids {
 		ids[i] = fmt.Sprintf("sv%030d", run+int64(i))
 	}
-	byMessage := func(sl IntegrationSlice, ids ...string) []string {
+	byMessage := func(reach SpanReach, ids ...string) []string {
 		t.Helper()
-		vals, err := s.MessageSchemaValues(ctx, ids, []SchemaAttribute{queue, event}, sl, now.Add(-time.Hour))
+		vals, err := s.MessageSchemaValues(ctx, ids, []SchemaAttribute{queue, event}, reach, now.Add(-time.Hour))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -139,11 +139,12 @@ func TestSchemaValuesLive(t *testing.T) {
 		return out
 	}
 	tid := func(i int64) string { return fmt.Sprint(run + i) }
-	want("the types of a page of messages", byMessage(IntegrationSlice{}, ids...),
+	want("the types of a page of messages", byMessage(SpanReach{}, ids...),
 		tid(0)+" producer order.created", tid(1)+" producer order.created", tid(2)+" producer order.cancelled",
 		tid(3)+" consumer order.created", tid(4)+" client erp.written", tid(5)+` internal it's \ odd`)
-	want("only the messages asked for", byMessage(IntegrationSlice{}, ids[2]), tid(2)+" producer order.cancelled")
-	want("an integration's part of them", byMessage(IntegrationSlice{Services: []string{shop}, Groups: [][]LogAttrFilter{{{Key: "flow", Op: AttrOpEq, Value: "a"}}}}, ids...),
+	want("only the messages asked for", byMessage(SpanReach{}, ids[2]), tid(2)+" producer order.cancelled")
+	clause, cargs := SpanAttrGroupsClause([][]LogAttrFilter{{{Key: "flow", Op: AttrOpEq, Value: "a"}}}, now.Add(-time.Hour), now)
+	want("an integration's part of them", byMessage(SpanReach{Services: []string{shop}, Clause: clause, Args: cargs}, ids...),
 		tid(0)+" producer order.created", tid(1)+" producer order.created")
 
 	matching := func(exact, folded []string) []string {

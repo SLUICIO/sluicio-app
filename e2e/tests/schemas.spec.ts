@@ -159,7 +159,7 @@ test("a trace that stops leaves a dependency to confirm", async ({ page, request
   }
 });
 
-test("a message says which schemas it carried", async ({ page, request }) => {
+test("a message says which schemas it carried", async ({ page, request, browser }) => {
   test.setTimeout(180_000);
   const run = Date.now().toString(36);
   const [shop, erp] = [`e2e-shop-${run}`, `e2e-erp-${run}`];
@@ -193,6 +193,7 @@ test("a message says which schemas it carried", async ({ page, request }) => {
       .toBeTruthy();
   }
   let integration = "";
+  let group = "";
   try {
     const saved = await api.put("/api/v1/settings/schema-discovery", {
       data: { attributes: [...(before.attributes ?? []), { key, kinds: ["consumer", "producer"] }], aliases: before.aliases ?? {} },
@@ -260,8 +261,35 @@ test("a message says which schemas it carried", async ({ page, request }) => {
 
     await page.goto(`/search?q=${encodeURIComponent(`@schema~is:${booked}`)}`);
     await expect(rowOf(both).getByRole("button", { name: placed })).toBeVisible({ timeout: 30_000 });
+
+    // Somebody who was granted the integration and no service finds the
+    // same names in the list across integrations, and can open them.
+    // The user is kept between runs, as in rbac.spec.ts.
+    const reader = { email: "e2e-schema-reader@sluicio.local", password: "e2e-schema-reader-pw1" };
+    const added = await api.post("/api/v1/settings/members", { data: { ...reader, name: "E2E schema reader", role: "viewer" } });
+    expect(added.ok() || added.status() === 409, await added.text()).toBeTruthy();
+    const members = (await (await api.get("/api/v1/settings/members")).json()).members as { user: { id: string; email: string } }[];
+    const team = await api.post("/api/v1/settings/groups", { data: { slug: `e2e-schemas-${run}`, name: `E2E schemas ${run}` } });
+    expect(team.ok(), await team.text()).toBeTruthy();
+    group = (await team.json()).id;
+    const joined = await api.post(`/api/v1/settings/groups/${group}/members`, {
+      data: { user_id: members.find((m) => m.user.email === reader.email)?.user.id, role: "viewer" },
+    });
+    expect(joined.ok(), await joined.text()).toBeTruthy();
+    expect((await api.put(`/api/v1/integrations/${integration}/groups`, { data: { group_ids: [group], grant_services: false } })).ok()).toBeTruthy();
+
+    const theirs = await (await browser.newContext()).newPage();
+    await logIn(theirs, reader.email, reader.password);
+    expect((await (await theirs.request.get("/api/v1/services?range=1h")).json()).services ?? []).toEqual([]);
+    await theirs.goto(`/search?q=${encodeURIComponent(`@schema~is:${booked}`)}`);
+    const row = theirs.locator("[class*=cursor-pointer]").filter({ hasText: both.slice(0, 16) });
+    await row.getByRole("button", { name: placed }).click({ timeout: 30_000 });
+    await expect(theirs.getByRole("dialog", { name: placed })).toContainText(shop);
+    await expect(theirs.getByRole("dialog", { name: placed })).toContainText(erp);
+    await theirs.context().close();
   } finally {
     await api.put("/api/v1/settings/schema-discovery", { data: setting(before) });
     if (integration) await api.delete(`/api/v1/integrations/${integration}`);
+    if (group) await api.delete(`/api/v1/settings/groups/${group}`);
   }
 });

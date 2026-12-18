@@ -20,6 +20,7 @@ import (
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/facetmappings"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/identity"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/payloadlinks"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/store"
 )
 
 // payloadLinkAttributes is the organization's list, or none when it
@@ -105,14 +106,14 @@ func (h *Handlers) payloadLinksFor(r *http.Request, traceIDs []string, from time
 	if len(attrs) == 0 || len(ids) == 0 || h.Store == nil {
 		return out
 	}
-	services, ok := h.messagePageServices(r, integID)
+	reach, ok := h.messagePageReach(r, integID, from)
 	if !ok {
 		return out
 	}
 	// Received and sent come from io.role, with the facet mappings applied
 	// as everywhere else, so a span classified by a mapping says so here too.
 	roleExpr, roleArgs := h.payloadLinkRoleExpr(r)
-	rows, err := h.Store.PayloadLinkSpans(r.Context(), ids, payloadlinks.Keys(attrs), services, from, roleExpr, roleArgs)
+	rows, err := h.Store.PayloadLinkSpans(r.Context(), ids, payloadlinks.Keys(attrs), reach, from, roleExpr, roleArgs)
 	if err != nil {
 		h.Logger.Warn("payload links: read spans", "err", err)
 		return out
@@ -127,26 +128,27 @@ func (h *Handlers) payloadLinksFor(r *http.Request, traceIDs []string, from time
 	return payloadlinks.Collect(attrs, spans)
 }
 
-// messagePageServices is the set of services whose spans may lend a
-// message its links or its schemas: the integration's members inside an integration,
-// the reader's visible services for a reader who sees part of the estate,
-// and every service (nil) otherwise. ok is false when the reader may see
-// none, so the read is skipped rather than run unfiltered.
-func (h *Handlers) messagePageServices(r *http.Request, integID uuid.UUID) ([]string, bool) {
+// messagePageReach is the spans that may lend a message its links or its
+// schemas: those of the members inside an integration, and otherwise the
+// ones the message list itself finds for this reader, integration grants
+// included, so a column is never empty on a row the list shows. ok is false
+// when the reader may see none, so the read is skipped rather than run
+// unfiltered.
+func (h *Handlers) messagePageReach(r *http.Request, integID uuid.UUID, from time.Time) (store.SpanReach, bool) {
 	if integID != uuid.Nil {
 		all, err := h.Catalog.IntegrationServices(r.Context(), integID)
 		if err != nil {
 			h.Logger.Warn("payload links: integration members", "err", err, "integration", integID)
-			return nil, false
+			return store.SpanReach{}, false
 		}
 		members, ok := h.visibleIntegrationMembers(r, integID, all)
-		return members, ok && len(members) > 0
+		return store.SpanReach{Services: members}, ok && len(members) > 0
 	}
-	allowed, restricted := h.signalServiceFilter(r, identity.SignalTraces)
-	if !restricted {
-		return nil, true
+	scope := h.visibleSpanScope(r, identity.SignalMessages, uuid.Nil, from, time.Now())
+	if scope.Unrestricted {
+		return store.SpanReach{}, true
 	}
-	return allowed, len(allowed) > 0
+	return store.SpanReach{Services: scope.ServiceIn, Clause: scope.Clause, Args: scope.Args}, !scope.Empty
 }
 
 // payloadLinkRoleExpr is the effective io.role across the services of a
