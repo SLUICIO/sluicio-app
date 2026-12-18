@@ -53,8 +53,11 @@ test("a message type in the telemetry becomes a schema", async ({ page, request 
     await settings.getByRole("button", { name: "Add an attribute" }).click();
     const row = settings.getByTestId("schema-attribute-row").last();
     await row.getByText(/^(Pick an attribute…|cloudevents\.event_type)$/).click();
+    // Enter takes the first entry: the key when the telemetry's keys have
+    // loaded by now, or the offer to use what was typed.
     await page.getByPlaceholder("Type an attribute key…").fill(key);
-    await page.getByText(`Use “${key}”`).click();
+    await page.getByPlaceholder("Type an attribute key…").press("Enter");
+    await expect(row.getByRole("button", { name: `Remove ${key}` })).toBeVisible();
 
     await settings.getByRole("button", { name: "Show what it finds" }).click();
     const preview = page.getByTestId("schema-preview");
