@@ -36,8 +36,10 @@ import type {
   TraceNodeState,
 } from "../api/types";
 import { formatDateTime, formatNumber, formatRelative } from "../lib/format";
+import { LOOP_OFFSET, routeAround, routeKey } from "../lib/flowRoute";
 import { crossing, schemaLabel } from "../lib/schemaLinks";
 import { traceNodeVisual } from "../lib/traceNodeVisual";
+import RoutedEdge from "./RoutedEdge";
 
 interface Props {
   nodes: FlowNode[];
@@ -325,6 +327,7 @@ function ServiceNode({ data, selected }: NodeProps<ServiceNodeData>) {
 }
 
 const nodeTypes = { service: ServiceNode };
+const edgeTypes = { routed: RoutedEdge };
 
 const HIDDEN_HANDLE = { opacity: 0, width: 1, height: 1, minWidth: 0, minHeight: 0, border: "none" };
 
@@ -390,27 +393,6 @@ export function isBackEdge(
   const s = positions.get(e.source);
   const t = positions.get(e.target);
   return !!s && !!t && t.x <= s.x;
-}
-
-// runsBehindBox says whether a forward hop that skips a column would pass
-// through a box in between: a service that calls both the next one and
-// the one after it, in a chain drawn on one row. The straight line ran
-// behind the middle box and its label sat on the next hop's, so the call
-// was not in the picture at all. Such a hop is drawn under the row, like
-// a hop that runs back.
-export function runsBehindBox(
-  positions: Map<string, { x: number; y: number }>,
-  e: Pick<FlowEdge, "source" | "target">,
-  nodeH: number,
-): boolean {
-  const s = positions.get(e.source);
-  const t = positions.get(e.target);
-  if (!s || !t || t.x <= s.x) return false;
-  const onRow = (y: number) => Math.abs(y - s.y) < nodeH || Math.abs(y - t.y) < nodeH;
-  for (const [name, p] of positions) {
-    if (name !== e.source && name !== e.target && p.x > s.x && p.x < t.x && onRow(p.y)) return true;
-  }
-  return false;
 }
 
 // flowOrder is the services as the flow reads, left to right and then down,
@@ -606,7 +588,7 @@ function Inner({
 
   // Labels are measured in their own font, again once the web font has
   // loaded, so the columns open exactly as wide as the labels need.
-  const positions = useMemo(() => {
+  const { positions, routes } = useMemo(() => {
     const regular = canvasMeasure(`400 ${EDGE_LABEL_PX}px`);
     const bold = canvasMeasure(`600 ${EDGE_LABEL_PX}px`);
     const labelWidth = (e: FlowEdge) => {
@@ -616,7 +598,9 @@ function Inner({
       const measure = mapName ? bold : regular;
       return measure ? measure(text) : text.length * EDGE_LABEL_PX * 0.6;
     };
-    return layout(rawNodes, rawEdges, nodeH, labelWidth);
+    const positions = layout(rawNodes, rawEdges, nodeH, labelWidth);
+    const lines = rawEdges.map((e) => ({ source: e.source, target: e.target, labelWidth: labelWidth(e) }));
+    return { positions, routes: routeAround(positions, lines, NODE_W, nodeH) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rawNodes, rawEdges, nodeH, mapForEdge, crossingOn, fontsReady]);
 
@@ -655,17 +639,19 @@ function Inner({
         const key = `${e.source}|${e.target}`;
         const isPath = highlightEdges?.has(key) ?? false;
         const mapName = mapForEdge.get(key);
-        const back = isBackEdge(positions, e) || runsBehindBox(positions, e, nodeH);
+        const route = routes.get(routeKey(e));
+        const back = !route && isBackEdge(positions, e);
         return {
           id: key,
           source: e.source,
           target: e.target,
           sourceHandle: back ? "back-out" : "out",
           targetHandle: back ? "back-in" : "in",
-          type: "smoothstep",
+          type: route ? "routed" : "smoothstep",
+          data: route,
           // Far enough below the boxes that the loop and its label clear
           // them.
-          ...(back ? { pathOptions: { offset: 28 } } : {}),
+          ...(back ? { pathOptions: { offset: LOOP_OFFSET } } : {}),
           animated: isPath,
           label: labelWithTitle(edgeLabel(e, mapName, crossingOn(e)), mapName ? undefined : edgeTitle(e, crossingOn(e))),
           labelStyle: {
@@ -697,7 +683,7 @@ function Inner({
           },
         };
       }),
-    [rawEdges, highlightEdges, mapForEdge, crossingOn, positions, nodeH],
+    [rawEdges, highlightEdges, mapForEdge, crossingOn, positions, routes],
   );
 
   // Auto-fit whenever the data shape changes.
@@ -711,6 +697,7 @@ function Inner({
       nodes={nodes}
       edges={edges}
       nodeTypes={nodeTypes}
+      edgeTypes={edgeTypes}
       onNodeClick={(_, n) => onSelect?.(n.id)}
       onPaneClick={() => onSelect?.("")}
       proOptions={{ hideAttribution: true }}

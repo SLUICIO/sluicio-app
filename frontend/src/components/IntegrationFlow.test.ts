@@ -8,7 +8,7 @@
 // is how this was reported.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { edgeDash, edgeLabel, edgeTitle, flowOrder, isBackEdge, layout, maxNameLines, runsBehindBox, schemaChips, schemaSpace } from "./IntegrationFlow";
+import { edgeDash, edgeLabel, edgeTitle, flowOrder, isBackEdge, layout, maxNameLines, schemaChips, schemaSpace } from "./IntegrationFlow";
 import type { FlowEdge, FlowNode } from "../api/types";
 
 describe("maxNameLines", () => {
@@ -135,32 +135,6 @@ describe("edgeDash", () => {
     expect(call).toBe("2 4");
     expect(link).not.toBe(call);
     expect(link).not.toBe(edgeDash(hop({ kind: "link" })));
-  });
-});
-
-describe("runsBehindBox", () => {
-  // The reported integration: the extractor's sidecar calls both the
-  // loader's sidecar and the loader, and the sidecar hands off to the
-  // loader, so all four sit in a row.
-  const names = ["extractor", "extractor-dapr", "loader-dapr", "loader"];
-  const nodes: FlowNode[] = names.map((service_name) => ({ service_name, trace_count: 20, error_trace_count: 0 }));
-  const e = (source: string, target: string, kind?: "link"): FlowEdge => ({ source, target, call_count: 20, error_count: 0, kind });
-  const edges = [
-    e("extractor", "extractor-dapr"),
-    e("extractor-dapr", "loader-dapr"),
-    e("extractor-dapr", "loader"),
-    e("loader-dapr", "loader", "link"),
-  ];
-  const pos = layout(nodes, edges, 60);
-
-  it("routes a call past the box it would run behind", () => {
-    expect(runsBehindBox(pos, e("extractor-dapr", "loader"), 60)).toBe(true);
-  });
-
-  it("leaves hops to the next column straight", () => {
-    expect(runsBehindBox(pos, e("extractor", "extractor-dapr"), 60)).toBe(false);
-    expect(runsBehindBox(pos, e("extractor-dapr", "loader-dapr"), 60)).toBe(false);
-    expect(runsBehindBox(pos, e("loader-dapr", "loader"), 60)).toBe(false);
   });
 });
 

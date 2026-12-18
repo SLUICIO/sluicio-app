@@ -21,6 +21,7 @@ import ReactFlow, {
 } from "reactflow";
 import "reactflow/dist/style.css";
 import { chains, related, type SchemaEdgeState, type SchemaGraph, type SchemaGraphNode } from "../lib/schemaTopology";
+import { LOOP_OFFSET, routeAround, routeKey, type Route } from "../lib/flowRoute";
 import {
   EDGE_LABEL_PX,
   NAME_LINE_H,
@@ -31,8 +32,8 @@ import {
   labelWithTitle,
   layout,
   maxNameLines,
-  runsBehindBox,
 } from "./IntegrationFlow";
+import RoutedEdge from "./RoutedEdge";
 
 export const EDGE_DASH: Record<SchemaEdgeState, string | undefined> = {
   step: undefined,
@@ -109,6 +110,7 @@ function FlowBox({ data }: NodeProps<NodeData>) {
 }
 
 const nodeTypes = { box: FlowBox };
+const edgeTypes = { routed: RoutedEdge };
 
 interface Props {
   graph: SchemaGraph;
@@ -122,10 +124,15 @@ function Inner({ graph, selected, onSelect }: Props) {
   const lines = useMemo(() => maxNameLines(graph.nodes.map((n) => n.label), canvasMeasure()), [graph]);
   const height = NODE_H - 18 + (lines - 1) * NAME_LINE_H;
 
-  const positions = useMemo(() => {
+  const { positions, routes } = useMemo(() => {
     const measure = canvasMeasure(`600 ${EDGE_LABEL_PX}px`);
     const labels = new Map(graph.edges.map((e) => [`${e.source}|${e.target}`, e.label ?? ""]));
     const all = new Map<string, { x: number; y: number }>();
+    const around = new Map<string, Route>();
+    const labelWidth = (e: { source: string; target: string }) => {
+      const text = labels.get(`${e.source}|${e.target}`) ?? "";
+      return measure ? measure(text) : text.length * EDGE_LABEL_PX * 0.6;
+    };
     let top = 0;
     for (const chain of chains(graph)) {
       // A service that sends on what it received has a line back under it.
@@ -134,19 +141,19 @@ function Inner({ graph, selected, onSelect }: Props) {
         chain.nodes.map((n) => ({ service_name: n.id, trace_count: 0, error_trace_count: 0 })),
         chain.edges.map((e) => ({ source: e.source, target: e.target, call_count: e.count, error_count: 0 })),
         height + (loops ? LOOP_ROOM : 0),
-        (e) => {
-          const text = labels.get(`${e.source}|${e.target}`) ?? "";
-          return measure ? measure(text) : text.length * EDGE_LABEL_PX * 0.6;
-        },
+        labelWidth,
       );
       let bottom = top;
-      placed.forEach((p, id) => {
-        all.set(id, { x: p.x, y: top + p.y });
-        bottom = Math.max(bottom, top + p.y + height);
+      placed.forEach((p) => {
+        p.y += top;
+        bottom = Math.max(bottom, p.y + height);
       });
+      placed.forEach((p, id) => all.set(id, p));
+      const lines = chain.edges.map((e) => ({ source: e.source, target: e.target, labelWidth: labelWidth(e) }));
+      routeAround(placed, lines, NODE_W, height).forEach((r, key) => around.set(key, r));
       top = bottom + CHAIN_GAP;
     }
-    return all;
+    return { positions: all, routes: around };
   }, [graph, height]);
 
   const about = useMemo(
@@ -162,7 +169,8 @@ function Inner({ graph, selected, onSelect }: Props) {
     draggable: false,
   }));
   const edges: Edge[] = graph.edges.map((e) => {
-    const back = isBackEdge(positions, e) || runsBehindBox(positions, e, height);
+    const route = routes.get(routeKey(e));
+    const back = !route && isBackEdge(positions, e);
     const dimmed = about !== null && !(about.has(e.source) && about.has(e.target));
     const guess = e.state === "assumed" || e.state === "confirmed";
     return {
@@ -171,8 +179,9 @@ function Inner({ graph, selected, onSelect }: Props) {
       target: e.target,
       sourceHandle: back ? "back-out" : "out",
       targetHandle: back ? "back-in" : "in",
-      type: "smoothstep",
-      ...(back ? { pathOptions: { offset: 28 } } : {}),
+      type: route ? "routed" : "smoothstep",
+      data: route,
+      ...(back ? { pathOptions: { offset: LOOP_OFFSET } } : {}),
       label: labelWithTitle(e.label, e.title),
       labelStyle: {
         fill: e.state === "assumed" ? "var(--warn-ink)" : e.state === "confirmed" ? "var(--ok-ink)" : "var(--muted)",
@@ -202,6 +211,7 @@ function Inner({ graph, selected, onSelect }: Props) {
       nodes={nodes}
       edges={edges}
       nodeTypes={nodeTypes}
+      edgeTypes={edgeTypes}
       onNodeClick={(_, n: Node<NodeData>) => onSelect(graph.nodes.find((x) => x.id === n.id) ?? null)}
       onPaneClick={() => onSelect(null)}
       proOptions={{ hideAttribution: true }}
