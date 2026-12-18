@@ -33,7 +33,8 @@ func TestDiscoveryNormalize(t *testing.T) {
 			{Key: "type", Services: []string{"orders"}, Kinds: []string{"consumer", "client"}},
 			{Key: "cloudevents.event_type", Kinds: []string{"consumer", "producer"}},
 		},
-		Aliases: map[string]string{"ordercreated": "order.created"},
+		Aliases:           map[string]string{"ordercreated": "order.created"},
+		AssumeWithinHours: 24,
 	}
 	if !reflect.DeepEqual(d, want) {
 		t.Errorf("got %+v, want %+v", d, want)
@@ -44,6 +45,8 @@ func TestDiscoveryNormalize(t *testing.T) {
 		"twice":        {Attributes: []DiscoveryAttribute{{Key: "type"}, {Key: "type"}}},
 		"unknown kind": {Attributes: []DiscoveryAttribute{{Key: "type", Kinds: []string{"queue"}}}},
 		"empty alias":  {Aliases: map[string]string{"x": " "}},
+		"no time":      {AssumeWithinHours: -1},
+		"a month":      {AssumeWithinHours: 31 * 24},
 		"long alias":   {Aliases: map[string]string{"x": strings.Repeat("y", store.MaxSchemaValueLen+1)}},
 	} {
 		if _, err := bad.Normalize(); !errors.Is(err, ErrValidation) {
@@ -100,6 +103,8 @@ type fakeDiscovery struct {
 	asked   [][]store.SchemaAttribute
 	firsts  []bool
 	failFor string
+	flows   []time.Time
+	ids     [][2]time.Time
 }
 
 func (f *fakeDiscovery) GetDiscovery(context.Context, uuid.UUID) (DiscoveryState, error) {
@@ -129,6 +134,29 @@ func (f *fakeDiscovery) SchemaValues(_ context.Context, attrs []store.SchemaAttr
 		f.asked = append(f.asked, attrs)
 	}
 	return nil, nil
+}
+
+func (f *fakeDiscovery) SchemaSpans(context.Context, []store.SchemaAttribute, time.Time, time.Time, func([]store.SchemaSpan) error) error {
+	return nil
+}
+func (f *fakeDiscovery) LinkedSchemaSpans(context.Context, []store.SchemaAttribute, []string, time.Time, time.Time) ([]store.LinkedSchemaSpan, error) {
+	return nil, nil
+}
+func (f *fakeDiscovery) SchemaIDMatches(_ context.Context, _ []store.SchemaAttribute, _ []string, from, to time.Time, _ time.Duration) ([]store.SchemaIDMatch, error) {
+	f.ids = append(f.ids, [2]time.Time{from, to})
+	return nil, nil
+}
+func (f *fakeDiscovery) RecordFlow(_ context.Context, _ uuid.UUID, _ DiscoveryState, flow *Flow, until time.Time) error {
+	f.flows = append(f.flows, flow.from)
+	f.marks[flowMark] = until
+	return nil
+}
+func (f *fakeDiscovery) UnjoinedServices(context.Context, uuid.UUID) ([]string, error) {
+	return []string{"a", "b"}, nil
+}
+func (f *fakeDiscovery) RecordIDMatches(_ context.Context, _ uuid.UUID, _ DiscoveryState, _, until time.Time, _ []store.SchemaIDMatch) error {
+	f.marks[idMark] = until
+	return nil
 }
 
 func TestPassReadsOnlyWhatArrived(t *testing.T) {
@@ -162,7 +190,15 @@ func TestPassReadsOnlyWhatArrived(t *testing.T) {
 		t.Errorf("the other slice was read after the broken one, and only its first step replaces: %v", f.firsts)
 	}
 
-	f.reads, f.firsts = nil, nil
+	// The flow is read in whole hours, so each can replace what it had.
+	if len(f.flows) != 7*24 || !f.flows[0].Equal(now.Add(-DiscoveryBackfill)) || !f.marks[flowMark].Equal(now) {
+		t.Errorf("the flow was read in %d hours from %v, up to %v", len(f.flows), f.flows[0], f.marks[flowMark])
+	}
+	if len(f.ids) != 7 {
+		t.Errorf("the ids are compared a day at a time: %v", f.ids)
+	}
+
+	f.reads, f.firsts, f.flows, f.ids = nil, nil, nil, nil
 	f.failFor = ""
 	prev := now
 	now = now.Add(5 * time.Minute)
@@ -171,6 +207,12 @@ func TestPassReadsOnlyWhatArrived(t *testing.T) {
 	}
 	if len(f.reads) != 1 || !f.reads[0][0].Equal(prev.Add(-discoveryOverlap)) {
 		t.Errorf("the next pass reads from the mark, with the overlap: %v", f.reads)
+	}
+	if want := []time.Time{prev.Add(-time.Hour), prev}; !reflect.DeepEqual(f.flows, want) {
+		t.Errorf("the hours the overlap touches are read again whole: %v, want %v", f.flows, want)
+	}
+	if len(f.ids) != 0 {
+		t.Errorf("the ids are compared once an hour: %v", f.ids)
 	}
 
 	// At the limit, only the values already followed are read.

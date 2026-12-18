@@ -9,7 +9,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import type { SchemaDiscovery, SchemaDiscoveryAttribute, SchemaDiscoveryPreview, SchemaSpanKind } from "../api/types";
-import { DIRECTION_VERB, aliasProblem, aliasRows, discoveryWire, type AliasRow } from "../lib/schemaLinks";
+import { DIRECTION_VERB, aliasProblem, aliasRows, discoveryWire, windowChoices, windowLabel, type AliasRow } from "../lib/schemaLinks";
 import { formatRelative } from "../lib/format";
 import SearchableSelect from "./SearchableSelect";
 
@@ -31,6 +31,7 @@ export default function SchemaDiscoverySettings() {
   const [loaded, setLoaded] = useState<SchemaDiscovery | null>(null);
   const [attributes, setAttributes] = useState<SchemaDiscoveryAttribute[]>([]);
   const [aliases, setAliases] = useState<AliasRow[]>([]);
+  const [within, setWithin] = useState(24);
   const [keys, setKeys] = useState<string[]>([]);
   const [services, setServices] = useState<string[]>([]);
   const [names, setNames] = useState<string[]>([]);
@@ -46,6 +47,7 @@ export default function SchemaDiscoverySettings() {
         setLoaded(r);
         setAttributes(r.attributes ?? []);
         setAliases(aliasRows(r.aliases ?? {}));
+        setWithin(r.assume_within_hours ?? 24);
       })
       .catch((e) => setError(message(e)));
 
@@ -70,11 +72,11 @@ export default function SchemaDiscoverySettings() {
       .catch(() => setNames([]));
   }, []);
 
-  const wire = useMemo(() => discoveryWire(attributes, aliases), [attributes, aliases]);
+  const wire = useMemo(() => discoveryWire(attributes, aliases, within), [attributes, aliases, within]);
   if (!loaded) return error ? <div className="alert alert--error">{error}</div> : null;
 
   const dirty =
-    JSON.stringify(wire) !== JSON.stringify(discoveryWire(loaded.attributes ?? [], aliasRows(loaded.aliases ?? {})));
+    JSON.stringify(wire) !== JSON.stringify(discoveryWire(loaded.attributes ?? [], aliasRows(loaded.aliases ?? {}), loaded.assume_within_hours ?? 24));
   const problems = attributes.map((a, i) => {
     if (!a.key.trim()) return "Pick the attribute.";
     if (attributes.findIndex((x) => x.key.trim() === a.key.trim()) !== i) return "Listed twice.";
@@ -323,6 +325,29 @@ export default function SchemaDiscoverySettings() {
       >
         Add a name
       </button>
+
+      <h3 style={{ fontSize: 14, fontWeight: 600, margin: "24px 0 4px" }}>Where the trace stops</h3>
+      <p className="muted" style={{ fontSize: 13, margin: "0 0 10px", lineHeight: 1.55 }}>
+        When one service sends a schema and another receives it without a trace between them, the{" "}
+        <Link to="/topology?view=schemas">schema topology</Link> assumes a dependency, if it was received within this
+        time. A queue needs an hour at most, a nightly batch a day.
+      </p>
+      <select
+        className="search__input"
+        value={within}
+        onChange={(e) => {
+          setWithin(Number(e.target.value));
+          touched();
+        }}
+        aria-label="Longest time between sending and receiving"
+        style={{ width: 240 }}
+      >
+        {windowChoices(within).map((h) => (
+          <option key={h} value={h}>
+            {windowLabel(h)}
+          </option>
+        ))}
+      </select>
 
       {removedKeys.length > 0 && (
         <p className="muted" style={{ fontSize: 13, margin: "16px 0 0", lineHeight: 1.55 }}>

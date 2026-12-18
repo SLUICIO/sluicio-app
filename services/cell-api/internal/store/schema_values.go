@@ -81,10 +81,13 @@ func (s *Store) SchemaValues(ctx context.Context, attrs []SchemaAttribute, slice
 	return out, rows.Err()
 }
 
-func schemaValuesSQL(attrs []SchemaAttribute, slice *IntegrationSlice, from, to time.Time) (string, []any) {
-	if len(attrs) == 0 || (slice != nil && len(slice.Services) == 0) {
-		return "", nil
-	}
+// schemaPick is the SQL that reads a span's message type: which of the
+// attributes applies to it (1-based, 0 for none), its value, and the
+// condition that skips spans with none of them. attr reads the column
+// "kind" (schemaSpanKindExpr) and value reads "attr".
+type schemaPick struct{ attr, value, has string }
+
+func pickSchema(attrs []SchemaAttribute) schemaPick {
 	literals := func(vals []string) string {
 		out := make([]string, len(vals))
 		for i, v := range vals {
@@ -113,6 +116,18 @@ func schemaValuesSQL(attrs []SchemaAttribute, slice *IntegrationSlice, from, to 
 		value = append(value, fmt.Sprintf("attr = %d", i+1), v)
 		keys = append(keys, sqlString(a.Key))
 	}
+	return schemaPick{
+		attr:  "toUInt8(multiIf(" + strings.Join(pick, ", ") + ", 0))",
+		value: "multiIf(" + strings.Join(value, ", ") + ", '')",
+		has:   "hasAny(mapKeys(SpanAttributes), [" + strings.Join(keys, ", ") + "])",
+	}
+}
+
+func schemaValuesSQL(attrs []SchemaAttribute, slice *IntegrationSlice, from, to time.Time) (string, []any) {
+	if len(attrs) == 0 || (slice != nil && len(slice.Services) == 0) {
+		return "", nil
+	}
+	pick := pickSchema(attrs)
 	args := []any{from, to}
 	narrow := ""
 	if slice != nil {
@@ -137,10 +152,10 @@ func schemaValuesSQL(attrs []SchemaAttribute, slice *IntegrationSlice, from, to 
 		    SELECT ServiceName, Timestamp,
 		           ` + schemaSpanKindExpr + ` AS kind,
 		           ` + environmentRawExprIn(SpansPrimaryMap) + ` AS env,
-		           toUInt8(multiIf(` + strings.Join(pick, ", ") + `, 0)) AS attr,
-		           multiIf(` + strings.Join(value, ", ") + `, '') AS value
+		           ` + pick.attr + ` AS attr,
+		           ` + pick.value + ` AS value
 		    FROM traces
-		    WHERE hasAny(mapKeys(SpanAttributes), [` + strings.Join(keys, ", ") + `])
+		    WHERE ` + pick.has + `
 		      AND Timestamp >= ? AND Timestamp < ?` + narrow + `
 		)
 		WHERE attr > 0 AND length(value) <= ` + fmt.Sprint(MaxSchemaValueLen) + `

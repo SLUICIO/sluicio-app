@@ -53,6 +53,9 @@ type Edge struct {
 	// confidence floor: two services that called each other once are not
 	// an integration, they are a coincidence.
 	Traces uint64
+	// Confirmed is a dependency a person confirmed although no trace shows
+	// it (#53). It joins the two whatever the counts say: there are none.
+	Confirmed bool
 }
 
 // Cluster is a proposed grouping of services.
@@ -178,7 +181,7 @@ func FindClusters(unassigned []string, edges []Edge, serviceTraces map[string]ui
 		if !candidate[e.Source] || !candidate[e.Target] {
 			continue
 		}
-		if e.Traces < opt.MinEdgeTraces {
+		if !e.Confirmed && e.Traces < opt.MinEdgeTraces {
 			continue
 		}
 		// Do these two do most of their work TOGETHER, or does one of
@@ -189,7 +192,7 @@ func FindClusters(unassigned []string, edges []Edge, serviceTraces map[string]ui
 		if t := serviceTraces[e.Target]; t > busier {
 			busier = t
 		}
-		if busier > 0 && float64(e.Traces)/float64(busier) < opt.MinOverlap {
+		if !e.Confirmed && busier > 0 && float64(e.Traces)/float64(busier) < opt.MinOverlap {
 			shared[e.Source] = true
 			shared[e.Target] = true
 			weak = append(weak, e)

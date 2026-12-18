@@ -39,6 +39,7 @@ catalog in docs/testing/protocols/).
 | `monitoring-templates` | Monitoring templates | Reusable check bundles applied per system |
 | `tags-metadata` | Tags & metadata fields | Org-defined tags, typed metadata fields; searchable (`meta:` filters) |
 | `schemas` | Schemas | Catalogue of message types with the services that send and receive them, added by hand or read from chosen span attributes, with aliases, a limit per attribute and links per integration slice |
+| `schema-topology` | Schema topology | How schemas lead to each other across services, seen in traces or assumed where a trace stops, with the reason for each assumption; a person confirms or dismisses it, and a confirmed one is drawn in the service topology and counts towards integration candidates |
 | `service-facets` | Service facets | Facet classification with manual overrides |
 | `topology` | Dependency graph & maps | Service dependency topology, visibility-filtered |
 

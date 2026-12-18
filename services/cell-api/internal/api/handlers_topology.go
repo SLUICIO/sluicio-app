@@ -126,6 +126,7 @@ func (h *Handlers) topologyGraph(w http.ResponseWriter, r *http.Request) {
 		}
 		edges = append(edges, FlowEdge{Source: e.Source, Target: e.Target, CallCount: cc, ErrorCount: ec, Kind: e.Kind})
 	}
+	edges = append(edges, h.confirmedEdges(r, edges)...)
 	httpserver.WriteJSON(w, http.StatusOK, FlowResponse{
 		Window: tr.Window(), Nodes: nodes, Edges: edges,
 		Historical: historical, HistoricalAvailable: historicalAvailable,

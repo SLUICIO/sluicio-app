@@ -279,7 +279,9 @@ type FlowEdge struct {
 	CallCount  uint64 `json:"call_count"`
 	ErrorCount uint64 `json:"error_count"`
 	// Kind is "link" for an asynchronous hand-off (a span link to
-	// another trace) and empty for an ordinary call. A queue and a
+	// another trace), "confirmed" for a dependency no trace shows and a
+	// person confirmed from the schemas on both sides (#53; no counts),
+	// and empty for an ordinary call. A queue and a
 	// function call are different facts about a dependency, and a graph
 	// that draws them identically says something false about latency,
 	// coupling and what a failure means (issue #25).
@@ -290,6 +292,8 @@ type FlowEdge struct {
 	// in (the rollups keep hours), or now if that hour is the current one. Kept for as long as the hourly rollups hold (31 days).
 	Remembered bool       `json:"remembered,omitempty"`
 	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
+	// Schemas are the message types a confirmed dependency rests on.
+	Schemas []string `json:"schemas,omitempty"`
 }
 
 // FlowSchemaRef is one schema on a service, set by hand or seen in its

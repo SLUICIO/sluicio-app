@@ -87,6 +87,19 @@ type SchemaDiscovery struct {
 	Aliases    map[string]string          `json:"aliases,omitempty"`
 	// Ignored are the names somebody deleted, which discovery leaves out.
 	Ignored []string `json:"ignored,omitempty"`
+	// AssumeWithinHours is how long after a service sent a schema another
+	// may receive it and be assumed to depend on it.
+	AssumeWithinHours int `json:"assume_within_hours,omitempty"`
+	// Dependencies are the assumed ones somebody confirmed or dismissed.
+	Dependencies []SchemaDependency `json:"dependencies,omitempty"`
+}
+
+// SchemaDependency is what a person said about one assumed dependency.
+type SchemaDependency struct {
+	Schema   string `json:"schema"` // "name@version"
+	Source   string `json:"source"`
+	Target   string `json:"target"`
+	Decision string `json:"decision"` // confirmed | dismissed
 }
 
 type SchemaDiscoveryAttribute struct {

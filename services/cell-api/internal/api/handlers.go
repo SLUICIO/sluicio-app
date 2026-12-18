@@ -1387,6 +1387,10 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/integrations/{id}/error-breakdown", h.integrationErrorBreakdown)
 	// Org-wide service topology graph (visibility-filtered inside the handler).
 	mux.HandleFunc("GET /api/v1/topology", h.topologyGraph)
+	// The same for schemas: which leads to which, and the dependencies
+	// assumed where no trace joins two services.
+	mux.HandleFunc("GET /api/v1/schema-topology", h.schemaTopology)
+	mux.HandleFunc("PUT /api/v1/schema-dependencies", h.writeOrg(h.putSchemaDependency))
 	// Metadata relationship graph: integrations ↔ metadata values + tags.
 	mux.HandleFunc("GET /api/v1/metadata-graph", h.metadataGraph)
 	// Mutations (create / rename / delete / matcher edits) require editor+

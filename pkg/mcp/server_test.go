@@ -62,7 +62,7 @@ func TestToolCatalogueCoversTheReadSurface(t *testing.T) {
 	for _, want := range []string{
 		"sluicio_list_integrations", "sluicio_get_integration",
 		"sluicio_list_services", "sluicio_list_systems", "sluicio_get_system",
-		"sluicio_system_types", "sluicio_list_schemas", "sluicio_get_schema", "sluicio_errors", "sluicio_health",
+		"sluicio_system_types", "sluicio_list_schemas", "sluicio_get_schema", "sluicio_schema_topology", "sluicio_errors", "sluicio_health",
 		"sluicio_error_report", "sluicio_alert_instances", "sluicio_digest",
 		"sluicio_metric_catalog", "sluicio_metric_series",
 		"sluicio_search_traces", "sluicio_get_trace", "sluicio_search_logs",

@@ -6,6 +6,7 @@
 package main
 
 import (
+	"bytes"
 	mrand "math/rand"
 	"reflect"
 	"testing"
@@ -59,6 +60,9 @@ func TestMessageTypes(t *testing.T) {
 		// The same type under two names, which an alias joins.
 		{"orders", orderFlowScenario, messageTypeKey, set(
 			"order-intake out OrderCreated", "order-fulfillment in order.created", "order-fulfillment out SalesOrder")},
+		{"a trace that stops", brokenTraceScenario, messageTypeKey, set(
+			"shipping-planner in shipment.planned", "shipping-planner out shipment.booked",
+			"carrier-gateway in shipment.booked", "carrier-gateway out CarrierLabel")},
 		// Another attribute, one gateway that sends several types.
 		{"edi", ediGatewayScenario, "edi.message_type", set(
 			"b2b-gateway out ORDERS", "b2b-gateway out INVOIC", "b2b-gateway out DESADV",
@@ -67,6 +71,30 @@ func TestMessageTypes(t *testing.T) {
 	} {
 		if got := messageTypes(c.scenario, c.key); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s:\n got %v\nwant %v", c.name, got, c.want)
+		}
+	}
+}
+
+// The schema topology has a dependency to assume only where no trace joins
+// the two services, with the queue and the message id to say why.
+func TestBrokenTraceIsBroken(t *testing.T) {
+	rng := mrand.New(mrand.NewSource(3))
+	for range 50 {
+		got := brokenTraceScenario(rng)
+		if len(got) != 2 || got[0].environment != got[1].environment {
+			t.Fatalf("two services in one environment: %+v", got)
+		}
+		sent, received := got[0].spans[1], got[1].spans[0]
+		if bytes.Equal(sent.TraceId, received.TraceId) || len(received.ParentSpanId) != 0 || len(received.Links) != 0 {
+			t.Fatal("a trace or a link joins the two")
+		}
+		for _, key := range []string{messageTypeKey, "messaging.destination.name", "messaging.message.id"} {
+			if v := attr(sent.Attributes, key); v == "" || v != attr(received.Attributes, key) {
+				t.Errorf("%s: %q and %q", key, v, attr(received.Attributes, key))
+			}
+		}
+		if received.StartTimeUnixNano <= sent.EndTimeUnixNano {
+			t.Error("received before it was sent")
 		}
 	}
 }

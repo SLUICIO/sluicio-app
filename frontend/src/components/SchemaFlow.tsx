@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: FSL-1.1-Apache-2.0
+//
+// SchemaFlow draws the schema topology (issue #53): schemas, and the
+// services between them. It shares its layout and its look with
+// IntegrationFlow. Solid lines are what the spans show, dashed ones a
+// dependency no trace joins.
+
+import { useEffect, useMemo } from "react";
+import ReactFlow, {
+  Background,
+  BackgroundVariant,
+  Controls,
+  Handle,
+  MarkerType,
+  Position,
+  ReactFlowProvider,
+  useReactFlow,
+  type Edge,
+  type Node,
+  type NodeProps,
+} from "reactflow";
+import "reactflow/dist/style.css";
+import { chains, related, type SchemaEdgeState, type SchemaGraph, type SchemaGraphNode } from "../lib/schemaTopology";
+import {
+  EDGE_LABEL_PX,
+  NAME_LINE_H,
+  NODE_H,
+  NODE_W,
+  canvasMeasure,
+  isBackEdge,
+  labelWithTitle,
+  layout,
+  maxNameLines,
+  runsBehindBox,
+} from "./IntegrationFlow";
+
+export const EDGE_DASH: Record<SchemaEdgeState, string | undefined> = {
+  step: undefined,
+  observed: undefined,
+  confirmed: "6 4",
+  assumed: "6 4",
+  unknown: "2 4",
+};
+// Assumed stands out from what is known by colour too: dashes alone are
+// easy to miss on a short line.
+export const EDGE_COLOR: Record<SchemaEdgeState, string> = {
+  step: "var(--ink-2)",
+  observed: "var(--ink-2)",
+  confirmed: "var(--ok)",
+  assumed: "var(--warn)",
+  unknown: "var(--muted)",
+};
+
+// Between two chains: room for a line that loops back under the upper one.
+const CHAIN_GAP = 64;
+const LOOP_ROOM = 24;
+
+interface NodeData extends SchemaGraphNode {
+  selected: boolean;
+  dimmed: boolean;
+  height: number;
+  lines: number;
+}
+
+const hidden = { opacity: 0, width: 1, height: 1, minWidth: 0, minHeight: 0, border: "none" };
+const handle = { background: "var(--border)", border: "none", width: 6, height: 6 };
+
+function FlowBox({ data }: NodeProps<NodeData>) {
+  const schema = data.kind === "schema";
+  return (
+    <div
+      style={{
+        width: NODE_W,
+        height: data.height,
+        borderRadius: schema ? 18 : 8,
+        background: schema ? "var(--primary-soft)" : "var(--surface-2)",
+        border: `${data.selected ? 2 : 1}px solid ${data.selected ? "var(--primary)" : "var(--border)"}`,
+        boxShadow: data.selected ? "0 0 0 3px color-mix(in srgb, var(--primary) 22%, transparent)" : undefined,
+        opacity: data.dimmed ? 0.3 : 1,
+        padding: "10px 14px",
+        position: "relative",
+        cursor: "pointer",
+        color: "var(--ink-2)",
+      }}
+    >
+      <div style={{ fontSize: 10, textTransform: "uppercase", letterSpacing: "0.04em", color: "var(--muted)" }}>{data.kind}</div>
+      <div
+        title={data.label}
+        style={{
+          fontSize: 14,
+          fontWeight: 600,
+          marginTop: 2,
+          lineHeight: `${NAME_LINE_H}px`,
+          overflowWrap: "anywhere",
+          display: "-webkit-box",
+          WebkitBoxOrient: "vertical",
+          WebkitLineClamp: data.lines,
+          overflow: "hidden",
+        }}
+      >
+        {data.label}
+      </div>
+      <Handle id="in" type="target" position={Position.Left} style={handle} />
+      <Handle id="out" type="source" position={Position.Right} style={handle} />
+      <Handle id="back-out" type="source" position={Position.Bottom} style={hidden} />
+      <Handle id="back-in" type="target" position={Position.Bottom} style={hidden} />
+    </div>
+  );
+}
+
+const nodeTypes = { box: FlowBox };
+
+interface Props {
+  graph: SchemaGraph;
+  selected: string | null;
+  // The node clicked, or null for the empty canvas.
+  onSelect: (node: SchemaGraphNode | null) => void;
+}
+
+function Inner({ graph, selected, onSelect }: Props) {
+  const rf = useReactFlow();
+  const lines = useMemo(() => maxNameLines(graph.nodes.map((n) => n.label), canvasMeasure()), [graph]);
+  const height = NODE_H - 18 + (lines - 1) * NAME_LINE_H;
+
+  const positions = useMemo(() => {
+    const measure = canvasMeasure(`600 ${EDGE_LABEL_PX}px`);
+    const labels = new Map(graph.edges.map((e) => [`${e.source}|${e.target}`, e.label ?? ""]));
+    const all = new Map<string, { x: number; y: number }>();
+    let top = 0;
+    for (const chain of chains(graph)) {
+      // A service that sends on what it received has a line back under it.
+      const loops = chain.edges.some((e) => chain.edges.some((x) => x.source === e.target && x.target === e.source));
+      const placed = layout(
+        chain.nodes.map((n) => ({ service_name: n.id, trace_count: 0, error_trace_count: 0 })),
+        chain.edges.map((e) => ({ source: e.source, target: e.target, call_count: e.count, error_count: 0 })),
+        height + (loops ? LOOP_ROOM : 0),
+        (e) => {
+          const text = labels.get(`${e.source}|${e.target}`) ?? "";
+          return measure ? measure(text) : text.length * EDGE_LABEL_PX * 0.6;
+        },
+      );
+      let bottom = top;
+      placed.forEach((p, id) => {
+        all.set(id, { x: p.x, y: top + p.y });
+        bottom = Math.max(bottom, top + p.y + height);
+      });
+      top = bottom + CHAIN_GAP;
+    }
+    return all;
+  }, [graph, height]);
+
+  const about = useMemo(
+    () => (selected && graph.nodes.some((n) => n.id === selected) ? related(graph, selected) : null),
+    [graph, selected],
+  );
+
+  const nodes: Node<NodeData>[] = graph.nodes.map((n) => ({
+    id: n.id,
+    type: "box",
+    position: positions.get(n.id) ?? { x: 0, y: 0 },
+    data: { ...n, height, lines, selected: n.id === selected, dimmed: about !== null && !about.has(n.id) },
+    draggable: false,
+  }));
+  const edges: Edge[] = graph.edges.map((e) => {
+    const back = isBackEdge(positions, e) || runsBehindBox(positions, e, height);
+    const dimmed = about !== null && !(about.has(e.source) && about.has(e.target));
+    const guess = e.state === "assumed" || e.state === "confirmed";
+    return {
+      id: `${e.source}|${e.target}`,
+      source: e.source,
+      target: e.target,
+      sourceHandle: back ? "back-out" : "out",
+      targetHandle: back ? "back-in" : "in",
+      type: "smoothstep",
+      ...(back ? { pathOptions: { offset: 28 } } : {}),
+      label: labelWithTitle(e.label, e.title),
+      labelStyle: {
+        fill: e.state === "assumed" ? "var(--warn-ink)" : e.state === "confirmed" ? "var(--ok-ink)" : "var(--muted)",
+        fontSize: EDGE_LABEL_PX,
+        fontWeight: guess ? 600 : 400,
+        opacity: dimmed ? 0.3 : 1,
+      },
+      labelBgStyle: { fill: "var(--surface)" },
+      labelBgPadding: [4, 2],
+      style: {
+        stroke: EDGE_COLOR[e.state],
+        strokeWidth: guess ? 1.8 : 1.4,
+        opacity: dimmed ? 0.15 : guess ? 0.9 : 0.55,
+        ...(EDGE_DASH[e.state] ? { strokeDasharray: EDGE_DASH[e.state] } : {}),
+      },
+      markerEnd: { type: MarkerType.ArrowClosed, color: EDGE_COLOR[e.state], width: 14, height: 14 },
+    };
+  });
+
+  useEffect(() => {
+    const t = window.setTimeout(() => rf.fitView({ padding: 0.15, maxZoom: 1.05 }), 0);
+    return () => window.clearTimeout(t);
+  }, [rf, graph.nodes.length, graph.edges.length]);
+
+  return (
+    <ReactFlow
+      nodes={nodes}
+      edges={edges}
+      nodeTypes={nodeTypes}
+      onNodeClick={(_, n: Node<NodeData>) => onSelect(graph.nodes.find((x) => x.id === n.id) ?? null)}
+      onPaneClick={() => onSelect(null)}
+      proOptions={{ hideAttribution: true }}
+      nodesDraggable={false}
+      nodesConnectable={false}
+      minZoom={0.1}
+      panOnScroll
+      fitView
+    >
+      <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--border)" />
+      <Controls showInteractive={false} style={{ background: "var(--surface-2)", border: "1px solid var(--border)" }} />
+    </ReactFlow>
+  );
+}
+
+export default function SchemaFlow(props: Props) {
+  return (
+    <div style={{ width: "100%", height: "100%" }}>
+      <ReactFlowProvider>
+        <Inner {...props} />
+      </ReactFlowProvider>
+    </div>
+  );
+}

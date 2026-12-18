@@ -11,6 +11,7 @@ import type {
   PayloadLinkAttribute,
   PayloadLinks,
   SchemaDiscovery,
+  SchemaTopology,
   SchemaDiscoveryConfig,
   SchemaDiscoveryPreview,
   ServiceSchemaLink,
@@ -667,6 +668,16 @@ export const api = {
       `/topology?range=${encodeURIComponent(window)}&view=${view}` +
         (historical ? "&historical=1" : ""),
     ),
+  // How schemas lead to each other, and the dependencies assumed where the
+  // trace stops. env narrows it to one environment.
+  getSchemaTopology: (window: string, env?: string) =>
+    get<SchemaTopology>(
+      `/schema-topology?range=${encodeURIComponent(window)}` +
+        (env === undefined ? "" : `&env=${encodeURIComponent(envToParam(env))}`),
+    ),
+  // decision "" leaves it to the telemetry again.
+  putSchemaDependency: (body: { schema_id: string; source: string; target: string; decision: "confirmed" | "dismissed" | "" }) =>
+    put<void>(`/schema-dependencies`, body),
   // Metadata relationship graph: integrations ↔ metadata values + tags.
   getMetadataGraph: () => get<MetaGraphResponse>(`/metadata-graph`),
   // `trace` projects one message onto the graph (issue #15): the same

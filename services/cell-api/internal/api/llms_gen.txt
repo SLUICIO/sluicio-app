@@ -405,6 +405,12 @@ Machine spec: /api/v1/openapi.json · Interactive: /api/docs · AI agents: prefe
 ## reports
 - GET /api/v1/reports/usage — List reports
 
+## schema-dependencies
+- PUT /api/v1/schema-dependencies — Update schema-dependencie
+
+## schema-topology
+- GET /api/v1/schema-topology — List schema-topology
+
 ## schemas
 - GET /api/v1/schemas — List schemas
 - GET /api/v1/schemas/{id} — Get schema

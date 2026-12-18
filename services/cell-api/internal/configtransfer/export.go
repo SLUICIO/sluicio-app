@@ -1015,7 +1015,8 @@ func exportPayloadLinks(ctx context.Context, tx pgx.Tx, org string, b *Bundle) e
 }
 
 // exportSchemaDiscovery carries which attributes name a message type, with
-// the aliases and the ignored names, when the organization has any.
+// the aliases, the ignored names and what was said about assumed
+// dependencies, when the organization has any.
 func exportSchemaDiscovery(ctx context.Context, tx pgx.Tx, org string, b *Bundle) error {
 	var d SchemaDiscovery
 	var raw []byte
@@ -1036,7 +1037,23 @@ func exportSchemaDiscovery(ctx context.Context, tx pgx.Tx, org string, b *Bundle
 	if d.Ignored, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
 		return err
 	}
-	if saved || len(d.Ignored) > 0 {
+	drows, err := tx.Query(ctx, `
+		SELECT s.name, COALESCE(s.version,''), d.source_service, d.target_service, d.decision
+		FROM schema_dependencies d JOIN schemas s ON s.id = d.schema_id
+		WHERE d.organization_id=$1 ORDER BY s.name, s.version, d.source_service, d.target_service`, org)
+	if err != nil {
+		return err
+	}
+	if d.Dependencies, err = pgx.CollectRows(drows, func(row pgx.CollectableRow) (SchemaDependency, error) {
+		var x SchemaDependency
+		var name, version string
+		err := row.Scan(&name, &version, &x.Source, &x.Target, &x.Decision)
+		x.Schema = schemaNK(name, version)
+		return x, err
+	}); err != nil {
+		return err
+	}
+	if saved || len(d.Ignored) > 0 || len(d.Dependencies) > 0 {
 		if d.Attributes == nil {
 			d.Attributes = []SchemaDiscoveryAttribute{}
 		}

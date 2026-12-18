@@ -49,6 +49,9 @@ export interface SpanInput {
   /** 32 hex chars. Give several spans the same one to make them one
    *  trace - the default is a fresh id per span, so each is its own. */
   traceId?: string;
+  /** 16 hex chars each, for a span that is a child of another. */
+  spanId?: string;
+  parentSpanId?: string;
   /** defaults to server */
   kind?: keyof typeof SPAN_KINDS;
 }
@@ -78,7 +81,8 @@ export function encodeTraceExport(
     const at = BigInt(s.atMs ?? Date.now()) * 1_000_000n;
     const parts: Uint8Array[] = [
       lenDelim(1, s.traceId ? Buffer.from(s.traceId, "hex") : crypto.randomBytes(16)), // trace_id
-      lenDelim(2, crypto.randomBytes(8)), // span_id
+      lenDelim(2, s.spanId ? Buffer.from(s.spanId, "hex") : crypto.randomBytes(8)), // span_id
+      ...(s.parentSpanId ? [lenDelim(4, Buffer.from(s.parentSpanId, "hex"))] : []), // parent_span_id
       str(5, s.name),
       uvarintField(6, SPAN_KINDS[s.kind ?? "server"]), // kind
       fixed64(7, at - 25_000_000n), // start

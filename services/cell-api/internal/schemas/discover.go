@@ -29,8 +29,22 @@ const (
 	discoveryStep = 24 * time.Hour
 )
 
-// ValueReader reads message types from the spans (store.Store.SchemaValues).
+const (
+	// flowStep is one read of the flow: the hour the figures are kept by.
+	flowStep = time.Hour
+	// maxPendingLinks bounds the messages held until what they link to has
+	// been read.
+	maxPendingLinks = 10000
+	// idInterval is how often message ids are compared. It reads what was
+	// sent a whole window back, and the answer is only evidence.
+	idInterval = time.Hour
+)
+
+// ValueReader reads message types from the spans (store.Store).
 type ValueReader interface {
+	SchemaSpans(ctx context.Context, attrs []store.SchemaAttribute, from, to time.Time, each func([]store.SchemaSpan) error) error
+	LinkedSchemaSpans(ctx context.Context, attrs []store.SchemaAttribute, traceIDs []string, from, to time.Time) ([]store.LinkedSchemaSpan, error)
+	SchemaIDMatches(ctx context.Context, attrs []store.SchemaAttribute, services []string, from, to time.Time, window time.Duration) ([]store.SchemaIDMatch, error)
 	SchemaValues(ctx context.Context, attrs []store.SchemaAttribute, slice *store.IntegrationSlice, from, to time.Time) ([]store.SchemaValue, error)
 }
 
@@ -41,6 +55,9 @@ type DiscoveryStore interface {
 	KnownValues(ctx context.Context, orgID uuid.UUID, attributes []string) (map[string][]string, error)
 	RecordSightings(ctx context.Context, orgID uuid.UUID, st DiscoveryState, rows []store.SchemaValue, until time.Time) ([]string, error)
 	RecordSliceSightings(ctx context.Context, orgID, integrationID uuid.UUID, st DiscoveryState, mark string, first bool, rows []store.SchemaValue, until time.Time) error
+	RecordFlow(ctx context.Context, orgID uuid.UUID, st DiscoveryState, f *Flow, until time.Time) error
+	UnjoinedServices(ctx context.Context, orgID uuid.UUID) ([]string, error)
+	RecordIDMatches(ctx context.Context, orgID uuid.UUID, st DiscoveryState, from, until time.Time, matches []store.SchemaIDMatch) error
 }
 
 // Slice is an integration that selects part of its members' traffic.
@@ -139,16 +156,31 @@ func (d *Discoverer) Pass(ctx context.Context) error {
 		}
 		return err
 	})
-	if err != nil || d.Slices == nil {
+	if err != nil {
 		return err
+	}
+	// After the catalogue: both point at its sightings. A read that fails
+	// must not keep the others from being done.
+	var failed error
+	for _, read := range []func() error{
+		func() error { return d.readFlow(ctx, st, marks[flowMark], now) },
+		func() error { return d.matchIDs(ctx, st, marks[idMark], now) },
+	} {
+		if err := read(); errors.Is(err, ErrDiscoveryChanged) || ctx.Err() != nil {
+			return err
+		} else if err != nil {
+			failed = errors.Join(failed, err)
+		}
+	}
+	if d.Slices == nil {
+		return failed
 	}
 	// After the catalogue, and up to the same moment: an integration's
 	// sightings are a selection of the service's.
 	slices, err := d.Slices(ctx)
 	if err != nil {
-		return err
+		return errors.Join(failed, err)
 	}
-	var failed error
 	for i := range slices {
 		sl := store.IntegrationSlice{Key: slices[i].ID.String(), Services: slices[i].Services, Groups: slices[i].Groups}
 		mark := SliceMark(slices[i].ID, store.RollupDefinition(sl.Services, sl.Groups))
@@ -165,6 +197,96 @@ func (d *Discoverer) Pass(ctx context.Context) error {
 		}
 	}
 	return failed
+}
+
+// readFlow reads which schema led to which, an hour at a time. Each hour is
+// read whole and replaces what was stored for it, so the counts stay right
+// however often the job reads back.
+func (d *Discoverer) readFlow(ctx context.Context, st DiscoveryState, mark, now time.Time) error {
+	from := mark.Add(-discoveryOverlap)
+	if oldest := now.Add(-DiscoveryBackfill); from.Before(oldest) {
+		from = oldest
+	}
+	for from = from.Truncate(flowStep); from.Before(now); from = from.Add(flowStep) {
+		to := from.Add(flowStep)
+		d.waitForPages(ctx)
+		known, err := d.stoppedValues(ctx)
+		if err != nil {
+			return err
+		}
+		attrs := st.Config.readAttributes(known)
+		flow := NewFlow(from, to, st.Config.NameFor)
+		follow := func() error {
+			traces := flow.LinkedTraces()
+			if len(traces) == 0 {
+				return nil
+			}
+			spans, err := d.CH.LinkedSchemaSpans(ctx, attrs, traces, from.Add(-st.Config.Window()), to)
+			if err != nil {
+				return err
+			}
+			flow.ResolveLinks(spans)
+			return nil
+		}
+		err = d.CH.SchemaSpans(ctx, attrs, from, to, func(trace []store.SchemaSpan) error {
+			flow.AddTrace(trace)
+			if len(flow.pending) >= maxPendingLinks {
+				return follow()
+			}
+			return nil
+		})
+		if err == nil {
+			err = follow()
+		}
+		if err != nil {
+			return err
+		}
+		if to.After(now) {
+			to = now
+		}
+		if err := d.Store.RecordFlow(ctx, d.Org, st, flow, to); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// matchIDs looks for message ids on both sides of the services no trace
+// joins.
+func (d *Discoverer) matchIDs(ctx context.Context, st DiscoveryState, mark, now time.Time) error {
+	if now.Sub(mark) < idInterval {
+		return nil
+	}
+	services, err := d.Store.UnjoinedServices(ctx, d.Org)
+	if err != nil {
+		return err
+	}
+	from := mark.Add(-discoveryOverlap)
+	if oldest := now.Add(-DiscoveryBackfill); from.Before(oldest) {
+		from = oldest
+	}
+	for from = from.Truncate(time.Hour); from.Before(now); {
+		to := from.Add(discoveryStep)
+		if to.After(now) {
+			to = now
+		}
+		var matches []store.SchemaIDMatch
+		if len(services) > 0 {
+			d.waitForPages(ctx)
+			known, err := d.stoppedValues(ctx)
+			if err != nil {
+				return err
+			}
+			if matches, err = d.CH.SchemaIDMatches(ctx, st.Config.readAttributes(known), services, from, to, st.Config.Window()); err != nil {
+				return err
+			}
+		}
+		if err := d.Store.RecordIDMatches(ctx, d.Org, st, from, to, matches); err != nil {
+			return err
+		}
+		from = to
+	}
+	return nil
 }
 
 // read walks from the mark to now in steps and hands each step's rows to

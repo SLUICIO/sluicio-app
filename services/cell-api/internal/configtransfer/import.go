@@ -1309,7 +1309,7 @@ func (r *resolver) importPayloadLinks(links *[]PayloadLink) func() error {
 
 // importSchemaDiscovery replaces the organization's setting with the
 // bundle's, validated as a save from the settings page is, and adds the
-// bundle's ignored names. The caller applies it to the catalogue after the
+// bundle's ignored names and answers about dependencies. The caller applies it to the catalogue after the
 // commit (schemas.Store.ReapplyDiscovery).
 func (r *resolver) importSchemaDiscovery(d *SchemaDiscovery) func() error {
 	return func() error {
@@ -1318,7 +1318,7 @@ func (r *resolver) importSchemaDiscovery(d *SchemaDiscovery) func() error {
 		if d == nil {
 			return nil
 		}
-		in := schemas.Discovery{Aliases: d.Aliases}
+		in := schemas.Discovery{Aliases: d.Aliases, AssumeWithinHours: d.AssumeWithinHours}
 		for _, a := range d.Attributes {
 			in.Attributes = append(in.Attributes, schemas.DiscoveryAttribute{Key: a.Key, Services: a.Services, Kinds: a.Kinds})
 		}
@@ -1339,6 +1339,23 @@ func (r *resolver) importSchemaDiscovery(d *SchemaDiscovery) func() error {
 		for _, name := range d.Ignored {
 			if _, err := r.tx.Exec(r.ctx, `
 				INSERT INTO schema_ignored_names (organization_id, name) VALUES ($1, $2) ON CONFLICT DO NOTHING`, r.org, name); err != nil {
+				return err
+			}
+		}
+		for _, x := range d.Dependencies {
+			if x.Source == "" || x.Target == "" || (x.Decision != schemas.DependencyConfirmed && x.Decision != schemas.DependencyDismissed) {
+				return &ValidationError{Msg: fmt.Sprintf("schema_discovery: the dependency on %q needs two services and confirmed or dismissed", x.Schema)}
+			}
+			sid, err := r.schema(x.Schema)
+			if err != nil {
+				return err
+			}
+			if _, err := r.tx.Exec(r.ctx, `
+				INSERT INTO schema_dependencies (organization_id, schema_id, source_service, target_service, decision, decided_by)
+				VALUES ($1, $2, $3, $4, $5, 'configuration import')
+				ON CONFLICT (organization_id, schema_id, source_service, target_service)
+				DO UPDATE SET decision = EXCLUDED.decision, decided_by = EXCLUDED.decided_by, decided_at = now()`,
+				r.org, sid, x.Source, x.Target, x.Decision); err != nil {
 				return err
 			}
 		}

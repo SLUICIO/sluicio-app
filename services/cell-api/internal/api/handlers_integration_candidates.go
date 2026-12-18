@@ -13,6 +13,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,6 +22,7 @@ import (
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/api/middleware"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/integrations"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/proposals"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/schemas"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/store"
 )
 
@@ -37,6 +39,9 @@ type IntegrationCandidate struct {
 	// the evidence for the grouping existing at all. A reviewer gets the
 	// number rather than a bare list of names.
 	Traces uint64 `json:"internal_traces"`
+	// Confirmed are the dependencies inside the group that no trace shows
+	// and a person confirmed, with the schemas they rest on (#53).
+	Confirmed []schemas.ConfirmedDependency `json:"confirmed_dependencies,omitempty"`
 	// DedupKey lets a caller check whether this grouping is already
 	// waiting in the inbox before filing it again.
 	DedupKey string `json:"dedup_key"`
@@ -168,11 +173,25 @@ func (h *Handlers) integrationCandidates(w http.ResponseWriter, r *http.Request)
 		edges = append(edges, proposals.Edge{Source: e.Source, Target: e.Target, Traces: e.TraceCount})
 	}
 
+	// A dependency somebody confirmed in the schema topology is a reason to
+	// group two services although no trace joins them.
+	confirmed := h.confirmedDependencies(r)
+	for _, d := range confirmed {
+		edges = append(edges, proposals.Edge{Source: d.Source, Target: d.Target, Confirmed: true})
+	}
+
 	opt := proposals.DefaultClusterOptions()
 	toAPI := func(cs []proposals.Cluster) []IntegrationCandidate {
 		out := make([]IntegrationCandidate, 0, len(cs))
 		for _, c := range cs {
+			var inside []schemas.ConfirmedDependency
+			for _, d := range confirmed {
+				if slices.Contains(c.Services, d.Source) && slices.Contains(c.Services, d.Target) {
+					inside = append(inside, d)
+				}
+			}
 			out = append(out, IntegrationCandidate{
+				Confirmed:      inside,
 				Services:       c.Services,
 				SharedServices: c.SharedServices,
 				Traces:         c.InternalTraces,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 import { describe, expect, it } from "vitest";
 import type { Schema } from "../api/types";
-import { aliasProblem, aliasRows, describeLink, discoveryWire, filterSchemas } from "./schemaLinks";
+import { aliasProblem, aliasRows, describeLink, discoveryWire, filterSchemas, windowChoices, windowLabel } from "./schemaLinks";
 
 const schema = (name: string, extra: Partial<Schema> = {}): Schema => ({
   id: name, name, kind: "schema", version: "", description: "", format: "", content: "", ...extra,
@@ -43,12 +43,17 @@ describe("filterSchemas", () => {
 
 describe("the discovery setting", () => {
   it("is sent the way the server keeps it, so an unchanged form is not dirty", () => {
-    const config = { attributes: [{ key: "type", kinds: ["consumer" as const] }], aliases: { b: "X", ordercreated: "order.created" } };
-    expect(discoveryWire(config.attributes, aliasRows(config.aliases))).toEqual(config);
-    expect(discoveryWire([{ key: " type ", services: [], kinds: ["producer"] }], [{ value: " OrderCreated ", name: " order.created " }])).toEqual({
+    const config = { attributes: [{ key: "type", kinds: ["consumer" as const] }], aliases: { b: "X", ordercreated: "order.created" }, assume_within_hours: 24 };
+    expect(discoveryWire(config.attributes, aliasRows(config.aliases), 24)).toEqual(config);
+    expect(discoveryWire([{ key: " type ", services: [], kinds: ["producer"] }], [{ value: " OrderCreated ", name: " order.created " }], 6)).toEqual({
       attributes: [{ key: "type", kinds: ["producer"] }],
       aliases: { ordercreated: "order.created" },
+      assume_within_hours: 6,
     });
+  });
+  it("offers a time set through the API that is not one of the choices", () => {
+    expect(windowChoices(48)).toEqual([1, 6, 24, 48, 72, 168]);
+    expect([1, 24, 48, 168].map(windowLabel)).toEqual(["1 hour", "24 hours", "2 days", "7 days"]);
   });
   it("refuses half a name and the same value twice", () => {
     const rows = [{ value: "OrderCreated", name: "order.created" }, { value: "ordercreated ", name: "x" }, { value: "a", name: "" }];

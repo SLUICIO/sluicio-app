@@ -60,8 +60,21 @@ export function aliasProblem(rows: AliasRow[], i: number): string | null {
   return null;
 }
 
-export function discoveryWire(attributes: SchemaDiscoveryConfig["attributes"], aliases: AliasRow[]): SchemaDiscoveryConfig {
+// The times offered between sending and receiving, in hours. A value set
+// through the API that is not one of them is kept as a choice.
+export const windowChoices = (current: number): number[] =>
+  [...new Set([1, 6, 24, 72, 168, current])].sort((a, b) => a - b);
+
+export const windowLabel = (hours: number): string =>
+  hours === 1 ? "1 hour" : hours > 24 && hours % 24 === 0 ? `${hours / 24} days` : `${hours} hours`;
+
+export function discoveryWire(
+  attributes: SchemaDiscoveryConfig["attributes"],
+  aliases: AliasRow[],
+  assumeWithinHours: number,
+): SchemaDiscoveryConfig {
   return {
+    assume_within_hours: assumeWithinHours,
     attributes: attributes.map((a) => ({
       key: a.key.trim(),
       ...(a.services?.length ? { services: a.services } : {}),

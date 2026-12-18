@@ -3,14 +3,26 @@
 // Schemas from telemetry (issue #52): an admin names the span attribute
 // that carries a message's type, and the schema appears in the catalogue
 // with the service that sends it. A deleted one stays away until it is
-// brought back.
+// brought back. Where a trace stops and the schema turns up in another
+// service, the topology assumes a dependency that a person answers (#53).
 //
 // The setting is the organization's, so what was there is put back.
+import crypto from "node:crypto";
 import { test, expect } from "@playwright/test";
 import { logIn } from "./fixtures";
 import { encodeTraceExport } from "./otlp";
 
 const INGEST = process.env.E2E_INGEST_URL || "http://localhost:4318";
+
+// Both change that one setting, so never at the same time.
+test.describe.configure({ mode: "serial" });
+
+// What the setting is, without what it reports.
+const setting = (s: { attributes?: unknown; aliases?: unknown; assume_within_hours?: number }) => ({
+  attributes: s.attributes ?? [],
+  aliases: s.aliases ?? {},
+  assume_within_hours: s.assume_within_hours,
+});
 
 test("a message type in the telemetry becomes a schema", async ({ page, request }) => {
   test.setTimeout(180_000); // the catalogue and the job each run on a timer
@@ -70,6 +82,76 @@ test("a message type in the telemetry becomes a schema", async ({ page, request 
       .poll(async () => (await (await api.get(`/api/v1/schemas?q=${type}`)).json()).schemas.length, { timeout: 60_000 })
       .toBe(1);
   } finally {
-    await api.put("/api/v1/settings/schema-discovery", { data: { attributes: before.attributes, aliases: before.aliases } });
+    await api.put("/api/v1/settings/schema-discovery", { data: setting(before) });
+  }
+});
+
+test("a trace that stops leaves a dependency to confirm", async ({ page, request }) => {
+  test.setTimeout(180_000);
+  const run = Date.now().toString(36);
+  const [planner, gateway, tester] = [`e2e-plan-${run}`, `e2e-gate-${run}`, `e2e-tester-${run}`];
+  const key = `e2e.${run}.type`;
+  const [planned, booked] = [`planned.${run}`, `booked.${run}`];
+  const queue = { "messaging.destination.name": `booked-${run}` };
+  const send = async (service: string, env: string, spans: Parameters<typeof encodeTraceExport>[1]) => {
+    const resp = await request.post(`${INGEST}/v1/traces`, {
+      headers: { "Content-Type": "application/x-protobuf" },
+      data: encodeTraceExport(service, spans, { "deployment.environment.name": env }),
+    });
+    expect(resp.ok(), `ingest: ${resp.status()}`).toBeTruthy();
+  };
+  const traceId = crypto.randomBytes(16).toString("hex");
+  const root = crypto.randomBytes(8).toString("hex");
+  const at = Date.now();
+  await send(planner, "production", [
+    { name: "planned process", kind: "consumer", traceId, spanId: root, atMs: at - 4000, attrs: { [key]: planned } },
+    { name: "booked publish", kind: "producer", traceId, parentSpanId: root, atMs: at - 3000, attrs: { [key]: booked, ...queue } },
+  ]);
+  // The same schema in a trace of its own, in production and in test.
+  await send(gateway, "production", [{ name: "booked process", kind: "consumer", atMs: at - 1000, attrs: { [key]: booked, ...queue } }]);
+  await send(tester, "test", [{ name: "booked process", kind: "consumer", atMs: at - 1000, attrs: { [key]: booked, ...queue } }]);
+
+  await logIn(page);
+  const api = page.request;
+  const before = await (await api.get("/api/v1/settings/schema-discovery")).json();
+  for (const service of [planner, gateway, tester]) {
+    await expect
+      .poll(async () => (await (await api.get("/api/v1/services?range=1h")).text()).includes(service), { timeout: 60_000 })
+      .toBeTruthy();
+  }
+
+  try {
+    const saved = await api.put("/api/v1/settings/schema-discovery", {
+      data: { attributes: [...(before.attributes ?? []), { key, kinds: ["consumer", "producer"] }], aliases: before.aliases ?? {} },
+    });
+    expect(saved.ok(), await saved.text()).toBeTruthy();
+    const topology = async (query = "") => (await api.get(`/api/v1/schema-topology?range=24h${query}`)).json();
+    await expect
+      .poll(async () => (await topology()).dependencies.filter((d: { source: string }) => d.source === planner).length, { timeout: 90_000 })
+      .toBe(1);
+    const found = await topology();
+    const id = found.schemas.find((s: { name: string }) => s.name === booked).id;
+    expect(found.steps.filter((s: { service: string }) => s.service === planner)).toMatchObject([{ to_schema_id: id, count: 1 }]);
+    // Test and production are never joined, and one environment is one.
+    expect(found.dependencies.filter((d: { target: string }) => d.target === tester)).toEqual([]);
+    expect((await topology("&env=test")).dependencies.filter((d: { source: string }) => d.source === planner)).toEqual([]);
+
+    await page.goto(`/topology?view=schemas&schema=${id}`);
+    const card = page.getByTestId("schema-dependency").filter({ hasText: planner });
+    await expect(card).toContainText("Assumed");
+    await expect(card).toContainText("No trace joins them");
+    await card.getByRole("button", { name: `Confirm: ${planner} to ${gateway}` }).click();
+    await expect(card).toContainText("Confirmed");
+    // Confirmed, it belongs in the service topology too.
+    const edges = (await (await api.get("/api/v1/topology?range=1h")).json()).edges as { source: string; target: string; kind?: string }[];
+    expect(edges.filter((e) => e.source === planner)).toMatchObject([{ target: gateway, kind: "confirmed" }]);
+
+    await card.getByRole("button", { name: /^Take back/ }).click();
+    await expect(card).toContainText("Assumed");
+    await card.getByRole("button", { name: /^Dismiss/ }).click();
+    await expect(card).toContainText("Dismissed");
+    expect((await topology()).dependencies.filter((d: { source: string }) => d.source === planner)).toEqual([]);
+  } finally {
+    await api.put("/api/v1/settings/schema-discovery", { data: setting(before) });
   }
 });

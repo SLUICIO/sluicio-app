@@ -110,6 +110,21 @@ func TestARealRelationshipDoesJoin(t *testing.T) {
 	}
 }
 
+// A dependency a person confirmed has no traces behind it: that is why
+// somebody had to say it.
+func TestAConfirmedDependencyJoins(t *testing.T) {
+	services := []string{"orders", "billing"}
+	busy := map[string]uint64{"orders": 5000, "billing": 5000}
+	e := Edge{Source: "orders", Target: "billing"}
+	if got := FindClusters(services, []Edge{e}, busy, DefaultClusterOptions()); len(got) != 0 {
+		t.Errorf("without a confirmation: %+v", got)
+	}
+	e.Confirmed = true
+	if got := FindClusters(services, []Edge{e}, busy, DefaultClusterOptions()); len(got) != 1 || len(got[0].Services) != 2 {
+		t.Errorf("confirmed: %+v", got)
+	}
+}
+
 func TestAssignedServicesAreNotPulledIn(t *testing.T) {
 	// A service already in an integration is not evidence about services
 	// that are not, and including it would propose overlapping

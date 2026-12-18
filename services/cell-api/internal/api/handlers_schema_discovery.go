@@ -41,13 +41,14 @@ func (h *Handlers) getSchemaDiscovery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{
-		"attributes":  st.Config.Attributes,
-		"aliases":     st.Config.Aliases,
-		"stopped":     st.Stopped,
-		"last_run_at": st.LastRunAt,
-		"ignored":     ignored,
-		"limit":       schemas.DiscoveryLimit,
-		"span_kinds":  store.SchemaSpanKinds,
+		"attributes":          st.Config.Attributes,
+		"aliases":             st.Config.Aliases,
+		"assume_within_hours": int(st.Config.Window().Hours()),
+		"stopped":             st.Stopped,
+		"last_run_at":         st.LastRunAt,
+		"ignored":             ignored,
+		"limit":               schemas.DiscoveryLimit,
+		"span_kinds":          store.SchemaSpanKinds,
 	})
 }
 
@@ -88,10 +89,10 @@ func (h *Handlers) putSchemaDiscovery(w http.ResponseWriter, r *http.Request) {
 		keys = append(keys, a.Key)
 	}
 	h.recordAudit(r, "schema_discovery.updated", "schema_discovery", middleware.OrgID(r).String(), map[string]any{
-		"attributes": keys, "aliases": len(d.Aliases), "created": len(change.Created), "removed": len(change.Removed),
+		"attributes": keys, "aliases": len(d.Aliases), "assume_within_hours": d.AssumeWithinHours, "created": len(change.Created), "removed": len(change.Removed),
 	})
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{
-		"attributes": d.Attributes, "aliases": d.Aliases, "created": change.Created, "removed": change.Removed,
+		"attributes": d.Attributes, "aliases": d.Aliases, "assume_within_hours": d.AssumeWithinHours, "created": change.Created, "removed": change.Removed,
 	})
 }
 

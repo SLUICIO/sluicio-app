@@ -60,13 +60,13 @@ interface Props {
   traceStates?: Record<string, TraceNodeState>;
 }
 
-const NODE_W = 180;
-const NODE_H = 76; // base height (no schema chips), one line of name
+export const NODE_W = 180;
+export const NODE_H = 76; // base height (no schema chips), one line of name
 const NODE_H_SCHEMA = 122; // taller so a row of in/out chips fits
 // A second line of service name, when one is needed. 14px semibold at
 // this width; the line box is 18px and the node grows by exactly that
 // rather than by a guess with air in it.
-const NAME_LINE_H = 18;
+export const NAME_LINE_H = 18;
 // How many lines a name may take before it is cut. Two covers every
 // real name we have seen; a third would push the counts out of a node
 // that has to stay small enough to see the flow through.
@@ -81,7 +81,7 @@ const COL_GAP = 80;
 // arrowhead on one of them, so a label never runs under a box.
 const LABEL_CLEARANCE = 2 * 4 + 2 * 18;
 // The size of an edge label's text.
-const EDGE_LABEL_PX = 11;
+export const EDGE_LABEL_PX = 11;
 const ROW_GAP = 28;
 
 // ── Custom node ─────────────────────────────────────────────────────
@@ -321,10 +321,11 @@ const HIDDEN_HANDLE = { opacity: 0, width: 1, height: 1, minWidth: 0, minHeight:
 // line would claim a tightness that is not there. A remembered hop is
 // dotted (and fainter): the shape is real, but nothing crossed it in the
 // window on screen. A remembered hand-off keeps its dashes between the
-// dots, so it still reads as a hand-off.
+// dots, so it still reads as a hand-off. A dependency a person confirmed
+// where no trace shows it is dashed too, and labelled.
 export function edgeDash(e: FlowEdge): string | undefined {
   if (e.remembered) return e.kind === "link" ? "6 3 2 3" : "2 4";
-  return e.kind === "link" ? "6 4" : undefined;
+  return e.kind ? "6 4" : undefined;
 }
 
 // edgeLabel prefers the bridging map name (the data transformation on
@@ -333,13 +334,18 @@ export function edgeDash(e: FlowEdge): string | undefined {
 // dotted line allows (edgeTitle has the rest).
 export function edgeLabel(e: FlowEdge, mapName?: string): string | undefined {
   if (mapName) return `⇄ ${mapName}`;
+  if (e.kind === "confirmed") return "Confirmed";
   if (e.remembered) return e.last_seen_at ? formatRelative(e.last_seen_at) : undefined;
   return e.call_count > 1 ? formatNumber(e.call_count) : undefined;
 }
 
 // edgeTitle is the tooltip of a remembered hop's label: the time it was
-// last seen in full, and why the line is dotted.
+// last seen in full, and why the line is dotted. For a confirmed
+// dependency, what it rests on.
 export function edgeTitle(e: FlowEdge): string | undefined {
+  if (e.kind === "confirmed") {
+    return `${e.source} sends ${(e.schemas ?? []).join(", ")} and ${e.target} receives it. No trace joins them; somebody confirmed the dependency in the schema topology.`;
+  }
   if (!e.remembered || !e.last_seen_at) return undefined;
   return `Last seen ${formatDateTime(e.last_seen_at)}. Nothing crossed it in the time range shown.`;
 }
@@ -752,7 +758,7 @@ function estimateWidth(s: string): number {
 // canvasMeasure measures text in the page's font at the given weight and
 // size (the node name's by default), or returns undefined where there is
 // no 2D canvas.
-function canvasMeasure(font = "600 14px"): ((s: string) => number) | undefined {
+export function canvasMeasure(font = "600 14px"): ((s: string) => number) | undefined {
   try {
     const ctx = document.createElement("canvas").getContext("2d");
     if (!ctx) return undefined;
@@ -766,7 +772,7 @@ function canvasMeasure(font = "600 14px"): ((s: string) => number) | undefined {
 // labelWithTitle gives an edge label a tooltip. React Flow draws the label
 // inside an SVG <text>, where a <title> child is the tooltip and does not
 // count towards the width the label's background is sized to.
-function labelWithTitle(text: string | undefined, title: string | undefined): ReactNode {
+export function labelWithTitle(text: string | undefined, title: string | undefined): ReactNode {
   if (!text || !title) return text;
   return (
     <>

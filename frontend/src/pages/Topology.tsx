@@ -6,27 +6,31 @@
 //   - Systems:      drill-down tree, system → member services.
 //   - Metadata:     drill-down tree, field → value → integration → services,
 //                   filtered by attribute.
+//   - Schemas:      how messages move from schema to schema across services,
+//                   also where the trace stops (SchemaTopologyView).
 // Services uses IntegrationFlow + the time window; the others use ExpandableTree
 // (expand/collapse). Backends: GET /api/v1/topology, /integrations, /systems,
 // /metadata-graph.
 
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import type { FlowResponse, Integration, MetaGraphResponse, ServiceStatus, System } from "../api/types";
 import ExpandableTree, { type TreeNode } from "../components/ExpandableTree";
 import IntegrationFlow from "../components/IntegrationFlow";
+import SchemaTopologyView from "../components/SchemaTopologyView";
 import SearchableSelect from "../components/SearchableSelect";
 import TimeWindowPicker from "../components/TimeWindowPicker";
 import { usePageTitle } from "../lib/usePageTitle";
 import { useTimeWindow } from "../lib/useTimeWindow";
 
-type Perspective = "services" | "integrations" | "systems" | "metadata";
+type Perspective = "services" | "integrations" | "systems" | "metadata" | "schemas";
 const PERSPECTIVES: { key: Perspective; label: string }[] = [
   { key: "services", label: "Services" },
   { key: "integrations", label: "Integrations" },
   { key: "systems", label: "Systems" },
   { key: "metadata", label: "Metadata" },
+  { key: "schemas", label: "Schemas" },
 ];
 
 const errText = (e: unknown) => String((e as Error)?.message ?? e);
@@ -110,7 +114,20 @@ export default function Topology() {
   usePageTitle("Topology");
   const navigate = useNavigate();
   const [range] = useTimeWindow();
-  const [perspective, setPerspective] = useState<Perspective>("services");
+  // The view is in the address, so other pages can link to one.
+  const [params, setParams] = useSearchParams();
+  const perspective = PERSPECTIVES.find((p) => p.key === params.get("view"))?.key ?? "services";
+  const setPerspective = (p: Perspective) =>
+    setParams(
+      (cur) => {
+        const next = new URLSearchParams(cur);
+        if (p === "services") next.delete("view");
+        else next.set("view", p);
+        next.delete("schema");
+        return next;
+      },
+      { replace: true },
+    );
 
   const [flow, setFlow] = useState<FlowResponse | null>(null);
   const [integrations, setIntegrations] = useState<Integration[] | null>(null);
@@ -128,6 +145,7 @@ export default function Topology() {
   }, [range, perspective]);
 
   useEffect(() => {
+    if (perspective === "schemas") return; // reads for itself
     let live = true;
     setLoading(true);
     setError(null);
@@ -208,7 +226,9 @@ export default function Topology() {
         <div>
           <h1 className="page__title" style={{ margin: 0 }}>Topology</h1>
           <p className="page__subtitle" style={{ margin: "2px 0 0" }}>
-            Relationships across your cell — by service, integration, system, or metadata. Expand a node to drill in.
+            {perspective === "schemas"
+              ? "How messages move from schema to schema across services, also where the trace stops."
+              : "Relationships across your cell: by service, integration, system, metadata or schema. Expand a node to drill in."}
           </p>
         </div>
         <span style={{ flex: 1 }} />
@@ -241,7 +261,7 @@ export default function Topology() {
           <div style={{ minWidth: 220 }}>
             <SearchableSelect value={field} onChange={setField} options={fieldOptions} labelFor={fieldLabel} placeholder="Group by attribute…" align="right" />
           </div>
-        ) : (
+        ) : perspective === "schemas" ? null : (
           <TimeWindowPicker />
         )}
       </div>
@@ -267,6 +287,9 @@ export default function Topology() {
       )}
       {error && <div className="alert alert--error" role="alert" style={{ marginBottom: 8 }}>{error}</div>}
 
+      {perspective === "schemas" ? (
+        <SchemaTopologyView />
+      ) : (
       <div style={{ flex: 1, minHeight: 480, border: "1px solid var(--border)", borderRadius: 8, overflow: "hidden" }}>
         {loading && !flow && !integrations && !systems && !meta ? (
           <div className="muted" style={{ padding: 24 }}>Loading…</div>
@@ -289,6 +312,7 @@ export default function Topology() {
           <ExpandableTree roots={metadataRoots} onOpen={openNode} />
         )}
       </div>
+      )}
     </div>
   );
 }

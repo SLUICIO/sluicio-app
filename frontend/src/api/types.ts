@@ -411,6 +411,9 @@ export interface SchemaDiscoveryConfig {
   attributes: SchemaDiscoveryAttribute[];
   // A value as sent, in lower case, to the schema's name.
   aliases: Record<string, string>;
+  // How long after one service sent a schema another may receive it and be
+  // assumed to depend on it (issue #53). 24 when left out.
+  assume_within_hours?: number;
 }
 
 export interface SchemaDiscovery extends SchemaDiscoveryConfig {
@@ -419,6 +422,59 @@ export interface SchemaDiscovery extends SchemaDiscoveryConfig {
   last_run_at?: string;
   ignored?: { name: string; created_at: string }[];
   limit: number;
+}
+
+// ── Schema topology (issue #53) ─────────────────────────────────────────
+
+export type SchemaDependencyState = "observed" | "assumed" | "confirmed" | "dismissed";
+
+export interface TopologySchema {
+  id: string;
+  name: string;
+  version?: string;
+  senders: string[];
+  receivers: string[];
+  handlers?: string[];
+  // Several senders and several receivers, and nothing tells which of them
+  // belong together.
+  unresolved?: boolean;
+}
+
+// A service that sent one schema while handling another.
+export interface SchemaStep {
+  from_schema_id: string;
+  to_schema_id: string;
+  service: string;
+  count: number;
+  last_seen_at: string;
+}
+
+// A service that receives what another sends.
+export interface SchemaDependency {
+  schema_id: string;
+  source: string;
+  target: string;
+  state: SchemaDependencyState;
+  joined: number;
+  sent: number;
+  received: number;
+  environments?: string[];
+  evidence?: string[];
+  reason: string;
+  last_seen_at?: string;
+  decided_by?: string;
+  decided_at?: string;
+}
+
+export interface SchemaTopology {
+  enabled: boolean;
+  schemas: TopologySchema[];
+  steps: SchemaStep[];
+  dependencies: SchemaDependency[];
+  dismissed: SchemaDependency[];
+  environments: string[];
+  // By schema id.
+  integrations: Record<string, { id: string; slug: string; name: string }[]>;
 }
 
 export interface SchemaDiscoveryPreview {
@@ -644,8 +700,12 @@ export interface FlowEdge {
   /** "link" when the dependency is an asynchronous hand-off (a span
    *  link to another trace) rather than a call. A queue and a function
    *  call are different facts about a dependency; drawing them the same
-   *  says something false about latency and coupling. */
-  kind?: "link";
+   *  says something false about latency and coupling. "confirmed" is a
+   *  dependency no trace shows and a person confirmed in the schema
+   *  topology (issue #53); it has no counts. */
+  kind?: "link" | "confirmed";
+  /** The message types a confirmed dependency rests on. */
+  schemas?: string[];
   /** A call or hand-off the integration's rules selected in an earlier hour but not
    *  in the window on screen: part of its shape, with no counts.
    *  last_seen_at is the end of the last hour it was made in (or now,

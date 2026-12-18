@@ -502,6 +502,24 @@ func buildTools(s *Server) []tool {
 				}
 				return s.get("/api/v1/schemas/"+url.PathEscape(id), nil)
 			}},
+		{Name: "sluicio_schema_topology", Output: schemaTopologyOut, Description: "How messages move from schema to schema across services, also where the trace stops. steps: a service sent one schema while handling another, shown by the spans. dependencies: a service receives what another sends, each with a state and a reason. observed means a trace joins the two. assumed means no trace does and the evidence suggests it (same schema, same environment, received after it was sent, often the same queue or message id): present it as an assumption, never as a fact. confirmed means a person agreed. schemas marked unresolved have several senders and receivers and nothing to tell them apart. Use it when sluicio_get_trace ends at a service and you need to know where the message went next.", Schema: objSchema(map[string]any{
+			"window":      strProp("Time window, e.g. 24h, 7d, 30d. Default 7d; the figures are kept for 31 days."),
+			"environment": strProp("Only this environment, e.g. production. Omit for all."),
+			"service":     strProp("Only the steps and dependencies of this service."),
+		}),
+			Call: func(a map[string]any) (string, error) {
+				q := url.Values{}
+				if v := argStr(a, "window"); v != "" {
+					q.Set("range", v)
+				}
+				if v := argStr(a, "environment"); v != "" {
+					q.Set("env", v)
+				}
+				if v := argStr(a, "service"); v != "" {
+					q.Set("service", v)
+				}
+				return s.get("/api/v1/schema-topology", q)
+			}},
 		{Name: "sluicio_errors", Output: errorsOut, Description: "The 'in trouble' feed — integrations and systems with failing health checks + open errors, for triage.", Schema: objSchema(map[string]any{"window": strProp("Time window, e.g. 1h, 24h, 7d. Default 24h.")}),
 			Call: func(a map[string]any) (string, error) { return s.get("/api/v1/errors", rangeArg(a, "24h")) }},
 		{Name: "sluicio_health", Output: unhealthyOut, Description: "What's unhealthy and WHY. Integrations and systems that are unhealthy or in error right now, each GROUPED with the failing health checks (rule, severity, since when) and error services that explain it — e.g. 'INT002 is unhealthy because HTTP 5xx rate is critical on order-api'. Use this over sluicio_errors when you want the reason per entity, not a flat list. Current-state: firing checks aren't windowed; the window scopes only the error/traffic portion.", Schema: objSchema(map[string]any{"window": strProp("Time window for the error/traffic portion, e.g. 1h, 24h, 7d. Default 24h.")}),

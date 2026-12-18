@@ -75,6 +75,7 @@ var demoScenarios = []scenarioFactory{
 	shipmentFlowScenario,
 	ftpFanoutScenario,
 	ediGatewayScenario,
+	brokenTraceScenario,
 }
 
 type serviceSpec struct {

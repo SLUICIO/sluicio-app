@@ -131,6 +131,22 @@ var schemaUsageItem = map[string]any{
 	"last_seen_at":  strOut("Last seen (RFC3339)."),
 }
 
+var schemaDependencyItem = map[string]any{
+	"schema_id":    strOut("The schema."),
+	"source":       strOut("The service that sends it."),
+	"target":       strOut("The service that receives it."),
+	"state":        strOut("observed (a trace joins them) | assumed (no trace does) | confirmed (assumed, and a person agreed) | dismissed."),
+	"joined":       intOut("Messages a trace followed across."),
+	"sent":         intOut("Times the source sent it, for one no trace joins."),
+	"received":     intOut("Times the target received it, for one no trace joins."),
+	"environments": strArr("The environments it was seen in."),
+	"evidence":     strArr("Beyond the same schema in the right order: same_destination, same_id, only_pair, volume."),
+	"reason":       strOut("Why it is there, in a sentence to quote."),
+	"last_seen_at": strOut("Last received (RFC3339)."),
+	"decided_by":   strOut("Who confirmed or dismissed it."),
+	"decided_at":   strOut("When (RFC3339)."),
+}
+
 var schemaItem = map[string]any{
 	"id":               strOut("Schema id (uuid), pass to sluicio_get_schema."),
 	"name":             strOut("The message type."),
@@ -285,6 +301,22 @@ var (
 		"schema": objOf("The schema, with its body.", schemaItem),
 		"usage":  arrOf("The services that use it.", schemaUsageItem),
 	}, "schema")
+
+	schemaTopologyOut = outSchema(map[string]any{
+		"enabled": boolOut("Schemas are read from telemetry. When false, there is nothing to show until an administrator picks the attribute that names the message type."),
+		"schemas": arrOf("The schemas seen, with the services on each.", map[string]any{
+			"id": strOut("Schema id (uuid), pass to sluicio_get_schema."), "name": strOut("The message type."), "version": strOut("Version, when the catalogue keeps several."),
+			"senders": strArr("Services that sent it."), "receivers": strArr("Services that received it."), "handlers": strArr("Services that worked with it; the span said neither."),
+			"unresolved": boolOut("Several services send it and several receive it, and nothing tells which belong together."),
+		}),
+		"steps": arrOf("A service that sent one schema while handling another.", map[string]any{
+			"from_schema_id": strOut("The schema it received."), "to_schema_id": strOut("The schema it sent."), "service": strOut("The service."),
+			"count": intOut("Times in the window."), "last_seen_at": strOut("Last time (RFC3339)."),
+		}),
+		"dependencies": arrOf("A service that receives what another sends.", schemaDependencyItem),
+		"dismissed":    arrOf("Assumed ones a person said are wrong. Do not suggest them again.", schemaDependencyItem),
+		"environments": strArr("The environments it was seen in; an empty string is telemetry without one."),
+	}, "enabled", "schemas", "steps", "dependencies")
 
 	getSystemOut = outSchema(map[string]any{
 		"system": objOf("The system entity.", map[string]any{
@@ -640,7 +672,10 @@ var integrationCandidatesOut = outSchema(map[string]any{
 	"candidates": arrOf("Groups of services that call each other and belong to no integration.", map[string]any{
 		"services":        strArr("The service names in this group, sorted."),
 		"internal_traces": intOut("Traces observed on hops INSIDE the group. This is the evidence the grouping exists; cite it in a rationale."),
-		"dedup_key":       strOut("Matches what a create proposal for this grouping would use, so you can check sluicio_list_proposals before filing."),
+		"confirmed_dependencies": arrOf("Dependencies in the group that no trace shows and a person confirmed in the schema topology. Evidence in their own right when internal_traces is 0.", map[string]any{
+			"source": strOut("The service that sends."), "target": strOut("The service that receives."), "schemas": strArr("The message types between them."),
+		}),
+		"dedup_key": strOut("Matches what a create proposal for this grouping would use, so you can check sluicio_list_proposals before filing."),
 	}),
 	"unassigned_services": intOut("How many services belong to no integration at all. Lets you tell 'nothing to suggest' from 'nothing left to assign'."),
 	"skipped_oversized": arrOf("Groupings too large to be useful, usually a hub service chaining unrelated flows together. Reported so a cap does not read as 'nothing else to find'.", map[string]any{

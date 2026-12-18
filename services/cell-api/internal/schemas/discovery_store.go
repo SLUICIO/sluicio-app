@@ -23,7 +23,16 @@ import (
 const (
 	discoveryMark   = "schemas"
 	sliceMarkPrefix = "schema_slice:"
+	// The topology's: which schema led to which, and the id matches.
+	flowMark = "schema_flow"
+	idMark   = "schema_ids"
 )
+
+// ownMarks are all of them, given the organization, sliceMarkPrefix and
+// wholeMarks.
+const ownMarks = `organization_id = $1 AND (pass LIKE $2 || '%' OR pass = ANY($3))`
+
+var wholeMarks = []string{discoveryMark, flowMark, idMark}
 
 // ErrDiscoveryChanged says the setting was saved while the job was reading
 // with the previous one; what it read is dropped and read again.
@@ -183,6 +192,7 @@ func applyDiscovery(ctx context.Context, tx pgx.Tx, orgID uuid.UUID, d Discovery
 		return change, err
 	}
 	cat := &catalogue{tx: tx, org: orgID}
+	moved := map[uuid.UUID]uuid.UUID{}
 	for _, v := range values {
 		id, created, err := cat.schemaFor(ctx, d.NameFor(v.value), v.attribute)
 		if err != nil {
@@ -195,9 +205,23 @@ func applyDiscovery(ctx context.Context, tx pgx.Tx, orgID uuid.UUID, d Discovery
 		case id == uuid.Nil: // ignored, or no room
 			_, err = tx.Exec(ctx, `DELETE FROM schema_sightings WHERE organization_id = $1 AND attribute = $2 AND value = $3`, orgID, v.attribute, v.value)
 		case id != v.schemaID:
+			moved[v.schemaID] = id
 			_, err = tx.Exec(ctx, `UPDATE schema_sightings SET schema_id = $4 WHERE organization_id = $1 AND attribute = $2 AND value = $3`, orgID, v.attribute, v.value, id)
 		}
 		if err != nil {
+			return change, err
+		}
+	}
+
+	// What somebody said about a dependency follows a schema that became
+	// part of another, or a dismissed one would come back under its name.
+	for from, to := range moved {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO schema_dependencies (organization_id, schema_id, source_service, target_service, decision, decided_by, decided_at)
+			SELECT organization_id, $2, source_service, target_service, decision, decided_by, decided_at
+			FROM schema_dependencies
+			WHERE schema_id = $1 AND NOT EXISTS (SELECT 1 FROM schema_sightings x WHERE x.schema_id = $1)
+			ON CONFLICT DO NOTHING`, from, to); err != nil {
 			return change, err
 		}
 	}
@@ -237,8 +261,7 @@ func applyDiscovery(ctx context.Context, tx pgx.Tx, orgID uuid.UUID, d Discovery
 	// Read the backfill window again: the setting may now cover spans the
 	// previous one did not.
 	_, err = tx.Exec(ctx, `
-		DELETE FROM background_watermarks
-		WHERE organization_id = $1 AND (pass = $2 OR pass LIKE $3 || '%')`, orgID, discoveryMark, sliceMarkPrefix)
+		DELETE FROM background_watermarks WHERE `+ownMarks, orgID, sliceMarkPrefix, wholeMarks)
 	return change, err
 }
 
@@ -492,8 +515,7 @@ func saveMark(ctx context.Context, tx pgx.Tx, orgID uuid.UUID, pass string, unti
 // DiscoveryMarks returns how far the job has read, by mark.
 func (s *Store) DiscoveryMarks(ctx context.Context, orgID uuid.UUID) (map[string]time.Time, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT pass, read_until FROM background_watermarks
-		WHERE organization_id = $1 AND (pass = $2 OR pass LIKE $3 || '%')`, orgID, discoveryMark, sliceMarkPrefix)
+		SELECT pass, read_until FROM background_watermarks WHERE `+ownMarks, orgID, sliceMarkPrefix, wholeMarks)
 	if err != nil {
 		return nil, fmt.Errorf("schema discovery marks: %w", err)
 	}
@@ -565,8 +587,7 @@ func (s *Store) Unignore(ctx context.Context, orgID uuid.UUID, name string) erro
 			return ErrNotFound
 		}
 		_, err = tx.Exec(ctx, `
-			DELETE FROM background_watermarks
-			WHERE organization_id = $1 AND (pass = $2 OR pass LIKE $3 || '%')`, orgID, discoveryMark, sliceMarkPrefix)
+			DELETE FROM background_watermarks WHERE `+ownMarks, orgID, sliceMarkPrefix, wholeMarks)
 		return err
 	})
 }

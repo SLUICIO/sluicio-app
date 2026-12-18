@@ -121,5 +121,12 @@
 - **Also check by hand:** two spellings joined by a name; an attribute with more than 200 values stops and says so; an integration that follows part of a service shows only that part's schemas in its flow.
 - **Automation:** yes, `e2e/tests/schemas.spec.ts`; the rest in `internal/schemas` integration tests.
 
+### Case 18 - Schema topology
+- **Surface:** Topology → Schemas, and "Where the trace stops" under Settings → System → Schemas. **Endpoints:** `GET /api/v1/schema-topology`, `PUT /api/v1/schema-dependencies`
+- **Steps:** With `message.type` chosen, run `seed-traces -estate full` → open Topology → Schemas → read the assumed line from `shipment.booked` to `carrier-gateway` → Confirm → open the Services view → Take back → Dismiss → Bring back.
+- **Expected:** `shipment.planned` becomes `shipment.booked` in `shipping-planner` on a solid line with a count; the line into `carrier-gateway` is dashed and says what it rests on. Confirmed, it is also dashed in the Services view. Dismissed, it stays away until it is brought back. Production and test are never joined.
+- **Also check by hand:** a viewer sees the reasons but no buttons; somebody who may only see one of the two services sees neither the other nor the dependency; a shorter time between sending and receiving removes an assumption that took longer.
+- **Automation:** yes, `e2e/tests/schemas.spec.ts`, `topology_test.go`, `topology_integration_test.go` and `schemaTopology.test.ts`.
+
 ## Notes
 - EE gates: notification profiles, long retention (>14d), MFA-required policy, audit log. Verify Community builds hide/deny these and EE builds expose them.

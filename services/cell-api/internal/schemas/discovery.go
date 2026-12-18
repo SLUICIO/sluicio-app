@@ -60,13 +60,38 @@ type Discovery struct {
 	Attributes []DiscoveryAttribute `json:"attributes"`
 	// Aliases map a value as sent, in lower case, onto a schema's name.
 	Aliases map[string]string `json:"aliases"`
+	// AssumeWithinHours is how long after one service sent a schema another
+	// may receive it and still be assumed to depend on it (#53). A queue
+	// needs seconds and a nightly batch a day.
+	AssumeWithinHours int `json:"assume_within_hours,omitempty"`
+}
+
+// DefaultAssumeWithinHours covers a nightly batch; MaxAssumeWithinHours is
+// the longest the setting takes.
+const (
+	DefaultAssumeWithinHours = 24
+	MaxAssumeWithinHours     = 7 * 24
+)
+
+// Window is AssumeWithinHours as a duration, with the default filled in.
+func (d Discovery) Window() time.Duration {
+	if d.AssumeWithinHours == 0 {
+		return DefaultAssumeWithinHours * time.Hour
+	}
+	return time.Duration(d.AssumeWithinHours) * time.Hour
 }
 
 var discoveryKeyRe = regexp.MustCompile(`^[A-Za-z0-9_.\-/:]{1,128}$`)
 
 // Normalize trims and validates the setting.
 func (d Discovery) Normalize() (Discovery, error) {
-	out := Discovery{Attributes: []DiscoveryAttribute{}, Aliases: map[string]string{}}
+	out := Discovery{Attributes: []DiscoveryAttribute{}, Aliases: map[string]string{}, AssumeWithinHours: d.AssumeWithinHours}
+	if out.AssumeWithinHours == 0 {
+		out.AssumeWithinHours = DefaultAssumeWithinHours
+	}
+	if out.AssumeWithinHours < 1 || out.AssumeWithinHours > MaxAssumeWithinHours {
+		return out, fmt.Errorf("%w: the time between sending and receiving is between 1 and %d hours", ErrValidation, MaxAssumeWithinHours)
+	}
 	if len(d.Attributes) > maxDiscoveryAttributes {
 		return out, fmt.Errorf("%w: at most %d attributes", ErrValidation, maxDiscoveryAttributes)
 	}
