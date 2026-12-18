@@ -305,8 +305,12 @@ type FlowSchemaRef struct {
 	SchemaID  string `json:"schema_id"`
 	Name      string `json:"name"`
 	Direction string `json:"direction"` // "in" | "out" | "handles"
-	// Observed says the telemetry shows it, not only a person.
+	Version   string `json:"version,omitempty"`
+	Format    string `json:"format,omitempty"`
+	// Observed says the telemetry shows it, not only a person; Manual that
+	// a person set it. Both can hold.
 	Observed bool `json:"observed,omitempty"`
+	Manual   bool `json:"manual,omitempty"`
 }
 
 // FlowMap is one transformation (Maps catalogue) relevant to this

@@ -8,7 +8,7 @@
 // is how this was reported.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { edgeDash, edgeLabel, edgeTitle, isBackEdge, layout, maxNameLines, runsBehindBox } from "./IntegrationFlow";
+import { edgeDash, edgeLabel, edgeTitle, flowOrder, isBackEdge, layout, maxNameLines, runsBehindBox, schemaChips, schemaSpace } from "./IntegrationFlow";
 import type { FlowEdge, FlowNode } from "../api/types";
 
 describe("maxNameLines", () => {
@@ -182,5 +182,36 @@ describe("layout: room for edge labels", () => {
     const pos = layout(nodes, edges, 76, (e) => (e.source === "a" ? 95 : 30));
     expect(gap(pos, "a", "b")).toBeGreaterThanOrEqual(usual + 95 - 36);
     expect(gap(pos, "b", "c")).toBe(usual);
+  });
+});
+
+describe("schemas in the flow", () => {
+  const hop: FlowEdge = { source: "shop", target: "warehouse", call_count: 12, error_count: 0 };
+
+  it("names what crosses a hop before the count", () => {
+    expect(edgeLabel(hop, undefined, ["OrderPlaced 1.0"])).toBe("OrderPlaced 1.0 · 12");
+    expect(edgeLabel({ ...hop, call_count: 1 }, undefined, ["OrderPlaced"])).toBe("OrderPlaced");
+    expect(edgeLabel(hop, undefined, ["A", "B", "C"])).toBe("A +2 · 12");
+    expect(edgeLabel(hop, "orders-to-erp", ["OrderPlaced"])).toBe("⇄ orders-to-erp");
+    expect(edgeTitle(hop, ["A", "B"])).toBe("shop sends A, B to warehouse.");
+  });
+
+  it("cuts a long name on the line, not in the tooltip", () => {
+    const long = "com.example.commerce.orders.OrderPlacedEvent";
+    expect(edgeLabel(hop, undefined, [long])!.length).toBeLessThan(40);
+    expect(edgeTitle(hop, [long])).toContain(long);
+  });
+
+  it("gives every chip a line of its own, up to four", () => {
+    expect(schemaSpace([])).toBe(0);
+    expect(schemaSpace([0, 0])).toBe(0);
+    expect(schemaSpace([1, 2])).toBeGreaterThan(schemaSpace([1, 1]));
+    expect(schemaSpace([9])).toBe(schemaSpace([4]));
+    expect([schemaChips(2), schemaChips(4), schemaChips(5)]).toEqual([2, 4, 3]);
+  });
+
+  it("lists the services the way the flow reads", () => {
+    const n = (service_name: string) => ({ service_name, trace_count: 1, error_trace_count: 0 });
+    expect(flowOrder([n("warehouse"), n("shop")], [hop])).toEqual(["shop", "warehouse"]);
   });
 });

@@ -10,7 +10,7 @@ import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import SearchableSelect from "./SearchableSelect";
 import type { Schema, SchemaDirection, ServiceSchemaLink } from "../api/types";
-import { describeLink } from "../lib/schemaLinks";
+import { describeLink, schemaLabel as label } from "../lib/schemaLinks";
 
 const ROWS: { direction: SchemaDirection; label: string }[] = [
   { direction: "in", label: "In" },
@@ -23,8 +23,6 @@ interface Props {
   onSave: (next: { in_schema_ids: string[]; out_schema_ids: string[] }) => Promise<void>;
   title?: string;
 }
-
-const label = (s: { name: string; version?: string }) => (s.version ? `${s.name} ${s.version}` : s.name);
 
 export default function ServiceSchemasPanel({ schemas, onSave, title = "Schemas" }: Props) {
   const [editing, setEditing] = useState(false);

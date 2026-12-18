@@ -720,8 +720,11 @@ export interface FlowEdge {
 export interface FlowSchemaRef {
   schema_id: string;
   name: string;
+  version?: string;
+  format?: string;
   direction: SchemaDirection;
   observed?: boolean;
+  manual?: boolean;
 }
 
 // FlowMap — a transformation relevant to the integration (its input or

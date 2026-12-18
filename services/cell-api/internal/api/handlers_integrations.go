@@ -950,8 +950,11 @@ func (h *Handlers) integrationFlow(w http.ResponseWriter, r *http.Request) {
 			serviceSchemas[service] = append(serviceSchemas[service], FlowSchemaRef{
 				SchemaID:  l.SchemaID.String(),
 				Name:      l.Name,
+				Version:   l.Version,
+				Format:    l.Format,
 				Direction: string(l.Direction),
 				Observed:  l.Observed,
+				Manual:    l.Manual,
 			})
 			relevantSchemaIDs[l.SchemaID.String()] = struct{}{}
 		}

@@ -16,7 +16,8 @@ import { useCanOpenServices } from "../lib/useNavigationReach";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import ErrorBreakdown from "../components/ErrorBreakdown";
-import IntegrationFlow from "../components/IntegrationFlow";
+import IntegrationFlow, { flowOrder } from "../components/IntegrationFlow";
+import IntegrationSchemas from "../components/IntegrationSchemas";
 import IntegrationServicesGuide from "../components/IntegrationServicesGuide";
 import ServiceInspector from "../components/ServiceInspector";
 import type {
@@ -501,6 +502,9 @@ export default function IntegrationDetailPage() {
                       </div>
                     )}
                   </section>
+                )}
+                {canOpenServices && flow?.service_schemas && (
+                  <IntegrationSchemas services={flowOrder(flow.nodes, flow.edges)} schemas={flow.service_schemas} />
                 )}
               </div>
 

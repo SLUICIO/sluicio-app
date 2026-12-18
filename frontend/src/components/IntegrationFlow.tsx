@@ -12,7 +12,7 @@
 // health checks is firing, with an "unhealthy" badge. Raw trace errors don't
 // colour nodes or edges — they're visible on the Errors page, not here.
 
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import ReactFlow, {
   Background,
   BackgroundVariant,
@@ -36,6 +36,7 @@ import type {
   TraceNodeState,
 } from "../api/types";
 import { formatDateTime, formatNumber, formatRelative } from "../lib/format";
+import { crossing, schemaLabel } from "../lib/schemaLinks";
 import { traceNodeVisual } from "../lib/traceNodeVisual";
 
 interface Props {
@@ -62,7 +63,10 @@ interface Props {
 
 export const NODE_W = 180;
 export const NODE_H = 76; // base height (no schema chips), one line of name
-const NODE_H_SCHEMA = 122; // taller so a row of in/out chips fits
+// What a node grows by for its schemas: one chip to a line, so a service's
+// In and Out read as a list and none is cut off at the bottom edge.
+const SCHEMA_LINE_H = 21;
+const MAX_SCHEMA_LINES = 4;
 // A second line of service name, when one is needed. 14px semibold at
 // this width; the line box is 18px and the node grows by exactly that
 // rather than by a guess with air in it.
@@ -97,14 +101,14 @@ interface ServiceNodeData {
   traceState?: TraceNodeState;
 }
 
-// SchemaChip: one schema pill on a service node. "in" is a downstream
-// arrow (data arriving), "out" an upstream arrow (data leaving), and a
-// muted dot is a schema the service handles without the span saying which.
-// Color-coded so the direction reads at a glance.
+// SchemaChip: one schema pill on a service node, with its direction in
+// words: an arrow alone left the reader to work out whose point of view it
+// took. A muted dot is a schema the service handles without the span
+// saying which.
 function SchemaChip({ s }: { s: FlowSchemaRef }) {
   const look = {
-    in: { word: "incoming", mark: "↓", color: "var(--primary)" },
-    out: { word: "outgoing", mark: "↑", color: "var(--ok)" },
+    in: { word: "incoming", mark: "In", color: "var(--primary-ink)" },
+    out: { word: "outgoing", mark: "Out", color: "var(--ok-ink)" },
     handles: { word: "handled", mark: "•", color: "var(--muted)" },
   }[s.direction];
   return (
@@ -124,7 +128,7 @@ function SchemaChip({ s }: { s: FlowSchemaRef }) {
         color: "var(--ink-2)",
       }}
     >
-      <span aria-hidden style={{ color: look.color }}>
+      <span style={{ color: look.color, fontWeight: 600 }}>
         {look.mark}
       </span>
       <span
@@ -150,6 +154,16 @@ const TRACE_TONE_INK: Record<string, string> = {
   err: "var(--err-ink)",
   next: "var(--warn-ink)",
   idle: "var(--muted)",
+};
+
+// schemaChips is how many of a service's schemas its node names: all of
+// them, or one fewer than the lines it has, the last one counting the rest.
+export const schemaChips = (n: number): number => (n > MAX_SCHEMA_LINES ? MAX_SCHEMA_LINES - 1 : n);
+
+// schemaSpace is the height the chips add to every node.
+export const schemaSpace = (perService: number[]): number => {
+  const lines = Math.min(Math.max(0, ...perService), MAX_SCHEMA_LINES);
+  return lines === 0 ? 0 : 8 + lines * SCHEMA_LINE_H;
 };
 
 function ServiceNode({ data, selected }: NodeProps<ServiceNodeData>) {
@@ -255,19 +269,18 @@ function ServiceNode({ data, selected }: NodeProps<ServiceNodeData>) {
         <div
           style={{
             display: "flex",
-            flexWrap: "wrap",
+            flexDirection: "column",
+            alignItems: "flex-start",
             gap: 3,
             marginTop: 6,
-            maxHeight: 38,
-            overflow: "hidden",
           }}
         >
-          {schemas.slice(0, 4).map((s) => (
+          {schemas.slice(0, schemaChips(schemas.length)).map((s) => (
             <SchemaChip key={`${s.schema_id}-${s.direction}`} s={s} />
           ))}
-          {schemas.length > 4 && (
+          {schemas.length > MAX_SCHEMA_LINES && (
             <span style={{ fontSize: 10, color: "var(--muted)" }}>
-              +{schemas.length - 4}
+              +{schemas.length - schemaChips(schemas.length)} more
             </span>
           )}
         </div>
@@ -329,25 +342,40 @@ export function edgeDash(e: FlowEdge): string | undefined {
 }
 
 // edgeLabel prefers the bridging map name (the data transformation on
-// the hop), then the call count; a remembered call has no count in the
-// window, so it says when it was last made instead, as briefly as the
-// dotted line allows (edgeTitle has the rest).
-export function edgeLabel(e: FlowEdge, mapName?: string): string | undefined {
+// the hop). Otherwise it names the schema that crosses, when one service
+// sends what the other receives, and then the call count; a remembered
+// call has no count in the window, so it says when it was last made
+// instead, as briefly as the dotted line allows (edgeTitle has the rest).
+export function edgeLabel(e: FlowEdge, mapName?: string, schemas: string[] = []): string | undefined {
   if (mapName) return `⇄ ${mapName}`;
   if (e.kind === "confirmed") return "Confirmed";
-  if (e.remembered) return e.last_seen_at ? formatRelative(e.last_seen_at) : undefined;
-  return e.call_count > 1 ? formatNumber(e.call_count) : undefined;
+  const schema = schemas.length > 0 ? cut(schemas[0]) + (schemas.length > 1 ? ` +${schemas.length - 1}` : "") : undefined;
+  const traffic = e.remembered
+    ? e.last_seen_at
+      ? formatRelative(e.last_seen_at)
+      : undefined
+    : e.call_count > 1
+      ? formatNumber(e.call_count)
+      : undefined;
+  return [schema, traffic].filter(Boolean).join(" · ") || undefined;
 }
+
+// A long type name would push the two services a screen apart.
+const cut = (name: string) => (name.length > 28 ? `${name.slice(0, 27)}…` : name);
 
 // edgeTitle is the tooltip of a remembered hop's label: the time it was
 // last seen in full, and why the line is dotted. For a confirmed
 // dependency, what it rests on.
-export function edgeTitle(e: FlowEdge): string | undefined {
+export function edgeTitle(e: FlowEdge, schemas: string[] = []): string | undefined {
   if (e.kind === "confirmed") {
     return `${e.source} sends ${(e.schemas ?? []).join(", ")} and ${e.target} receives it. No trace joins them; somebody confirmed the dependency in the schema topology.`;
   }
-  if (!e.remembered || !e.last_seen_at) return undefined;
-  return `Last seen ${formatDateTime(e.last_seen_at)}. Nothing crossed it in the time range shown.`;
+  const sends = schemas.length > 0 ? `${e.source} sends ${schemas.join(", ")} to ${e.target}.` : undefined;
+  const seen =
+    e.remembered && e.last_seen_at
+      ? `Last seen ${formatDateTime(e.last_seen_at)}. Nothing crossed it in the time range shown.`
+      : undefined;
+  return [sends, seen].filter(Boolean).join(" ") || undefined;
 }
 
 // isBackEdge says whether a hop runs to a service the layout placed in
@@ -383,6 +411,12 @@ export function runsBehindBox(
     if (name !== e.source && name !== e.target && p.x > s.x && p.x < t.x && onRow(p.y)) return true;
   }
   return false;
+}
+
+// flowOrder is the services as the flow reads, left to right and then down,
+// for a list shown beside it.
+export function flowOrder(nodes: FlowNode[], edges: FlowEdge[]): string[] {
+  return [...layout(nodes, edges, NODE_H)].sort(([, a], [, b]) => a.x - b.x || a.y - b.y).map(([name]) => name);
 }
 
 // ── Layout ──────────────────────────────────────────────────────────
@@ -503,8 +537,8 @@ function Inner({
 
   // Taller nodes only when at least one member service has schemas, so
   // the graph stays compact when there's no data-shape overlay.
-  const hasSchemas = useMemo(
-    () => Object.values(serviceSchemas ?? {}).some((arr) => arr.length > 0),
+  const schemaH = useMemo(
+    () => schemaSpace(Object.values(serviceSchemas ?? {}).map((arr) => arr.length)),
     [serviceSchemas],
   );
   // The tallest name in the flow decides the height of every node: a
@@ -526,7 +560,7 @@ function Inner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [rawNodes, fontsReady],
   );
-  const nodeH = (hasSchemas ? NODE_H_SCHEMA : NODE_H) + (nameLines - 1) * NAME_LINE_H;
+  const nodeH = NODE_H + schemaH + (nameLines - 1) * NAME_LINE_H;
 
   // Per-service produced ("out") / consumed ("in") schema name sets, so
   // a hop A→B can be labeled with a map whose from-schema A produces and
@@ -564,6 +598,12 @@ function Inner({
     return byEdge;
   }, [maps, rawEdges, outBySvc, inBySvc]);
 
+  const crossingOn = useCallback(
+    (e: Pick<FlowEdge, "source" | "target">) =>
+      crossing(serviceSchemas ?? {}, e.source, e.target).map(schemaLabel),
+    [serviceSchemas],
+  );
+
   // Labels are measured in their own font, again once the web font has
   // loaded, so the columns open exactly as wide as the labels need.
   const positions = useMemo(() => {
@@ -571,14 +611,14 @@ function Inner({
     const bold = canvasMeasure(`600 ${EDGE_LABEL_PX}px`);
     const labelWidth = (e: FlowEdge) => {
       const mapName = mapForEdge.get(`${e.source}|${e.target}`);
-      const text = edgeLabel(e, mapName);
+      const text = edgeLabel(e, mapName, crossingOn(e));
       if (!text) return 0;
       const measure = mapName ? bold : regular;
       return measure ? measure(text) : text.length * EDGE_LABEL_PX * 0.6;
     };
     return layout(rawNodes, rawEdges, nodeH, labelWidth);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rawNodes, rawEdges, nodeH, mapForEdge, fontsReady]);
+  }, [rawNodes, rawEdges, nodeH, mapForEdge, crossingOn, fontsReady]);
 
   const nodes: Node<ServiceNodeData>[] = useMemo(
     () =>
@@ -627,7 +667,7 @@ function Inner({
           // them.
           ...(back ? { pathOptions: { offset: 28 } } : {}),
           animated: isPath,
-          label: labelWithTitle(edgeLabel(e, mapName), mapName ? undefined : edgeTitle(e)),
+          label: labelWithTitle(edgeLabel(e, mapName, crossingOn(e)), mapName ? undefined : edgeTitle(e, crossingOn(e))),
           labelStyle: {
             fill: mapName ? "var(--primary-ink)" : "var(--muted)",
             fontSize: EDGE_LABEL_PX,
@@ -657,7 +697,7 @@ function Inner({
           },
         };
       }),
-    [rawEdges, highlightEdges, mapForEdge, positions, nodeH],
+    [rawEdges, highlightEdges, mapForEdge, crossingOn, positions, nodeH],
   );
 
   // Auto-fit whenever the data shape changes.

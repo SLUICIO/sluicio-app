@@ -3,7 +3,7 @@
 // How a schema and a service belong together, in words, and the filter of
 // the Schemas page. A link is set by a person, seen in telemetry, or both.
 
-import type { Schema, SchemaDiscoveryConfig, SchemaDirection, SchemaLink } from "../api/types";
+import type { FlowSchemaRef, Schema, SchemaDiscoveryConfig, SchemaDirection, SchemaLink } from "../api/types";
 import { formatRelative } from "./format";
 
 export const SCHEMA_DIRECTIONS: SchemaDirection[] = ["in", "out", "handles"];
@@ -12,6 +12,25 @@ export const DIRECTION_VERB: Record<SchemaDirection, string> = {
   in: "receives",
   out: "sends",
   handles: "handles",
+};
+
+export const schemaLabel = (s: { name: string; version?: string }): string =>
+  s.version ? `${s.name} ${s.version}` : s.name;
+
+// crossing is what one service sends and another receives. The schema
+// itself is compared, not its name: two versions are two shapes.
+export const crossing = (by: Record<string, FlowSchemaRef[]>, source: string, target: string): FlowSchemaRef[] =>
+  (by[source] ?? []).filter(
+    (s) => s.direction === "out" && (by[target] ?? []).some((t) => t.direction === "in" && t.schema_id === s.schema_id),
+  );
+
+// otherEnd is the services on the other end of a schema: who receives what
+// this one sends, or sends what it receives.
+export const otherEnd = (by: Record<string, FlowSchemaRef[]>, service: string, s: FlowSchemaRef): string[] => {
+  const want = { in: "out", out: "in", handles: "" }[s.direction];
+  return Object.keys(by)
+    .filter((o) => o !== service && by[o].some((t) => t.direction === want && t.schema_id === s.schema_id))
+    .sort();
 };
 
 export function describeLink(l: SchemaLink): string {
