@@ -1,0 +1,52 @@
+# MySQL 8.4, a source and its replica, as the Collector's mysql receiver
+# reads them (contrib 0.157), with the optional metrics connection.count,
+# connection.errors, max_used_connections, query.count, query.slow.count,
+# replica.time_behind_source, replica.sql_delay and table.size on.
+# Provoked: 26 sessions against max_connections=20, three updates waiting 11 s
+# for a locked row, a query over long_query_time, and a replica stopped by a
+# duplicate key. While its SQL thread was stopped, time_behind_source was not
+# sent at all and sql_delay stayed 0.
+#
+# metric <process> <name> <type> <label,keys>
+# value <process> <name> <label> <a value it had on a point above zero>
+metric server mysql.buffer_pool.data_pages updowncounter mysql.instance.endpoint,status
+metric server mysql.buffer_pool.limit updowncounter mysql.instance.endpoint
+metric server mysql.buffer_pool.operations counter mysql.instance.endpoint,operation
+metric server mysql.buffer_pool.page_flushes counter mysql.instance.endpoint
+metric server mysql.buffer_pool.pages updowncounter kind,mysql.instance.endpoint
+metric server mysql.buffer_pool.usage updowncounter mysql.instance.endpoint,status
+metric server mysql.connection.count counter mysql.instance.endpoint
+metric server mysql.connection.errors counter error,mysql.instance.endpoint
+metric server mysql.double_writes counter kind,mysql.instance.endpoint
+metric server mysql.handlers counter kind,mysql.instance.endpoint
+metric server mysql.index.io.wait.count counter index,mysql.instance.endpoint,operation,schema,table
+metric server mysql.index.io.wait.time counter index,mysql.instance.endpoint,operation,schema,table
+metric server mysql.locks counter kind,mysql.instance.endpoint
+metric server mysql.log_operations counter mysql.instance.endpoint,operation
+metric server mysql.max_used_connections updowncounter mysql.instance.endpoint
+metric server mysql.mysqlx_connections counter mysql.instance.endpoint,status
+metric server mysql.opened_resources counter kind,mysql.instance.endpoint
+metric server mysql.operations counter mysql.instance.endpoint,operation
+metric server mysql.page_operations counter mysql.instance.endpoint,operation
+metric server mysql.prepared_statements counter command,mysql.instance.endpoint
+metric server mysql.query.count counter mysql.instance.endpoint
+metric server mysql.query.slow.count counter mysql.instance.endpoint
+metric server mysql.replica.sql_delay updowncounter mysql.instance.endpoint
+metric server mysql.replica.time_behind_source updowncounter mysql.instance.endpoint
+metric server mysql.row_locks counter kind,mysql.instance.endpoint
+metric server mysql.row_operations counter mysql.instance.endpoint,operation
+metric server mysql.sorts counter kind,mysql.instance.endpoint
+metric server mysql.table.io.wait.count counter mysql.instance.endpoint,operation,schema,table
+metric server mysql.table.io.wait.time counter mysql.instance.endpoint,operation,schema,table
+metric server mysql.table.size updowncounter kind,mysql.instance.endpoint,schema,table
+metric server mysql.threads updowncounter kind,mysql.instance.endpoint
+metric server mysql.tmp_resources counter mysql.instance.endpoint,resource
+metric server mysql.uptime counter mysql.instance.endpoint
+value server mysql.connection.errors error aborted
+value server mysql.connection.errors error max_connections
+value server mysql.row_locks kind time
+value server mysql.row_locks kind waits
+value server mysql.threads kind cached
+value server mysql.threads kind connected
+value server mysql.threads kind created
+value server mysql.threads kind running

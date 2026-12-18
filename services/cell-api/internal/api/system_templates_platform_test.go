@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 //
 // The platform types (Argo CD, Harbor, cert-manager, Kargo, Grafana
-// Alloy, kube-state-metrics, Renovate) against what each of them actually
-// sent while the failures the checks describe were provoked. A check
-// naming a metric, a label or a state the system does not produce is
-// armed and can never fire, and nothing else would notice.
+// Alloy, kube-state-metrics, Renovate) and the databases (PostgreSQL,
+// MySQL, Cassandra) against what each of them actually sent while the
+// failures the checks describe were provoked. A check naming a metric, a
+// label or a state the system does not produce is armed and can never
+// fire, and nothing else would notice.
 package api
 
 import (
@@ -25,6 +26,9 @@ var platformTypes = map[string]struct {
 	"kargo":              {"testdata/kargo-1.12.7.txt", []string{"controller"}},
 	"alloy":              {"testdata/alloy-1.11.3.txt", []string{"services", "k8s-monitoring"}},
 	"kube-state-metrics": {"testdata/k8s-monitoring-4.6.3.txt", []string{"kube-state-metrics"}},
+	"postgresql":         {"testdata/postgresql-18.txt", []string{"server"}},
+	"mysql":              {"testdata/mysql-8.4.txt", []string{"server"}},
+	"cassandra":          {"testdata/cassandra-5.0.txt", []string{"scraper", "agent"}},
 }
 
 // notProvoked lists the checks whose state the capture could not bring

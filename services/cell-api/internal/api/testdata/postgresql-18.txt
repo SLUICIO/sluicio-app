@@ -1,0 +1,35 @@
+# PostgreSQL 18 (primary with one streaming standby) as the Collector's
+# postgresql receiver reads it (contrib 0.157), with the optional metrics
+# deadlocks, database.locks, temp_files, wal.delay, blks_hit and blks_read on.
+# Provoked: a deadlock, 12 idle sessions, a standby paused while 90 000 rows
+# were written (data_delay rose to 11.7 MB), and the server killed. After the
+# kill only database.count and table.count kept being sent.
+#
+# metric <process> <name> <type> <label,keys>
+# value <process> <name> <label> <a value it had on a point above zero>
+metric server postgresql.backends updowncounter postgresql.database.name
+metric server postgresql.bgwriter.buffers.allocated counter -
+metric server postgresql.bgwriter.buffers.writes counter source
+metric server postgresql.bgwriter.checkpoint.count counter type
+metric server postgresql.bgwriter.duration counter type
+metric server postgresql.bgwriter.maxwritten counter -
+metric server postgresql.blks_hit counter postgresql.database.name
+metric server postgresql.blks_read counter postgresql.database.name
+metric server postgresql.blocks_read counter postgresql.database.name,postgresql.table.name,source
+metric server postgresql.commits counter postgresql.database.name
+metric server postgresql.connection.max gauge -
+metric server postgresql.database.count updowncounter -
+metric server postgresql.database.locks gauge lock_type,mode,relation
+metric server postgresql.db_size updowncounter postgresql.database.name
+metric server postgresql.deadlocks counter postgresql.database.name
+metric server postgresql.index.scans counter postgresql.database.name,postgresql.index.name,postgresql.table.name
+metric server postgresql.index.size gauge postgresql.database.name,postgresql.index.name,postgresql.table.name
+metric server postgresql.operations counter operation,postgresql.database.name,postgresql.table.name
+metric server postgresql.replication.data_delay gauge replication_client
+metric server postgresql.rollbacks counter postgresql.database.name
+metric server postgresql.rows updowncounter postgresql.database.name,postgresql.table.name,state
+metric server postgresql.table.count updowncounter postgresql.database.name
+metric server postgresql.table.size updowncounter postgresql.database.name,postgresql.table.name
+metric server postgresql.table.vacuum.count counter postgresql.database.name,postgresql.table.name
+metric server postgresql.temp_files counter postgresql.database.name
+metric server postgresql.wal.delay gauge operation,replication_client

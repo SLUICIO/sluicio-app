@@ -345,6 +345,72 @@ var monitoringTemplates = []monitoringTemplate{
 		},
 	},
 	{
+		// Grounded in a live PostgreSQL 18 with a streaming standby, read by
+		// the Collector's postgresql receiver (contrib 0.157); see
+		// testdata/postgresql-18.txt. postgresql.deadlocks is optional in the
+		// receiver and has to be switched on.
+		//
+		// "Not responding" reads connection.max because the receiver asks the
+		// server for it. postgresql.database.count and table.count keep being
+		// sent for a server that is down, when its databases are listed in the
+		// receiver's configuration. A standby that disconnects leaves
+		// pg_stat_replication, so its lag stops being reported instead of
+		// growing: the lag check fires on silence too.
+		Kind: "postgresql", Label: "PostgreSQL", System: true,
+		DetectPrefixes: []string{"postgresql."},
+		Checks: []systemCheck{
+			{Name: "PostgreSQL not responding", Description: "The collector can no longer read the server: it is down, refuses the monitoring user, or is out of connections. Fires on the absence of the metric.", Metric: "postgresql.connection.max", Agg: alerting.AggMin, Op: alerting.OpLT, Threshold: 1, FireOnNoData: true, Severity: alerting.SeverityCritical},
+			{Name: "PostgreSQL connections", Description: "A database has more than 80 open connections. The server's default limit is 100 for all databases together, and past it new clients are refused: set this to about 80% of your max_connections.", Metric: "postgresql.backends", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 80, SplitBy: "postgresql.database.name", Severity: alerting.SeverityWarning, Unit: "connections", Display: true},
+			{Name: "PostgreSQL deadlocks", Description: "Transactions waited for each other and the server cancelled one of them. The cancelled transaction did nothing, and its application has to retry it. Needs postgresql.deadlocks enabled in the receiver.", Metric: "postgresql.deadlocks", Agg: alerting.AggIncrease, Op: alerting.OpGT, Threshold: 0, SplitBy: "postgresql.database.name", Severity: alerting.SeverityWarning, Unit: "deadlocks"},
+			{Name: "PostgreSQL standby behind or gone", Description: "A standby has more than 100 MB of changes left to apply, or no standby is connected any more. Failing over to it now would lose or delay those changes.", Metric: "postgresql.replication.data_delay", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 100000000, SplitBy: "replication_client", FireOnNoData: true, Severity: alerting.SeverityCritical, Unit: "bytes", Display: true},
+		},
+	},
+	{
+		// Grounded in a live MySQL 8.4 source and replica, read by the
+		// Collector's mysql receiver (contrib 0.157); see
+		// testdata/mysql-8.4.txt. connection.errors, query.slow.count and
+		// replica.time_behind_source are optional in the receiver and have to
+		// be switched on.
+		//
+		// A replica whose SQL thread stopped reports its delay as NULL, and the
+		// receiver then sends nothing: broken replication looks like a missing
+		// metric, never like a large one. sql_delay keeps being sent as 0.
+		// "Not responding" does not read mysql.uptime, which is 0 in the first
+		// second after a restart and would report a server that just came back.
+		Kind: "mysql", Label: "MySQL", System: true,
+		DetectPrefixes: []string{"mysql."},
+		Checks: []systemCheck{
+			{Name: "MySQL not responding", Description: "The collector can no longer read the server: it is down, refuses the monitoring user, or is out of connections. Fires on the absence of the metric.", Metric: "mysql.buffer_pool.limit", Agg: alerting.AggMin, Op: alerting.OpLT, Threshold: 1, FireOnNoData: true, Severity: alerting.SeverityCritical},
+			{Name: "MySQL refused connections", Description: "The server turned clients away because max_connections was reached. Needs mysql.connection.errors enabled in the receiver.", Metric: "mysql.connection.errors", Agg: alerting.AggIncrease, Op: alerting.OpGT, Threshold: 0, Attrs: []alerting.AttrFilter{{Key: "error", Op: "eq", Value: "max_connections"}}, Severity: alerting.SeverityCritical, Unit: "refused"},
+			{Name: "MySQL connections", Description: "More than 120 clients are connected. The server's default limit is 151: set this to about 80% of your max_connections.", Metric: "mysql.threads", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 120, Attrs: []alerting.AttrFilter{{Key: "kind", Op: "eq", Value: "connected"}}, Severity: alerting.SeverityWarning, Unit: "connections", Display: true},
+			{Name: "MySQL replica behind or stopped", Description: "The replica is more than 5 minutes behind its source, or replication has stopped: a stopped replica reports no delay at all, so this fires on the absence of the metric too. Needs mysql.replica.time_behind_source enabled in the receiver.", Metric: "mysql.replica.time_behind_source", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 300, FireOnNoData: true, Severity: alerting.SeverityCritical, Unit: "s", Display: true},
+			{Name: "MySQL row lock waits", Description: "Statements spent more than a minute in total waiting for rows another transaction holds. Usually one long transaction blocking many short ones.", Metric: "mysql.row_locks", Agg: alerting.AggIncrease, Op: alerting.OpGT, Threshold: 60000, Attrs: []alerting.AttrFilter{{Key: "kind", Op: "eq", Value: "time"}}, Severity: alerting.SeverityWarning, Unit: "ms"},
+			{Name: "MySQL slow queries", Description: "More than 10 statements ran longer than long_query_time, which is 10 seconds unless you changed it. Needs mysql.query.slow.count enabled in the receiver.", Metric: "mysql.query.slow.count", Agg: alerting.AggIncrease, Op: alerting.OpGT, Threshold: 10, Severity: alerting.SeverityWarning, Unit: "queries"},
+		},
+	},
+	{
+		// Grounded in a live Cassandra 5.0 cluster whose second node was
+		// killed; see testdata/cassandra-5.0.txt. Read two ways that name the
+		// metrics alike: OpenTelemetry's Java agent inside the node, and its
+		// JMX scraper beside it. The scraper's "legacy" source has other names
+		// (cassandra.client.request.error.count) that the request checks do
+		// not read.
+		//
+		// A node never reports its own absence, but the others do: they keep
+		// the writes it missed as hints.
+		Kind: "cassandra", Label: "Apache Cassandra", System: true,
+		DetectPrefixes: []string{"cassandra."},
+		Checks: []systemCheck{
+			{Name: "Cassandra not responding", Description: "No node reports any more under this service. Fires on the absence of the metric. With several nodes in one service, a single lost node shows up as missed writes instead.", Metric: "cassandra.storage.load", Agg: alerting.AggMin, Op: alerting.OpLT, Threshold: 1, FireOnNoData: true, Severity: alerting.SeverityCritical},
+			{Name: "Cassandra unavailable", Description: "Requests were refused because too few replicas are up for the consistency level they asked for. Those reads and writes did not happen.", Metric: "cassandra.client.request.error", Agg: alerting.AggIncrease, Op: alerting.OpGT, Threshold: 0, Attrs: []alerting.AttrFilter{{Key: "cassandra.status", Op: "eq", Value: "unavailable"}}, SplitBy: "cassandra.operation", Severity: alerting.SeverityCritical, Unit: "requests"},
+			{Name: "Cassandra request failures", Description: "A replica gave up on a request, most often a read that passed too many deleted rows (tombstones).", Metric: "cassandra.client.request.error", Agg: alerting.AggIncrease, Op: alerting.OpGT, Threshold: 0, Attrs: []alerting.AttrFilter{{Key: "cassandra.status", Op: "eq", Value: "failure"}}, SplitBy: "cassandra.operation", Severity: alerting.SeverityWarning, Unit: "requests"},
+			{Name: "Cassandra request timeouts", Description: "More than 10 requests got no answer from enough replicas in time. A write that timed out may still have been saved.", Metric: "cassandra.client.request.error", Agg: alerting.AggIncrease, Op: alerting.OpGT, Threshold: 10, Attrs: []alerting.AttrFilter{{Key: "cassandra.status", Op: "eq", Value: "timeout"}}, SplitBy: "cassandra.operation", Severity: alerting.SeverityWarning, Unit: "requests"},
+			{Name: "Cassandra node missing writes", Description: "Another node in the cluster did not take its writes, so this one is keeping them as hints. Hints are kept for 3 hours by default; a node away longer than that needs a repair.", Metric: "cassandra.storage.hints.count", Agg: alerting.AggIncrease, Op: alerting.OpGT, Threshold: 0, Severity: alerting.SeverityWarning, Unit: "hints"},
+			{Name: "Cassandra compactions behind", Description: "More than 100 compactions are waiting. Reads get slower and the disk fills while they do.", Metric: "cassandra.compaction.tasks.pending", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 100, Severity: alerting.SeverityWarning, Unit: "tasks", Display: true},
+			{Name: "Cassandra slow requests", Description: "The slowest 1% of requests take more than a second.", Metric: "cassandra.client.request.latency.p99", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 1, SplitBy: "cassandra.operation", Severity: alerting.SeverityWarning, Unit: "s"},
+		},
+	},
+	{
 		// Best-effort — Debezium exposes these via JMX (OTel jmx receiver or
 		// prometheus jmx_exporter with Debezium's documented config); exported
 		// names vary by setup, so verify against what your pipeline emits.

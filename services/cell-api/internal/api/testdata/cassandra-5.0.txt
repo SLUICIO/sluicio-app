@@ -1,0 +1,46 @@
+# Apache Cassandra 5.0, two nodes, read two ways:
+#   scraper  OpenTelemetry's JMX scraper 1.63.0-alpha beside the node
+#   agent    OpenTelemetry's Java agent 2.34.0 inside the node
+# Provoked: reads at consistency ALL with the second node killed (timeout,
+# then unavailable), writes it missed (hints), and a read past
+# tombstone_failure_threshold (failure).
+#
+# metric <process> <name> <type> <label,keys>
+# value <process> <name> <label> <a value it had on a point above zero>
+metric agent cassandra.client.request.count counter cassandra.operation
+metric agent cassandra.client.request.error counter cassandra.operation,cassandra.status
+metric agent cassandra.client.request.latency.max gauge cassandra.operation
+metric agent cassandra.client.request.latency.p50 gauge cassandra.operation
+metric agent cassandra.client.request.latency.p99 gauge cassandra.operation
+metric agent cassandra.compaction.tasks.completed counter -
+metric agent cassandra.compaction.tasks.pending gauge -
+metric agent cassandra.storage.hints.count counter -
+metric agent cassandra.storage.hints.in_progress updowncounter -
+metric agent cassandra.storage.load updowncounter -
+metric agent jvm.class.count updowncounter -
+metric agent jvm.class.loaded counter -
+metric agent jvm.class.unloaded counter -
+metric agent jvm.cpu.count updowncounter -
+metric agent jvm.cpu.recent_utilization gauge -
+metric agent jvm.cpu.time counter -
+metric agent jvm.gc.duration histogram jvm.gc.action,jvm.gc.name
+metric agent jvm.memory.committed updowncounter jvm.memory.pool.name,jvm.memory.type
+metric agent jvm.memory.limit updowncounter jvm.memory.pool.name,jvm.memory.type
+metric agent jvm.memory.used updowncounter jvm.memory.pool.name,jvm.memory.type
+metric agent jvm.memory.used_after_last_gc updowncounter jvm.memory.pool.name,jvm.memory.type
+metric agent jvm.thread.count updowncounter jvm.thread.daemon,jvm.thread.state
+metric scraper cassandra.client.request.count counter cassandra.operation
+metric scraper cassandra.client.request.error counter cassandra.operation,cassandra.status
+metric scraper cassandra.client.request.latency.max gauge cassandra.operation
+metric scraper cassandra.client.request.latency.p50 gauge cassandra.operation
+metric scraper cassandra.client.request.latency.p99 gauge cassandra.operation
+metric scraper cassandra.compaction.tasks.completed counter -
+metric scraper cassandra.compaction.tasks.pending gauge -
+metric scraper cassandra.storage.hints.count counter -
+metric scraper cassandra.storage.hints.in_progress updowncounter -
+metric scraper cassandra.storage.load updowncounter -
+value scraper cassandra.client.request.error cassandra.operation read
+value scraper cassandra.client.request.error cassandra.operation write
+value scraper cassandra.client.request.error cassandra.status failure
+value scraper cassandra.client.request.error cassandra.status timeout
+value scraper cassandra.client.request.error cassandra.status unavailable
