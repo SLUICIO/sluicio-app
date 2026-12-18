@@ -57,6 +57,10 @@ func useDemoEstate() {
 	standaloneSpans = false
 }
 
+// messageTypeKey names the type of message a span sends or receives. The
+// schema catalogue is filled from it once it is chosen in the settings.
+const messageTypeKey = "message.type"
+
 // demoEnvironment picks the environment one trace runs in.
 func demoEnvironment(rng *mrand.Rand) string {
 	if rng.Float64() < 0.15 {
@@ -126,6 +130,7 @@ func orderSyncScenario(rng *mrand.Rand) []serviceSpans {
 		append([]*commonpb.KeyValue{
 			stringAttr("messaging.system", "rabbitmq"),
 			stringAttr("messaging.destination.name", "orders.created"),
+			stringAttr(messageTypeKey, "order.created"),
 			stringAttr("messaging.operation.type", "publish"),
 			stringAttr("order.id", orderID),
 		}, ioAttrs("output", "queue", "rabbitmq", "orders.created")...))
@@ -133,6 +138,7 @@ func orderSyncScenario(rng *mrand.Rand) []serviceSpans {
 		append([]*commonpb.KeyValue{
 			stringAttr("messaging.system", "rabbitmq"),
 			stringAttr("messaging.destination.name", "orders.created"),
+			stringAttr(messageTypeKey, "order.created"),
 			stringAttr("messaging.operation.type", "process"),
 			stringAttr("order.id", orderID),
 		}, ioAttrs("input", "queue", "rabbitmq", "orders.created")...))
@@ -141,6 +147,7 @@ func orderSyncScenario(rng *mrand.Rand) []serviceSpans {
 		append([]*commonpb.KeyValue{
 			stringAttr("http.request.method", "POST"),
 			stringAttr("url.full", "https://erp.example.com/api/salesorders"),
+			stringAttr(messageTypeKey, "SalesOrder"),
 			stringAttr("server.address", "erp.example.com"),
 			stringAttr("order.id", orderID),
 		}, ioAttrs("output", "http", "https", "erp.example.com/api/salesorders")...))
@@ -186,6 +193,7 @@ func invoiceDistributionScenario(rng *mrand.Rand) []serviceSpans {
 		append([]*commonpb.KeyValue{
 			stringAttr("messaging.system", "kafka"),
 			stringAttr("messaging.destination.name", "invoices.received"),
+			stringAttr(messageTypeKey, "invoice.received"),
 			stringAttr("invoice.id", invoiceID),
 		}, ioAttrs("output", "queue", "kafka", "invoices.received")...))
 	intake := serviceSpans{serviceName: "invoice-intake", serviceNamespace: "production", environment: env, spans: []*tracepb.Span{pickup, publishA}}
@@ -199,6 +207,7 @@ func invoiceDistributionScenario(rng *mrand.Rand) []serviceSpans {
 		append([]*commonpb.KeyValue{
 			stringAttr("messaging.system", "kafka"),
 			stringAttr("messaging.destination.name", "invoices.received"),
+			stringAttr(messageTypeKey, "invoice.received"),
 			stringAttr("invoice.id", invoiceID),
 		}, ioAttrs("input", "queue", "kafka", "invoices.received")...))
 	transform := spanAt(traceID, randomID(8), routeID, "validate and transform", tracepb.Span_SPAN_KIND_INTERNAL, transformStart, transformEnd,
@@ -214,19 +223,20 @@ func invoiceDistributionScenario(rng *mrand.Rand) []serviceSpans {
 		return []serviceSpans{intake, router}
 	}
 
-	branch := func(queue string, at time.Time) (*tracepb.Span, []byte) {
+	branch := func(queue, messageType string, at time.Time) (*tracepb.Span, []byte) {
 		id := randomID(8)
 		end := at.Add(ms(rng, 2, 8))
 		s := spanAt(traceID, id, routeID, queue+" publish", tracepb.Span_SPAN_KIND_PRODUCER, at, end,
 			append([]*commonpb.KeyValue{
 				stringAttr("messaging.system", "kafka"),
 				stringAttr("messaging.destination.name", queue),
+				stringAttr(messageTypeKey, messageType),
 				stringAttr("invoice.id", invoiceID),
 			}, ioAttrs("output", "queue", "kafka", queue)...))
 		return s, id
 	}
-	toERP, toERPID := branch("invoices.erp", transformEnd)
-	toArchive, toArchiveID := branch("invoices.archive", transformEnd.Add(ms(rng, 1, 3)))
+	toERP, toERPID := branch("invoices.erp", "invoice.validated", transformEnd)
+	toArchive, toArchiveID := branch("invoices.archive", "invoice.validated", transformEnd.Add(ms(rng, 1, 3)))
 	routeConsume.EndTimeUnixNano = toArchive.EndTimeUnixNano
 	router.spans = append(router.spans, toERP, toArchive)
 
@@ -239,12 +249,14 @@ func invoiceDistributionScenario(rng *mrand.Rand) []serviceSpans {
 		append([]*commonpb.KeyValue{
 			stringAttr("messaging.system", "kafka"),
 			stringAttr("messaging.destination.name", "invoices.erp"),
+			stringAttr(messageTypeKey, "invoice.validated"),
 			stringAttr("invoice.id", invoiceID),
 		}, ioAttrs("input", "queue", "kafka", "invoices.erp")...))
 	post := spanAt(traceID, randomID(8), cConsumeID, "POST /api/supplierinvoices", tracepb.Span_SPAN_KIND_CLIENT, postStart, postEnd,
 		append([]*commonpb.KeyValue{
 			stringAttr("http.request.method", "POST"),
 			stringAttr("url.full", "https://erp.example.com/api/supplierinvoices"),
+			stringAttr(messageTypeKey, "SupplierInvoice"),
 			stringAttr("server.address", "erp.example.com"),
 			stringAttr("invoice.id", invoiceID),
 			// Each branch records its own payload, so a message carries
@@ -270,6 +282,7 @@ func invoiceDistributionScenario(rng *mrand.Rand) []serviceSpans {
 		append([]*commonpb.KeyValue{
 			stringAttr("messaging.system", "kafka"),
 			stringAttr("messaging.destination.name", "invoices.archive"),
+			stringAttr(messageTypeKey, "invoice.validated"),
 			stringAttr("invoice.id", invoiceID),
 		}, ioAttrs("input", "queue", "kafka", "invoices.archive")...))
 	write := spanAt(traceID, randomID(8), dConsumeID, "write archive blob", tracepb.Span_SPAN_KIND_CLIENT, writeStart, writeEnd,

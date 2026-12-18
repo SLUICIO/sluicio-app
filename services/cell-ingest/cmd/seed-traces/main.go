@@ -776,6 +776,9 @@ func orderFlowScenario(rng *mrand.Rand) []serviceSpans {
 		stringAttr("messaging.system", msgSystem),
 		stringAttr("messaging.destination.name", queueName),
 		stringAttr("messaging.operation", "publish"),
+		// The two ends name the same type differently, as two teams do:
+		// the case a schema alias is for.
+		stringAttr(messageTypeKey, "OrderCreated"),
 		stringAttr("integration.id", "order-flow"),
 		stringAttr("order.id", orderID),
 	}
@@ -796,6 +799,7 @@ func orderFlowScenario(rng *mrand.Rand) []serviceSpans {
 		stringAttr("messaging.system", msgSystem),
 		stringAttr("messaging.destination.name", queueName),
 		stringAttr("messaging.operation", "consume"),
+		stringAttr(messageTypeKey, "order.created"),
 		stringAttr("integration.id", "order-flow"),
 		stringAttr("order.id", orderID),
 	}
@@ -817,6 +821,7 @@ func orderFlowScenario(rng *mrand.Rand) []serviceSpans {
 		stringAttr("http.url", "https://orders.example.com/v1/orders"),
 		stringAttr("http.route", "/v1/orders"),
 		stringAttr("http.request.method", "POST"),
+		stringAttr(messageTypeKey, "SalesOrder"),
 		intAttr("http.status_code", httpStatus),
 		intAttr("http.response.status_code", httpStatus),
 		stringAttr("net.peer.name", "orders.example.com"),
