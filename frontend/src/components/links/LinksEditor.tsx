@@ -70,7 +70,6 @@ export default function LinksEditor({ rows, onChange, problems = {}, disabled = 
               inputMode="url"
               disabled={disabled}
               onChange={(e) => set(i, { url: e.target.value })}
-              style={problems[i] ? { borderColor: "var(--err)" } : undefined}
             />
             <div style={{ display: "flex", gap: 2, width: 92 }}>
               <button type="button" className="btn ghost btn--sm" aria-label="Move up" title="Move up" disabled={disabled || i === 0} onClick={() => onChange(move(rows, i, -1))}>

@@ -703,6 +703,20 @@ code, .mono {
   flex: 0 0 auto;
 }
 .form__hint { color: var(--text-muted); font-size: 12px; margin-top: 4px; }
+/* A field that stopped a submit. The mark is the ARIA state itself, so a
+   field cannot look wrong without saying so, and it outranks the focus
+   colour because focus is moved to the first such field. */
+:is(.search__input, .toolbar__select, .svc-input, .svc-textarea)[aria-invalid="true"],
+:is(.search__input, .toolbar__select, .svc-input, .svc-textarea)[aria-invalid="true"]:focus {
+  border-color: var(--err);
+  background: color-mix(in oklab, var(--err-soft) 45%, var(--surface-2));
+}
+:is(.search__input, .toolbar__select, .svc-input, .svc-textarea)[aria-invalid="true"]:focus {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--err) 25%, transparent);
+}
+input[type="checkbox"][aria-invalid="true"] { outline: 2px solid var(--err); outline-offset: 2px; }
+.form__problem { display: block; color: var(--err-ink); font-size: 12px; margin-top: 4px; }
 .form__section {
   border-top: 1px solid var(--border);
   padding-top: 16px;

@@ -87,6 +87,13 @@ test("creating an integration captures metadata inline; required blocks", async 
     // Required metadata blocks creation before any request fires.
     await page.getByRole("button", { name: /Create integration/ }).click();
     await expect(page.getByText('"E2E Contact" is required.')).toBeVisible();
+    // The empty field itself is marked and focused, and the mark goes as
+    // soon as something is filled in.
+    const contact = page.getByLabel(/^E2E Contact/);
+    await expect(contact).toHaveAttribute("aria-invalid", "true");
+    await expect(contact).toBeFocused();
+    await contact.fill("Ada");
+    await expect(contact).not.toHaveAttribute("aria-invalid", "true");
   } finally {
     await admin.delete(`/api/v1/metadata-fields/${field.id}`);
     await admin.dispose();

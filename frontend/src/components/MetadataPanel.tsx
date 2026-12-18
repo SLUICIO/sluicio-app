@@ -6,8 +6,10 @@
 // from the detail response — this component just renders + edits the
 // values against that schema.
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { MetadataField } from "../api/types";
+import { missingMetadata, useFocusFirstInvalid } from "../lib/requiredFields";
+import FieldProblem from "./FieldProblem";
 import { KVTable, type KVRow } from "./primitives";
 
 interface Props {
@@ -146,6 +148,11 @@ function Editor({ fields, values, onCancel, onSave }: EditorProps) {
   const [draft, setDraft] = useState<Record<string, string>>(() => ({ ...values }));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // Marked from the first stopped save on, and worked out from the draft,
+  // so a field loses its mark as soon as it is filled in.
+  const [showMissing, setShowMissing] = useState(false);
+  const missing = missingMetadata(fields, draft);
+  const { ref, focusFirstInvalid } = useFocusFirstInvalid<HTMLDivElement>();
 
   // Keep draft in sync if parent values change while editing
   // (e.g. another save landed). We re-seed only when the editor opens.
@@ -160,11 +167,10 @@ function Editor({ fields, values, onCancel, onSave }: EditorProps) {
   const submit = async () => {
     setError(null);
     // Required-field validation client-side; server enforces it again.
-    for (const f of fields) {
-      if (f.required && !(draft[f.key] ?? "").trim()) {
-        setError(`"${f.label}" is required.`);
-        return;
-      }
+    if (Object.keys(missing).length > 0) {
+      setShowMissing(true);
+      focusFirstInvalid();
+      return;
     }
     setSaving(true);
     try {
@@ -183,7 +189,7 @@ function Editor({ fields, values, onCancel, onSave }: EditorProps) {
   };
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-3" ref={ref}>
       {error && <div className="alert alert--error">{error}</div>}
       {fields.map((f) => (
         <FieldInput
@@ -191,6 +197,7 @@ function Editor({ fields, values, onCancel, onSave }: EditorProps) {
           field={f}
           value={draft[f.key] ?? ""}
           onChange={(v) => setField(f.key, v)}
+          problem={showMissing ? missing[f.key] : undefined}
         />
       ))}
       <div className="flex items-center justify-end gap-2">
@@ -209,11 +216,29 @@ interface InputProps {
   field: MetadataField;
   value: string;
   onChange: (v: string) => void;
+  /** Why this field stops the form, shown under it. */
+  problem?: string;
 }
 
 // Exported: the integration-creation form reuses the same per-field
 // inputs so metadata capture at create time matches the editor exactly.
-export function FieldInput({ field, value, onChange }: InputProps) {
+export function FieldInput({ field, value, onChange, problem }: InputProps) {
+  const problemId = useId();
+  const marks = problem ? { "aria-invalid": true, "aria-describedby": problemId } : {};
+  return (
+    <div>
+      <FieldControl field={field} value={value} onChange={onChange} marks={marks} />
+      <FieldProblem id={problemId} message={problem} />
+    </div>
+  );
+}
+
+function FieldControl({
+  field,
+  value,
+  onChange,
+  marks,
+}: Omit<InputProps, "problem"> & { marks: { "aria-invalid"?: boolean; "aria-describedby"?: string } }) {
   const labelEl = (
     <>
       <span className="text-sm font-medium">
@@ -232,6 +257,7 @@ export function FieldInput({ field, value, onChange }: InputProps) {
         <label className="flex items-center gap-2">
           <input
             type="checkbox"
+            {...marks}
             checked={value === "true"}
             onChange={(e) => onChange(e.target.checked ? "true" : "false")}
           />
@@ -244,6 +270,7 @@ export function FieldInput({ field, value, onChange }: InputProps) {
           {labelEl}
           <input
             type="number"
+            {...marks}
             step="any"
             className="search__input"
             value={value}
@@ -257,6 +284,7 @@ export function FieldInput({ field, value, onChange }: InputProps) {
           {labelEl}
           <select
             className="toolbar__select"
+            {...marks}
             value={value}
             onChange={(e) => onChange(e.target.value)}
           >
@@ -276,6 +304,7 @@ export function FieldInput({ field, value, onChange }: InputProps) {
           {labelEl}
           <input
             type="text"
+            {...marks}
             className="search__input"
             value={value}
             onChange={(e) => onChange(e.target.value)}

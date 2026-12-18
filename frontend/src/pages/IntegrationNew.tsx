@@ -5,6 +5,8 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import type { CreateTagRequest, MetadataField, Tag } from "../api/types";
 import { FieldInput } from "../components/MetadataPanel";
+import FieldProblem from "../components/FieldProblem";
+import { missingMetadata, useFocusFirstInvalid } from "../lib/requiredFields";
 import { blankRule, rulesToMatchers, type Rule } from "../components/MatcherRules";
 import MembershipEditor from "../components/matcher/MembershipEditor";
 import type { RuleMatch } from "../api/types";
@@ -73,14 +75,28 @@ export default function IntegrationNew() {
     return created;
   };
 
+  // What still stops the form, per field (the server checks again). All of
+  // it is marked at once, from the first stopped submit on, and each mark
+  // goes as soon as its field is filled in.
+  const [showProblems, setShowProblems] = useState(false);
+  const nameProblem = name.trim() ? undefined : "Name is required.";
+  const slugProblem = !slug.trim()
+    ? "Slug is required."
+    : /^[a-z0-9-]+$/.test(slug.trim())
+      ? undefined
+      : "Use lowercase letters, digits and dashes only.";
+  const metaProblems = missingMetadata(metaFields, metaValues);
+  const { ref: formRef, focusFirstInvalid } = useFocusFirstInvalid<HTMLFormElement>();
+  const marks = (id: string, problem?: string) =>
+    showProblems && problem ? { "aria-invalid": true, "aria-describedby": id } : {};
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    // Required metadata blocks creation client-side (server re-checks).
-    for (const f of metaFields) {
-      if (f.required && !(metaValues[f.key] ?? "").trim()) {
-        setError(`"${f.label}" is required.`);
-        return;
-      }
+    if (nameProblem || slugProblem || Object.keys(metaProblems).length > 0) {
+      setError(null);
+      setShowProblems(true);
+      focusFirstInvalid();
+      return;
     }
     setSubmitting(true);
     setError(null);
@@ -168,39 +184,52 @@ export default function IntegrationNew() {
 
       {error && <div className="alert alert--error">{error}</div>}
 
-      <form className="form" onSubmit={submit}>
+      {/* noValidate: the browser's own bubble points at one field at a time
+          and knows nothing about the metadata below. */}
+      <form className="form" onSubmit={submit} noValidate ref={formRef}>
         <div className="form__row">
-          <label className="form__label">
-            Name
-            <input
-              className="search__input"
-              required
-              value={name}
-              onChange={(e) => {
-                const v = e.target.value;
-                setName(v);
-                // Mirror the name into the slug until the user takes it over.
-                if (!slugEdited) setSlug(slugify(v));
-              }}
-              placeholder="Order Sync"
-            />
-            <span className="form__hint">Human-readable display name shown across the app.</span>
-          </label>
-          <label className="form__label">
-            Slug
-            <input
-              className="search__input"
-              required
-              pattern="[a-z0-9-]+"
-              value={slug}
-              onChange={(e) => {
-                setSlug(e.target.value);
-                setSlugEdited(true);
-              }}
-              placeholder="order-sync"
-            />
-            <span className="form__hint">URL-safe identifier, lowercase letters / digits / dashes.</span>
-          </label>
+          <div>
+            <label className="form__label">
+              <span>
+                Name<span className="muted"> *</span>
+              </span>
+              <input
+                className="search__input"
+                required
+                {...marks("integration-name-problem", nameProblem)}
+                value={name}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setName(v);
+                  // Mirror the name into the slug until the user takes it over.
+                  if (!slugEdited) setSlug(slugify(v));
+                }}
+                placeholder="Order Sync"
+              />
+              <span className="form__hint">Human-readable display name shown across the app.</span>
+            </label>
+            <FieldProblem id="integration-name-problem" message={showProblems ? nameProblem : undefined} />
+          </div>
+          <div>
+            <label className="form__label">
+              <span>
+                Slug<span className="muted"> *</span>
+              </span>
+              <input
+                className="search__input"
+                required
+                {...marks("integration-slug-problem", slugProblem)}
+                value={slug}
+                onChange={(e) => {
+                  setSlug(e.target.value);
+                  setSlugEdited(true);
+                }}
+                placeholder="order-sync"
+              />
+              <span className="form__hint">URL-safe identifier, lowercase letters / digits / dashes.</span>
+            </label>
+            <FieldProblem id="integration-slug-problem" message={showProblems ? slugProblem : undefined} />
+          </div>
         </div>
 
         <label className="form__label">
@@ -244,6 +273,7 @@ export default function IntegrationNew() {
                   field={f}
                   value={metaValues[f.key] ?? ""}
                   onChange={(v) => setMetaValues((cur) => ({ ...cur, [f.key]: v }))}
+                  problem={showProblems ? metaProblems[f.key] : undefined}
                 />
               ))}
             </div>
