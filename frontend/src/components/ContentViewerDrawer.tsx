@@ -18,10 +18,21 @@ interface Props {
   format: string;
   // Shown above the content: where it comes from.
   about?: ReactNode;
+  // Said when there is no content.
+  empty?: string;
   onClose: () => void;
 }
 
-export default function ContentViewerDrawer({ title, content, format, about, onClose }: Props) {
+export default function ContentViewerDrawer({ title, onClose, ...view }: Props) {
+  return (
+    <EditDrawer title={title} width="wide" onClose={onClose}>
+      <ContentView {...view} />
+    </EditDrawer>
+  );
+}
+
+/** What the drawer holds, for one that has to fetch it first. */
+export function ContentView({ content, format, about, empty = "No content." }: Omit<Props, "title" | "onClose">) {
   const [copied, setCopied] = useState(false);
 
   const copy = async () => {
@@ -36,41 +47,39 @@ export default function ContentViewerDrawer({ title, content, format, about, onC
   };
 
   return (
-    <EditDrawer title={title} width="wide" onClose={onClose}>
-      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-        {about}
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      {about}
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+        }}
+      >
         <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 8,
-          }}
+          className="muted"
+          style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: 0.5 }}
         >
-          <div
-            className="muted"
-            style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: 0.5 }}
-          >
-            Content{format && ` · ${format}`}
-          </div>
-          <button
-            type="button"
-            className="btn"
-            onClick={copy}
-            disabled={!content}
-            title="Copy content to clipboard"
-          >
-            {copied ? "Copied ✓" : "Copy"}
-          </button>
+          Content{format && ` · ${format}`}
         </div>
-        {content ? (
-          // Large maxHeight so the content grows naturally and the
-          // drawer body (overflow: auto) owns the scroll.
-          <SyntaxView content={content} format={format} maxHeight={5000} />
-        ) : (
-          <div className="placeholder">No content.</div>
-        )}
+        <button
+          type="button"
+          className="btn"
+          onClick={copy}
+          disabled={!content}
+          title="Copy content to clipboard"
+        >
+          {copied ? "Copied ✓" : "Copy"}
+        </button>
       </div>
-    </EditDrawer>
+      {content ? (
+        // Large maxHeight so the content grows naturally and the
+        // drawer body (overflow: auto) owns the scroll.
+        <SyntaxView content={content} format={format} maxHeight={5000} />
+      ) : (
+        <div className="placeholder">{empty}</div>
+      )}
+    </div>
   );
 }

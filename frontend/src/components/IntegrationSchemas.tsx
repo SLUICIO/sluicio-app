@@ -8,6 +8,7 @@
 import { Link } from "react-router-dom";
 import type { FlowSchemaRef, SchemaDirection } from "../api/types";
 import { otherEnd, schemaLabel } from "../lib/schemaLinks";
+import SchemaLink from "./SchemaLink";
 
 const COLUMNS: { direction: SchemaDirection; title: string; other: string }[] = [
   { direction: "in", title: "In", other: "from" },
@@ -68,9 +69,9 @@ export default function IntegrationSchemas({ services, schemas }: Props) {
                           const others = c.other ? otherEnd(schemas, service, s) : [];
                           return (
                             <div key={s.schema_id}>
-                              <Link to={`/schemas?q=${encodeURIComponent(s.name)}`} style={{ color: "var(--primary)" }}>
+                              <SchemaLink schema={{ id: s.schema_id, name: s.name, version: s.version }}>
                                 {schemaLabel(s)} {s.format && <span className="muted">· {s.format}</span>}
-                              </Link>
+                              </SchemaLink>
                               <div className="muted" style={{ fontSize: 12 }}>
                                 {[others.length > 0 && `${c.other} ${others.join(", ")}`, source(s)].filter(Boolean).join(" · ")}
                               </div>

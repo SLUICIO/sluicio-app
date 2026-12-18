@@ -10,13 +10,14 @@
 import { FormEvent, lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
-import type { Schema, SchemaInput, SchemaKind, SchemaUsage } from "../api/types";
-import ContentViewerDrawer from "../components/ContentViewerDrawer";
+import type { Schema, SchemaInput, SchemaKind } from "../api/types";
 import { EditDrawer } from "../components/primitives";
+import { SchemaServiceChips } from "../components/SchemaDrawer";
+import { useOpenSchema } from "../lib/schemaViewer";
 import { usePageTitle } from "../lib/usePageTitle";
 import { useCurrentUser } from "../lib/useCurrentUser";
 import { formatRelative } from "../lib/format";
-import { DIRECTION_VERB, SCHEMA_DIRECTIONS, describeLink, filterSchemas, matchesOrigin, type OriginFilter } from "../lib/schemaLinks";
+import { filterSchemas, matchesOrigin, type OriginFilter } from "../lib/schemaLinks";
 import { canSeeSettingsTab } from "../lib/settingsAccess";
 
 // CodeMirror is ~150 KB gzip — lazy-loaded so the schemas list page
@@ -100,10 +101,9 @@ export default function SchemasPage() {
   // editors hold CodeMirror bodies that are expensive to retype.
   const [editorDirty, setEditorDirty] = useState(false);
   const [editing, setEditing] = useState<null | "new" | Schema>(null);
-  // The schema whose content is being viewed in the read-only drawer.
-  // Independent of `editing`; the table's name button opens this, the
-  // row's Edit button opens the editor.
-  const [viewing, setViewing] = useState<Schema | null>(null);
+  // The name opens the schema in a read-only drawer, as a schema's name does
+  // everywhere; the row's Edit button opens the editor.
+  const openSchema = useOpenSchema();
 
   const refresh = () => {
     setLoading(true);
@@ -214,15 +214,6 @@ export default function SchemasPage() {
         </EditDrawer>
       )}
 
-      {viewing && (
-        <ContentViewerDrawer
-          title={viewing.version ? `${viewing.name} · ${viewing.version}` : viewing.name}
-          content={viewing.content || ""}
-          format={viewing.format}
-          about={viewing.registry && <RegistryDetails schema={viewing} />}
-          onClose={() => setViewing(null)}
-        />
-      )}
 
       {loading ? (
         <div className="placeholder">Loading…</div>
@@ -297,7 +288,7 @@ export default function SchemasPage() {
                   isDefault={Boolean(s.registry?.default) && schemas.some((o) => o.id !== s.id && sameRegistrySchema(o, s))}
                   canWrite={canWrite}
                   canDelete={canDelete}
-                  onView={() => setViewing(s)}
+                  onView={() => openSchema(s)}
                   onEdit={() => setEditing(s)}
                   onDelete={() => onDelete(s)}
                 />
@@ -314,7 +305,7 @@ export default function SchemasPage() {
 
 // ── one row ────────────────────────────────────────────────────────────
 // Clicking the name opens the content in a read-only drawer (see
-// ContentViewerDrawer) rather than expanding an inline row, so the
+// SchemaDrawer) rather than expanding an inline row, so the
 // table stays compact and the body is easy to copy whole. The "Used
 // by" column stays inline.
 interface RowProps {
@@ -396,11 +387,7 @@ function SchemaRow({ schema, isDefault, canWrite, canDelete, onView, onEdit, onD
         {usage.length === 0 ? (
           <span className="muted">unused</span>
         ) : (
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-            {SCHEMA_DIRECTIONS.flatMap((d) => usage.filter((u) => u.direction === d)).map((u) => (
-              <ServiceChip key={`${u.service_name}|${u.direction}`} usage={u} />
-            ))}
-          </div>
+          <SchemaServiceChips usage={usage} />
         )}
       </td>
       <td className="muted" style={{ whiteSpace: "nowrap" }}>
@@ -412,83 +399,6 @@ function SchemaRow({ schema, isDefault, canWrite, canDelete, onView, onEdit, onD
         {!edit && !remove && <span className="muted">-</span>}
       </td>
     </tr>
-  );
-}
-
-// RegistryDetails says where in which registry a schema comes from, and
-// what the registry says about it, above its body.
-function RegistryDetails({ schema }: { schema: Schema }) {
-  const r = schema.registry!;
-  const labels = Object.entries(schema.labels ?? {});
-  const links = [
-    r.url && { href: r.url, text: "In the registry" },
-    schema.documentation_url && { href: schema.documentation_url, text: "Documentation" },
-  ].filter((l): l is { href: string; text: string } => Boolean(l));
-  return (
-    <div style={{ fontSize: 13, display: "flex", flexDirection: "column", gap: 6 }}>
-      <div>
-        {r.name ?? "A registry that is no longer connected"} · {r.group} · <span className="mono">{r.schema}</span>
-        {r.format && <span className="muted"> · {r.format}</span>}
-        {r.modified_at && <span className="muted"> · changed {formatRelative(r.modified_at)}</span>}
-      </div>
-      {schema.removed_at && (
-        <div style={{ color: "var(--warn-ink)" }}>
-          No longer in the registry since {formatRelative(schema.removed_at)}. It stays until somebody deletes it.
-        </div>
-      )}
-      {links.length > 0 && (
-        <div style={{ display: "flex", gap: 14 }}>
-          {links.map((l) => (
-            <a key={l.text} href={l.href} target="_blank" rel="noreferrer">
-              {l.text}
-            </a>
-          ))}
-        </div>
-      )}
-      {labels.length > 0 && (
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-          {labels.map(([k, v]) => (
-            <span key={k} className="badge">
-              {v ? `${k}: ${v}` : k}
-            </span>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ServiceChip renders one (service, direction) link as a colored chip:
-// green for "in" (this service consumes the schema), blue for "out" (this
-// service produces it), neutral for one it handles without the span saying
-// which. The title says who says so: a person, the telemetry or both.
-const CHIP_TINT: Record<SchemaUsage["direction"], string> = {
-  in: "var(--ok)",
-  out: "var(--primary)",
-  handles: "var(--muted)",
-};
-
-function ServiceChip({ usage }: { usage: SchemaUsage }) {
-  const tint = CHIP_TINT[usage.direction];
-  return (
-    <Link
-      to={`/services/${encodeURIComponent(usage.service_name)}`}
-      className="badge"
-      title={`${usage.service_name} ${DIRECTION_VERB[usage.direction]} it. ${describeLink(usage)}`}
-      style={{
-        textDecoration: "none",
-        display: "inline-flex",
-        alignItems: "center",
-        gap: 4,
-        background: `color-mix(in oklab, ${tint} 18%, transparent)`,
-        borderColor: `color-mix(in oklab, ${tint} 30%, transparent)`,
-      }}
-    >
-      <span style={{ fontSize: 10, fontWeight: 600, textTransform: "uppercase", letterSpacing: 0.4 }}>
-        {usage.direction}
-      </span>
-      <span className="mono">{usage.service_name}</span>
-    </Link>
   );
 }
 

@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 //
 // The schema cell names the first schema of a message and counts the
-// others; a type that is not in the catalogue is text, never a link.
+// others; a type that is not in the catalogue is text, with nothing to open.
 
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import MessageSchemaCell, { SpanSchemaInfo } from "./MessageSchemaCell";
 import type { MessageSchemas } from "../api/types";
+import { SchemaViewerContext } from "../lib/schemaViewer";
 
 const order: MessageSchemas = {
   schemas: [
@@ -18,24 +19,32 @@ const order: MessageSchemas = {
 };
 
 describe("MessageSchemaCell", () => {
-  it("links the first schema and lists who did what with each", () => {
+  it("opens a schema, and lists who did what with each", () => {
     const onRow = vi.fn();
+    const open = vi.fn();
     render(
       <MemoryRouter>
-        <div onClick={onRow}>
-          <MessageSchemaCell schemas={order} loading={false} />
-        </div>
+        <SchemaViewerContext.Provider value={open}>
+          <div onClick={onRow}>
+            <MessageSchemaCell schemas={order} loading={false} />
+          </div>
+        </SchemaViewerContext.Provider>
       </MemoryRouter>,
     );
-    const first = screen.getByRole("link", { name: "Order placed" });
-    expect(first.getAttribute("href")).toBe("/schemas?q=Order%20placed");
+    const first = screen.getByRole("button", { name: "Order placed" });
+    fireEvent.click(first);
+    expect(open).toHaveBeenCalledWith({ id: "1", name: "Order placed" });
     expect(first.title).toBe("Order placed: shop sends, erp receives");
 
     fireEvent.click(screen.getByRole("button", { name: "+3" }));
     expect(onRow).not.toHaveBeenCalled();
     const text = screen.getByRole("dialog", { name: "Schemas of this message" }).textContent;
     expect(text).toBe("Order placedshop sendserp receivesshipment.bookederp sendsand 2 more");
-    expect(screen.queryByRole("link", { name: "shipment.booked" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "shipment.booked" })).toBeNull();
+    // Choosing one closes the list.
+    fireEvent.click(screen.getAllByRole("button", { name: "Order placed" })[1]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onRow).not.toHaveBeenCalled();
   });
 
   it("tells loading from a message without one", () => {

@@ -44,6 +44,7 @@ import ForcePasswordChange from "./ForcePasswordChange";
 import { IntegrationLimitBanner } from "./IntegrationLimitBanner";
 import { DeploymentLimitsBanner } from "./DeploymentLimitsBanner";
 import { useProductName } from "../lib/useProductName";
+import { SchemaViewerProvider } from "./SchemaDrawer";
 import { AUTO_REFRESH_MS, AutoRefreshProvider, useAutoRefreshActive } from "../lib/autoRefresh";
 import TopSearch from "./TopSearch";
 
@@ -171,21 +172,23 @@ export default function AppShell() {
     <AutoRefreshProvider>
       <BreadcrumbProvider>
         <EnvironmentScope startsOn={environmentsOpenOn}>
-          <div className="flex h-screen flex-col bg-background text-foreground">
-            <TopBar navHidden={navHidden} onToggleNav={toggleNav} />
-            <div className="flex min-h-0 flex-1">
-              {!navHidden && <SideNav />}
-              <main className="flex min-w-0 flex-1 flex-col overflow-auto">
-                <div className="flex-1 px-8 py-6">
-                  <AnnouncementsBanner />
-                  <MFAEnrollmentBanner />
-                  <DeploymentLimitsBanner />
-                  <IntegrationLimitBanner />
-                  <Page />
-                </div>
-              </main>
+          <SchemaViewerProvider>
+            <div className="flex h-screen flex-col bg-background text-foreground">
+              <TopBar navHidden={navHidden} onToggleNav={toggleNav} />
+              <div className="flex min-h-0 flex-1">
+                {!navHidden && <SideNav />}
+                <main className="flex min-w-0 flex-1 flex-col overflow-auto">
+                  <div className="flex-1 px-8 py-6">
+                    <AnnouncementsBanner />
+                    <MFAEnrollmentBanner />
+                    <DeploymentLimitsBanner />
+                    <IntegrationLimitBanner />
+                    <Page />
+                  </div>
+                </main>
+              </div>
             </div>
-          </div>
+          </SchemaViewerProvider>
         </EnvironmentScope>
       </BreadcrumbProvider>
     </AutoRefreshProvider>

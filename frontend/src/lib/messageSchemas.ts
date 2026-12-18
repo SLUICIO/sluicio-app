@@ -22,9 +22,6 @@ export function useMessageSchemaFill(results: TraceSearchResult[], enabled: bool
   return { schemas: byTrace, any, reset };
 }
 
-/** The catalogue, narrowed to one schema. */
-export const schemaHref = (name: string): string => `/schemas?q=${encodeURIComponent(name)}`;
-
 /** "shop sends, erp receives" */
 export const describeUses = (s: MessageSchema): string =>
   s.services.map((u) => `${u.service} ${DIRECTION_VERB[u.direction]}`).join(", ");

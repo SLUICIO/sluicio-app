@@ -5,7 +5,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-export default function CellMore({ count, title, label, children }: { count: number; title: string; label: string; children: ReactNode }) {
+export default function CellMore({ count, title, label, children }: { count: number; title: string; label: string; children: ReactNode | ((close: () => void) => ReactNode) }) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -90,7 +90,7 @@ export default function CellMore({ count, title, label, children }: { count: num
               padding: 8,
             }}
           >
-            {children}
+            {typeof children === "function" ? children(() => setOpen(false)) : children}
           </div>,
           document.body,
         )}

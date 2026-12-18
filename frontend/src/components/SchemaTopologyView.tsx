@@ -16,6 +16,7 @@ import { buildSchemaGraph, schemaNodeId, type SchemaEdgeState } from "../lib/sch
 import { canSeeSettingsTab } from "../lib/settingsAccess";
 import { useCurrentUser } from "../lib/useCurrentUser";
 import SchemaFlow, { EDGE_COLOR, EDGE_DASH } from "./SchemaFlow";
+import SchemaLink from "./SchemaLink";
 import SearchableSelect from "./SearchableSelect";
 
 const PERIODS = [
@@ -163,7 +164,7 @@ export default function SchemaTopologyView() {
         >
           <div className="border-b border-border px-4 py-3">
             <h2 style={{ fontSize: 15, fontWeight: 600, margin: 0, overflowWrap: "anywhere" }}>
-              {schema ? <Link to={`/schemas?q=${encodeURIComponent(schema.name)}`}>{schema.name}</Link> : "Where the trace stops"}
+              {schema ? <SchemaLink schema={{ id: schema.id, name: schema.name }} /> : "Where the trace stops"}
             </h2>
             <div className="muted" style={{ fontSize: 12.5, marginTop: 2, lineHeight: 1.5 }}>
               {schema

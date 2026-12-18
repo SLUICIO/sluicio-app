@@ -216,13 +216,24 @@ test("a message says which schemas it carried", async ({ page, request }) => {
 
     await page.goto(`/integrations/${integration}/messages`);
     const rowOf = (trace: string) => page.locator("[class*=cursor-pointer]").filter({ hasText: trace.slice(0, 16) });
-    await expect(rowOf(one).getByRole("link", { name: placed })).toBeVisible({ timeout: 30_000 });
+    const name = rowOf(one).getByRole("button", { name: placed });
+    await expect(name).toBeVisible({ timeout: 30_000 });
+    // The name opens the schema itself, beside the list.
+    await name.click();
+    const schema = page.getByRole("dialog", { name: placed });
+    await expect(schema).toContainText("Nobody has added its content yet");
+    await expect(schema.getByRole("link", { name: shop })).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`/integrations/${integration}/messages`));
+    await page.keyboard.press("Escape");
+    await expect(schema).toHaveCount(0);
     await expect(rowOf(one).getByRole("button", { name: "+1" })).toHaveCount(0);
     await rowOf(both).getByRole("button", { name: "+1" }).click();
     const list = page.getByRole("dialog", { name: "Schemas of this message" });
     await expect(list).toContainText(`${shop} sends`);
     await expect(list).toContainText(`${erp} receives`);
-    await expect(list.getByRole("link", { name: booked })).toBeVisible();
+    await list.getByRole("button", { name: booked }).click();
+    await expect(list).toHaveCount(0);
+    await expect(page.getByRole("dialog", { name: booked })).toBeVisible();
     await page.keyboard.press("Escape");
 
     await page.getByRole("button", { name: "+ add a filter" }).click();
@@ -240,10 +251,15 @@ test("a message says which schemas it carried", async ({ page, request }) => {
     await rowOf(both).click();
     await page.getByText("publish shipment").last().click();
     await expect(page.locator(".kv__section").filter({ hasText: "Schema" })).toBeVisible();
-    await expect(page.getByRole("link", { name: booked }).last()).toBeVisible();
+    await page.locator(".kvtable__v").getByRole("button", { name: booked, exact: true }).first().click();
+    await expect(page.getByRole("dialog", { name: booked })).toBeVisible();
+    // Escape closes the schema and leaves the message open.
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: booked })).toHaveCount(0);
+    await expect(page.getByText("publish shipment").last()).toBeVisible();
 
     await page.goto(`/search?q=${encodeURIComponent(`@schema~is:${booked}`)}`);
-    await expect(rowOf(both).getByRole("link", { name: placed })).toBeVisible({ timeout: 30_000 });
+    await expect(rowOf(both).getByRole("button", { name: placed })).toBeVisible({ timeout: 30_000 });
   } finally {
     await api.put("/api/v1/settings/schema-discovery", { data: setting(before) });
     if (integration) await api.delete(`/api/v1/integrations/${integration}`);

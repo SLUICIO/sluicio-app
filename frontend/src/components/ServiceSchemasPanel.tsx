@@ -8,6 +8,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
+import SchemaLink from "./SchemaLink";
 import SearchableSelect from "./SearchableSelect";
 import type { Schema, SchemaDirection, ServiceSchemaLink } from "../api/types";
 import { describeLink, schemaLabel as label } from "../lib/schemaLinks";
@@ -84,9 +85,9 @@ export default function ServiceSchemasPanel({ schemas, onSave, title = "Schemas"
                       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                         {links.map((l) => (
                           <div key={l.schema_id}>
-                            <Link to={`/schemas?q=${encodeURIComponent(l.name)}`} style={{ color: "var(--primary)" }}>
+                            <SchemaLink schema={{ id: l.schema_id, name: l.name, version: l.version }}>
                               {label(l)} {l.format && <span className="muted">· {l.format}</span>}
-                            </Link>
+                            </SchemaLink>
                             <div className="muted" style={{ fontSize: 12 }}>
                               {describeLink(l)}
                             </div>

@@ -32,7 +32,7 @@ describe("ServiceSchemasPanel", () => {
     expect(row("In")).toContain("order.changed Seen in production");
     expect(row("Out")).toContain("invoice.sent Set by hand, seen in telemetry");
     expect(row("Handles")).toContain("audit.event");
-    expect(screen.getByRole("link", { name: "order.changed" }).getAttribute("href")).toBe("/schemas?q=order.changed");
+    expect(screen.getByRole("button", { name: "order.changed" })).toBeTruthy();
   });
 
   it("has no Handles row without one, and a dash for an empty direction", () => {
