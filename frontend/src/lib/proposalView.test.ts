@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 
 import { describe, expect, it } from "vitest";
-import { diffValue, groupProposals, isCreateProposal, proposalKindLabel, proposedRuleLines } from "./proposalView";
+import { diffValue, groupProposals, isCreateProposal, proposalKindLabel, proposedRuleLines, proposerKindLabel } from "./proposalView";
 
 describe("proposal view", () => {
   it("names each kind", () => {
@@ -85,6 +85,22 @@ describe("proposal view", () => {
     expect(lines).toContainEqual({ label: "Notifies", value: "1 channel" });
     const noChannels = proposedRuleLines("new_completion_rule", { name: "x", stages: [] });
     expect(noChannels).toContainEqual({ label: "Notifies", value: "its integration's notification profile" });
+  });
+
+  it("reads a suggested schema as what it says", () => {
+    expect(proposalKindLabel("schema_alias")).toBe("Schema of a message type");
+    expect(proposerKindLabel("cell")).toBe("Sluicio");
+    expect(isCreateProposal("schema_alias") && isCreateProposal("service_schema")).toBe(true);
+    expect(proposedRuleLines("schema_alias", { value: "order.created", schema_id: "x", schema: "Order" })).toEqual([
+      { label: "Message type", value: "order.created" },
+      { label: "Read as schema", value: "Order" },
+    ]);
+    const pin = { service: "erp", direction: "in", schema_id: "x", schema: "Order", version: "2" };
+    expect(proposedRuleLines("service_schema", pin)).toEqual([
+      { label: "Service", value: "erp" },
+      { label: "Receives", value: "Order 2" },
+    ]);
+    expect(proposedRuleLines("service_schema", { ...pin, direction: "out", version: undefined })[1]).toEqual({ label: "Sends", value: "Order" });
   });
 
   it("shows lists as blocks and scalars inline", () => {

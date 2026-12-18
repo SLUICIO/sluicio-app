@@ -108,6 +108,8 @@ func TestSchemaValuesLive(t *testing.T) {
 		"type=order.created erp consumer prod 1", "type=INSERT erp client prod 1")
 	want("at its limit, only what it has", read(nil, SchemaAttribute{Key: typeKey, Kinds: queue.Kinds, OnlyValues: []string{"order.cancelled"}}),
 		"type=order.cancelled shop producer test 1")
+	want("only where a span names no event", read(nil, SchemaAttribute{Key: typeKey, Kinds: SchemaSpanKinds, Without: []string{eventKey}}),
+		"type=order.created shop producer prod 2", "type=order.cancelled shop producer test 1")
 	want("at its limit with nothing followed", read(nil, SchemaAttribute{Key: typeKey, Kinds: queue.Kinds, OnlyValues: []string{}}))
 	want("an integration's own spans", read(&IntegrationSlice{Services: []string{shop}, Groups: [][]LogAttrFilter{{{Key: "flow", Op: AttrOpEq, Value: "b"}}}}, queue),
 		"type=order.cancelled shop producer test 1")

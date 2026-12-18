@@ -32,6 +32,8 @@ type RegistrySyncer struct {
 	Log    *slog.Logger
 	// Changed is told of each sync that changed the catalogue. May be nil.
 	Changed func(ctx context.Context, reg Registry, res SyncResult)
+	// Synced is told after each sync that succeeded. May be nil.
+	Synced func()
 
 	once  sync.Once
 	kick  chan struct{}
@@ -168,6 +170,9 @@ func (s *RegistrySyncer) Sync(ctx context.Context, reg Registry) {
 		"changed", res.Changed, "removed", res.Removed, "collisions", res.CollisionCount, "problems", res.ProblemCount)
 	if res.CatalogueChanged() && s.Changed != nil {
 		s.Changed(ctx, reg, res)
+	}
+	if s.Synced != nil {
+		s.Synced()
 	}
 }
 

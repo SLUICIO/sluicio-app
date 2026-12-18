@@ -4,8 +4,13 @@
 // in the catalogue read-only, a version it no longer has stays until it is
 // deleted, and deleting the connection takes what nothing uses with it. The
 // registry is an uploaded document, so the cell needs to reach nothing.
+// What the registry says a message carries becomes a suggestion where the
+// telemetry names that message, and a person decides.
 import { test, expect } from "@playwright/test";
 import { logIn } from "./fixtures";
+import { encodeTraceExport } from "./otlp";
+
+const INGEST = process.env.E2E_INGEST_URL || "http://localhost:4318";
 
 const registry = (run: string, versions: string[]) =>
   Buffer.from(
@@ -83,5 +88,81 @@ test("a registry's schemas are kept in the catalogue", async ({ page }) => {
   } finally {
     const left = await ours();
     if (left) await api.delete(`/api/v1/settings/schema-registries/${left.id}`);
+  }
+});
+
+test("a schema is suggested where a registry's message is seen", async ({ page, request }) => {
+  test.setTimeout(150_000); // the catalogue picks services up on a timer
+  const run = Date.now().toString(36);
+  const name = `e2e messages ${run}`;
+  const [service, order, parcel] = [`e2e-suggest-${run}`, `Order.${run}`, `Parcel.${run}`];
+  const resp = await request.post(`${INGEST}/v1/traces`, {
+    headers: { "Content-Type": "application/x-protobuf" },
+    data: encodeTraceExport(service, [
+      { name: "publish", kind: "producer", attrs: { "messaging.destination.name": `orders.${run}` } },
+      { name: "receive", kind: "consumer", attrs: { "messaging.destination.name": `parcels.${run}` } },
+    ]),
+  });
+  expect(resp.ok(), `ingest: ${resp.status()}`).toBeTruthy();
+
+  await logIn(page);
+  const api = page.request;
+  await expect
+    .poll(async () => (await (await api.get("/api/v1/services?range=1h")).text()).includes(service), { timeout: 60_000 })
+    .toBeTruthy();
+
+  const schema = (title: string) => ({ versions: { "1": { versionid: "1", format: "JsonSchema/draft-07", schema: { title, type: "object" } } } });
+  const message = (of: string) => ({ dataschemaxid: `/schemagroups/shop.${run}/schemas/${of}` });
+  const endpoint = (group: string, topic: string) => ({
+    usage: ["producer"],
+    protocol: "KAFKA",
+    protocoloptions: { topic },
+    messagegroups: [`/messagegroups/${group}`],
+  });
+  const created = await api.post("/api/v1/settings/schema-registries", {
+    data: {
+      name,
+      source: "upload",
+      document: JSON.stringify({
+        specversion: "1.0-rc4",
+        registryid: "e2e",
+        schemagroups: { [`shop.${run}`]: { schemas: { [order]: schema("an order"), [parcel]: schema("a parcel") } } },
+        messagegroups: { o: { messages: { created: message(order) } }, p: { messages: { sent: message(parcel) } } },
+        endpoints: { o: endpoint("o", `orders.${run}`), p: endpoint("p", `parcels.${run}`) },
+      }),
+    },
+  });
+  expect(created.ok(), await created.text()).toBeTruthy();
+  const id = (await created.json()).id as string;
+
+  try {
+    await page.goto("/settings?tab=system&sub=schema-registries");
+    const card = page.getByTestId("schema-registry").filter({ hasText: name });
+    await expect(card.getByText(/2 message definitions/)).toBeVisible({ timeout: 20_000 });
+    const pending = async () => (await (await api.get("/api/v1/proposals?state=pending")).text()).split(`"${service} `).length - 1;
+    await expect.poll(pending, { timeout: 30_000 }).toBeGreaterThanOrEqual(2);
+
+    // Each names the evidence. One yes, one no.
+    await card.getByRole("link", { name: "Proposals" }).click();
+    const suggested = (label: string) => page.locator(".prop-card").filter({ hasText: label });
+    const sends = suggested(`${service} sends ${order} 1`);
+    await expect(sends.getByText(`messaging.destination.name = orders.${run}`)).toBeVisible();
+    await expect(sends.getByText(`Sluicio · Schema registry ${name}`)).toBeVisible();
+    const linked = async () => (await (await api.get(`/api/v1/schemas?q=${order}`)).text()).includes(service);
+    expect(await linked()).toBe(false);
+    await sends.getByRole("button", { name: /^Approve/ }).click();
+    await expect(sends).toHaveCount(0);
+    expect(await linked()).toBe(true);
+    const receives = suggested(`${service} receives ${parcel} 1`);
+    await receives.getByRole("button", { name: /^Reject/ }).click();
+    await expect(receives).toHaveCount(0);
+
+    // Syncing again asks neither again.
+    expect((await api.post(`/api/v1/settings/schema-registries/${id}/sync`)).ok()).toBeTruthy();
+    await page.waitForTimeout(3000);
+    expect(await pending()).toBe(0);
+  } finally {
+    await api.put(`/api/v1/services/${service}/schemas`, { data: { in_schema_ids: [], out_schema_ids: [] } });
+    await api.delete(`/api/v1/settings/schema-registries/${id}`);
   }
 });

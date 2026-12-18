@@ -21,8 +21,11 @@ type stub struct {
 	// plain makes it a set of static files: query parameters are refused
 	// or, with ignore, not looked at.
 	plain, ignore bool
-	requests      []string
-	sent          []string
+	// messages are the message definitions of the group shop; without
+	// them the registry has no message model.
+	messages string
+	requests []string
+	sent     []string
 }
 
 const orders = `{"specversion":"1.0-rc4","registryid":"r","somethingnew":{"a":1}}`
@@ -108,6 +111,14 @@ func (s *stub) serve(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"type":"object","title":"v%s"}`, p[len(p)-1:])
 	case p == "/schemagroups/shop/schemas/Proto/versions/1":
 		fmt.Fprint(w, `syntax = "proto3";`)
+	case p == "/messagegroups" && s.messages != "":
+		if s.messages == "broken" {
+			http.Error(w, "no", http.StatusInternalServerError)
+			return
+		}
+		fmt.Fprint(w, `{"shop":{"messagescount":1}}`)
+	case p == "/messagegroups/shop/messages":
+		fmt.Fprint(w, s.messages)
 	default:
 		http.NotFound(w, r)
 	}
@@ -221,8 +232,8 @@ func TestDocument(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `a/Bare@1 - [the document does not include it]
-a/Broken@1 - [its document is not valid base64]
+	const want = `a/Bare@1* - [the document does not include it]
+a/Broken@1* - [its document is not valid base64]
 a/Order@1 <x/> []
 a/Order@2* {"b":1,"a":2} []
 a/Single@v1* hello []
@@ -299,6 +310,33 @@ func TestCatalogueFormat(t *testing.T) {
 	} {
 		if got := CatalogueFormat(in[0], in[1]); got != want {
 			t.Errorf("%v: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A document written by hand may not say which version is the default. It is
+// the newest one then, and a schema is never without.
+func TestDefaultVersion(t *testing.T) {
+	for what, c := range map[string]struct{ schema, want string }{
+		"named":            {`{"meta":{"defaultversionid":"1"},"versions":{"1":{},"2":{}}}`, "1"},
+		"on the version":   {`{"versions":{"1":{"isdefault":true},"2":{}}}`, "1"},
+		"the only one":     {`{"versions":{"1":{}}}`, "1"},
+		"created last":     {`{"versions":{"a":{"createdat":"2026-03-01T00:00:00Z"},"b":{"createdat":"2026-01-01T00:00:00+01:00"},"c":{}}}`, "a"},
+		"no dates":         {`{"versions":{"v1":{},"V2":{}}}`, "V2"},
+		"one not included": {`{"meta":{"defaultversionid":"3"},"versions":{"1":{}}}`, ""},
+	} {
+		var e entity
+		if err := json.Unmarshal([]byte(c.schema), &e); err != nil {
+			t.Fatal(err)
+		}
+		got := ""
+		for _, v := range e.versions("g", "s") {
+			if v.Default {
+				got += v.Version
+			}
+		}
+		if got != c.want {
+			t.Errorf("%s: %q, want %q", what, got, c.want)
 		}
 	}
 }

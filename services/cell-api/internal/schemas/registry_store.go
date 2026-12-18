@@ -248,7 +248,7 @@ func (s *Store) FailRegistrySync(ctx context.Context, orgID, id uuid.UUID, at ti
 // registry. ErrRegistryChanged means the connection is no longer the one
 // that was read.
 func (s *Store) ApplyRegistry(ctx context.Context, orgID uuid.UUID, reg Registry, read xregistry.Read, at time.Time) (SyncResult, error) {
-	res := SyncResult{Collisions: []Collision{}, Problems: []string{}}
+	res := SyncResult{Collisions: []Collision{}, Problems: []string{}, Messages: len(read.Messages)}
 	for _, p := range read.Problems {
 		res.problem(p)
 	}
@@ -349,6 +349,12 @@ func (s *Store) ApplyRegistry(ctx context.Context, orgID uuid.UUID, reg Registry
 		}
 		if err := adoptTelemetry(ctx, tx, orgID, reg.ID); err != nil {
 			return fmt.Errorf("telemetry names: %w", err)
+		}
+		// Nil when they could not be read: the ones from before stay.
+		if read.Messages != nil {
+			if err := replaceDefinitions(ctx, tx, reg.ID, read.Messages); err != nil {
+				return fmt.Errorf("message definitions: %w", err)
+			}
 		}
 		raw, err := json.Marshal(res)
 		if err != nil {

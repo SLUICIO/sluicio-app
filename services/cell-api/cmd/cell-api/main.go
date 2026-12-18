@@ -562,6 +562,15 @@ func main() {
 	handlers.SchemaDiscovery = schemaDiscovery
 	go schemaDiscovery.Run(bgCtx)
 
+	// Where a registry's message definitions and the telemetry name the
+	// same message, a proposal asks whether its schema belongs there.
+	schemaSuggester := &schemas.Suggester{
+		CH: chStore, Store: schemasStore, Inbox: api.SchemaSuggestions{H: handlers}, Org: integrations.DefaultOrgID,
+		Busy: imclickhouse.PagesBusy, Log: logger,
+	}
+	handlers.SchemaSuggester = schemaSuggester
+	go schemaSuggester.Run(bgCtx)
+
 	// The organization's schema registries, read into the catalogue (#44).
 	// On a managed instance whoever connects one is not who runs the
 	// machine, so the reader stays off the private network around it.
@@ -570,6 +579,7 @@ func main() {
 		Changed: func(ctx context.Context, reg schemas.Registry, res schemas.SyncResult) {
 			handlers.RecordRegistrySync(ctx, integrations.DefaultOrgID, reg, res)
 		},
+		Synced: schemaSuggester.Kick,
 	}
 	handlers.SchemaRegistries = schemaRegistries
 	go schemaRegistries.Run(bgCtx)

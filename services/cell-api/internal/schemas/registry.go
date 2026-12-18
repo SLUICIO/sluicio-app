@@ -88,6 +88,9 @@ type SyncResult struct {
 	Added   int `json:"added"`
 	Changed int `json:"changed"`
 	Removed int `json:"removed"`
+	// Messages are the message definitions that name one of its schemas,
+	// which suggestions are made from.
+	Messages int `json:"messages"`
 	// Collisions are versions left out because the catalogue already has
 	// another schema with that name and version.
 	Collisions     []Collision `json:"collisions"`

@@ -49,8 +49,21 @@ type Group struct {
 // Read is what one pass over a registry found.
 type Read struct {
 	Versions []Version
+	// Messages are the message definitions that name one of the registry's
+	// schemas. Nil when they could not be read, and nothing is known.
+	Messages []Message
 	// Problems are what kept something from being read while the rest was.
 	Problems []string
+}
+
+// define fills in the message definitions.
+func (r *Read) define(d definitions, problems []string) {
+	messages, more := d.messages()
+	if messages == nil {
+		messages = []Message{}
+	}
+	r.Messages = messages
+	r.Problems = append(append(r.Problems, problems...), more...)
 }
 
 // Client reads registries.
@@ -420,6 +433,17 @@ func (c *Client) Read(ctx context.Context, src Source, unchanged Unchanged) (Rea
 			return Read{}, errTooMany
 		}
 	}
+	// The schemas are what the catalogue is for: a server that fails on
+	// the rest has still given those.
+	defs, problems, err := r.definitions(ctx)
+	if ctx.Err() != nil {
+		return Read{}, ctx.Err()
+	}
+	if err != nil {
+		out.Problems = append(out.Problems, fmt.Sprintf("the message definitions could not be read: %v", err))
+		return out, nil
+	}
+	out.define(defs, problems)
 	return out, nil
 }
 
@@ -448,6 +472,7 @@ func (r *reader) document(ctx context.Context, raw []byte) (Read, error) {
 			v.Problem = "the document does not include it"
 		}
 	}
+	out.define(documentDefinitions(raw))
 	return out, ctx.Err()
 }
 

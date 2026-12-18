@@ -179,6 +179,12 @@ function RegistryCard({
             · synced {formatRelative(r.last_success_at)}, {syncSummary(r)}
           </span>
         )}
+        {!!res?.messages && (
+          <div className="muted" style={{ marginTop: 4 }}>
+            {res.messages} message definition{res.messages === 1 ? "" : "s"}. Where they match your telemetry, a suggestion
+            appears under <Link to="/proposals">Proposals</Link>.
+          </div>
+        )}
       </div>
 
       {r.last_error && !r.syncing && (

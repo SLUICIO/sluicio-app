@@ -456,7 +456,7 @@ func buildTools(s *Server) []tool {
 		// the inbox filled with the same suggestion every run (issue
 		// #10, design problem 2). Read-only and RBAC-scoped like
 		// everything else.
-		{Name: "sluicio_list_proposals", Output: listProposalsOut, Description: "List change proposals filed against this org, with their state (pending/approved/rejected/expired/superseded). Call this BEFORE filing a proposal: an identical pending one is rejected as a duplicate, and re-proposing something a human already rejected wastes their attention. `state` filters; omit it to see everything.", Schema: objSchema(map[string]any{"state": strProp("Filter by state: pending, approved, rejected, expired, superseded.")}),
+		{Name: "sluicio_list_proposals", Output: listProposalsOut, Description: "List change proposals filed against this org, with their state (pending/approved/rejected/expired/superseded). Sluicio files some by itself: where a schema registry's message definitions match the telemetry, it suggests which schema a message type or a service has (target_kind schema_alias and service_schema), with the evidence in rationale. Call this BEFORE filing a proposal: an identical pending one is rejected as a duplicate, and re-proposing something a human already rejected wastes their attention. `state` filters; omit it to see everything.", Schema: objSchema(map[string]any{"state": strProp("Filter by state: pending, approved, rejected, expired, superseded.")}),
 			Call: func(a map[string]any) (string, error) {
 				q := url.Values{}
 				if v := argStr(a, "state"); v != "" {

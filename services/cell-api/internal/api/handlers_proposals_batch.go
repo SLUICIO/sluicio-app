@@ -164,7 +164,7 @@ func (h *Handlers) decideProposalBatch(w http.ResponseWriter, r *http.Request, d
 	}
 	pending := make([]proposals.Proposal, 0, len(all))
 	for _, p := range all {
-		if p.Pending() {
+		if p.Pending() && h.canSeeProposal(r, p) {
 			pending = append(pending, p)
 		}
 	}

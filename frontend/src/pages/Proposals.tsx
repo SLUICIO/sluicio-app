@@ -18,7 +18,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { NotificationChannel, Proposal, ProposalChange, ProposalDetail, ProposalState } from "../api/types";
-import { diffValue, groupProposals, isCreateProposal, proposalKindLabel, proposedRuleLines } from "../lib/proposalView";
+import { diffValue, groupProposals, isCreateProposal, proposalKindLabel, proposedRuleLines, proposerKindLabel } from "../lib/proposalView";
 
 /** One side of a diff: inline when short, a block when it is a list or object.
  *  Channel ids read as the channels' names, and none as the profile. */
@@ -36,7 +36,7 @@ function DiffValue({ v, field, channelName, className }: { v: unknown; field: st
   );
 }
 
-/** A proposal that creates a check or a completion rule: what it would be, then the request. */
+/** A proposal that creates something: what it would be, then the value it carries. */
 function ProposedRule({ kind, change }: { kind: string; change: ProposalChange }) {
   const lines = proposedRuleLines(kind, change.after);
   return (
@@ -49,7 +49,7 @@ function ProposedRule({ kind, change }: { kind: string; change: ProposalChange }
       ))}
       <details>
         <summary className="muted" style={{ cursor: "pointer", fontSize: 12 }}>
-          The request approving sends
+          The proposed value
         </summary>
         <pre style={{ margin: "6px 0 0", whiteSpace: "pre-wrap", fontSize: 12 }}>{JSON.stringify(change.after, null, 2)}</pre>
       </details>
@@ -148,8 +148,7 @@ function ProposalCard({
             <StatePill state={p.state} />
             <span className="prop-chip">{proposalKindLabel(p.target_kind)}</span>
             <span>
-              {p.proposed_by_kind === "service_account" ? "agent" : "user"} ·{" "}
-              {p.proposed_by_label}
+              {proposerKindLabel(p.proposed_by_kind)} · {p.proposed_by_label}
             </span>
             {p.via === "mcp" && <span className="prop-chip">via MCP</span>}
             {isPending && <span>{relativeDays(p.expires_at)}</span>}
@@ -277,7 +276,7 @@ function BatchCard({ batchID, items, ...props }: CardProps & { batchID: string; 
           <div className="prop-card__meta">
             <span className="prop-chip">Batch</span>
             <span>
-              {first.proposed_by_kind === "service_account" ? "agent" : "user"} · {first.proposed_by_label}
+              {proposerKindLabel(first.proposed_by_kind)} · {first.proposed_by_label}
             </span>
             {first.via === "mcp" && <span className="prop-chip">via MCP</span>}
             {pending.length > 0 && pending.length < items.length && <span>{pending.length} still pending</span>}
@@ -422,8 +421,9 @@ export default function Proposals() {
         <div>
           <h1 className="page__title">Proposals</h1>
           <p className="page__subtitle">
-            Change requests filed by agents. Nothing here has been applied — approving runs the
-            same update you would make by hand.
+            Changes suggested by agents, and by Sluicio where a schema registry matches your
+            telemetry. Nothing here has been applied: approving runs the same update you would make
+            by hand.
           </p>
         </div>
         <div className="toolbar" role="group" aria-label="Filter proposals">
@@ -445,8 +445,8 @@ export default function Proposals() {
           <b>{filter === "pending" ? "No proposals waiting" : "No proposals yet"}</b>
           <p className="muted" style={{ marginTop: 6 }}>
             When an agent suggests a change (tuning a noisy check, a new health check or
-            completion rule, an integration's settings) it appears here for review instead of
-            being applied.
+            completion rule, an integration's settings), or a connected schema registry says which
+            schema your messages carry, it appears here for review instead of being applied.
           </p>
         </div>
       ) : (

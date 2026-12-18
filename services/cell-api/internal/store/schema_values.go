@@ -20,6 +20,8 @@ type SchemaAttribute struct {
 	// OnlyValues, when not nil, reads only these values: an attribute that
 	// hit the limit on new schemas is still followed for the ones it has.
 	OnlyValues []string
+	// Without skips a span that has any of these attributes.
+	Without []string
 }
 
 // SchemaSpanKinds are the span kinds as the schema setting names them.
@@ -114,6 +116,9 @@ func pickSchema(attrs []SchemaAttribute, kind string) schemaPick {
 		}
 		if len(a.Services) > 0 {
 			cond = append(cond, "ServiceName IN "+literals(a.Services))
+		}
+		for _, k := range a.Without {
+			cond = append(cond, "trimBoth(SpanAttributes["+sqlString(k)+"]) = ''")
 		}
 		pick = append(pick, strings.Join(cond, " AND "), fmt.Sprint(i+1))
 		value = append(value, fmt.Sprintf("attr = %d", i+1), v)

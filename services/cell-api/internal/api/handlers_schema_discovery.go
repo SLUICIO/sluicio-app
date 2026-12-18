@@ -86,6 +86,7 @@ func (h *Handlers) putSchemaDiscovery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.SchemaDiscovery.Kick()
+	h.SchemaSuggester.Kick()
 	keys := make([]string, 0, len(d.Attributes))
 	for _, a := range d.Attributes {
 		keys = append(keys, a.Key)

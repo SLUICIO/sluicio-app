@@ -131,8 +131,10 @@ type Handlers struct {
 	// SchemaRegistries is the job that reads the organization's schema
 	// registries (#44).
 	SchemaRegistries *schemas.RegistrySyncer
-	Maps             *maps.Store
-	Identity         *identity.Store
+	// SchemaSuggester proposes where a registry's schemas belong.
+	SchemaSuggester *schemas.Suggester
+	Maps            *maps.Store
+	Identity        *identity.Store
 	// Settings is the cell-wide key/value store (retention policy and
 	// future global knobs). Nil-safe at the handler level — the cell-
 	// settings endpoints return 503 if it's not wired.

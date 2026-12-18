@@ -26,6 +26,10 @@ export function proposalKindLabel(kind: string): string {
       return "Service links";
     case "system_links":
       return "System links";
+    case "schema_alias":
+      return "Schema of a message type";
+    case "service_schema":
+      return "Schema on a service";
     default:
       return kind.replace(/_/g, " ");
   }
@@ -33,7 +37,12 @@ export function proposalKindLabel(kind: string): string {
 
 /** A create proposal carries one change, the rule, with nothing before it. */
 export function isCreateProposal(kind: string): boolean {
-  return kind === "new_alert_rule" || kind === "new_completion_rule";
+  return kind === "new_alert_rule" || kind === "new_completion_rule" || kind === "schema_alias" || kind === "service_schema";
+}
+
+/** Who filed it, as the inbox names them. */
+export function proposerKindLabel(kind: string): string {
+  return kind === "service_account" ? "agent" : kind === "cell" ? "Sluicio" : "user";
 }
 
 export interface SummaryLine {
@@ -41,11 +50,23 @@ export interface SummaryLine {
   value: string;
 }
 
-/** The lines a reviewer reads for a proposed new check or completion rule. */
+/** The lines a reviewer reads for what a proposal would create. */
 export function proposedRuleLines(kind: string, after: unknown): SummaryLine[] {
   if (!after || typeof after !== "object") return [];
   const r = after as Record<string, unknown>;
   const lines: SummaryLine[] = [];
+  if (kind === "schema_alias") {
+    return [
+      { label: "Message type", value: String(r.value) },
+      { label: "Read as schema", value: String(r.schema) },
+    ];
+  }
+  if (kind === "service_schema") {
+    return [
+      { label: "Service", value: String(r.service) },
+      { label: r.direction === "in" ? "Receives" : "Sends", value: [r.schema, r.version].filter(Boolean).join(" ") },
+    ];
+  }
   if (r.name) lines.push({ label: "Name", value: String(r.name) });
   if (r.severity) lines.push({ label: "Severity", value: String(r.severity) });
 

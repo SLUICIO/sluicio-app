@@ -657,13 +657,17 @@ func structuredResult(name, body string) (map[string]any, error) {
 var listProposalsOut = outSchema(map[string]any{
 	"proposals": arrOf("Proposals filed against this org, newest first.", map[string]any{
 		"id":                strOut("Proposal id (uuid)."),
-		"target_kind":       strOut("alert_rule (a check's settings), completion_rule (an existing completion rule), new_alert_rule, new_completion_rule or integration_settings."),
+		"target_kind":       strOut("alert_rule (a check's settings), completion_rule (an existing completion rule), new_alert_rule, new_completion_rule, integration_settings, service_links, system_links, schema_alias (a message type in the telemetry should be read as a schema from a registry) or service_schema (a schema from a registry should be set on a service)."),
 		"batch_id":          strOut("The batch it was filed in with others, reviewed together. Absent for a proposal filed on its own."),
 		"target_id":         strOut("The thing it changes, or where a create goes (the integration of a new completion rule). ABSENT for a new health check."),
 		"target_label":      strOut("Human-readable name of the target, or of what would be created."),
 		"rationale":         strOut("Why it was proposed, shown verbatim to the reviewer."),
 		"state":             strOut("pending | approved | rejected | expired | superseded. Only pending awaits a decision; re-filing something rejected wastes the reviewer's attention."),
+		"proposed_by_kind":  strOut("service_account, user, or cell for what Sluicio found by itself, such as where a registry's schemas belong."),
 		"proposed_by_label": strOut("Who or what filed it."),
+		"changes": arrOf("What it would change: field, before and after. For schema_alias, after is {value, schema_id, schema}; for service_schema it is {service, direction, schema_id, schema, version}.", map[string]any{
+			"field": strOut("The setting."),
+		}),
 		"dedup_key":         strOut("Identifies what a CREATE proposal would create. An identical pending proposal is refused as a duplicate."),
 		"expires_at":        strOut("When it stops being reviewable (RFC3339)."),
 		"created_at":        strOut("When it was filed (RFC3339)."),

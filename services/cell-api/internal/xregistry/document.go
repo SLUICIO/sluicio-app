@@ -65,6 +65,7 @@ type entity struct {
 	Documentation string            `json:"documentation"`
 	Labels        map[string]string `json:"labels"`
 	Epoch         int64             `json:"epoch"`
+	CreatedAt     string            `json:"createdat"`
 	ModifiedAt    string            `json:"modifiedat"`
 	IsDefault     bool              `json:"isdefault"`
 	Format        string            `json:"format"`
@@ -205,7 +206,25 @@ func (e entity) versions(groupID, schemaID string) []Version {
 		v.Default = v.Default || id == def
 		out = append(out, v)
 	}
+	if def == "" && !slices.ContainsFunc(out, func(v Version) bool { return v.Default }) {
+		out[e.newest()].Default = true
+	}
 	return out
+}
+
+// newest is the position, in the order of the keys, of the version that is
+// the default when nothing says which is, as a document written by hand may
+// not: the one created last, and then the one whose id sorts last.
+func (e entity) newest() int {
+	keys := sortedKeys(e.Versions)
+	best, at := 0, time.Time{}
+	for i, id := range keys {
+		created, _ := time.Parse(time.RFC3339Nano, e.Versions[id].CreatedAt)
+		if c := created.Compare(at); c > 0 || (c == 0 && strings.ToLower(id) >= strings.ToLower(keys[best])) {
+			best, at = i, created
+		}
+	}
+	return best
 }
 
 func sortedKeys[T any](m map[string]T) []string {

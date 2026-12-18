@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -393,10 +394,11 @@ func (h *Handlers) listProposals(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
 		return
 	}
-	pending, err := h.Proposals.PendingCount(r.Context(), orgID)
+	pending, err := h.pendingProposals(r)
 	if err != nil {
 		h.Logger.Warn("proposal pending count failed", "err", err)
 	}
+	list = slices.DeleteFunc(list, func(p proposals.Proposal) bool { return !h.canSeeProposal(r, p) })
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"proposals": list, "pending_count": pending})
 }
 
@@ -417,7 +419,7 @@ func (h *Handlers) getProposal(w http.ResponseWriter, r *http.Request) {
 	}
 	orgID := middleware.OrgID(r)
 	p, err := h.Proposals.Get(r.Context(), orgID, id)
-	if errors.Is(err, proposals.ErrNotFound) {
+	if errors.Is(err, proposals.ErrNotFound) || (err == nil && !h.canSeeProposal(r, p)) {
 		httpserver.WriteError(w, http.StatusNotFound, "not found")
 		return
 	}
@@ -474,7 +476,7 @@ func (h *Handlers) decideProposal(w http.ResponseWriter, r *http.Request, decisi
 
 	orgID := middleware.OrgID(r)
 	p, err := h.Proposals.Get(r.Context(), orgID, id)
-	if errors.Is(err, proposals.ErrNotFound) {
+	if errors.Is(err, proposals.ErrNotFound) || (err == nil && !h.canSeeProposal(r, p)) {
 		httpserver.WriteError(w, http.StatusNotFound, "not found")
 		return
 	}

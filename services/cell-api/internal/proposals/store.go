@@ -81,6 +81,8 @@ type Proposal struct {
 	Changes   []Change `json:"changes"`
 	Rationale string   `json:"rationale"`
 
+	// ProposedByKind is service_account, user, or cell for what the cell
+	// found by itself.
 	ProposedByKind  string     `json:"proposed_by_kind"`
 	ProposedByID    *uuid.UUID `json:"proposed_by_id,omitempty"`
 	ProposedByLabel string     `json:"proposed_by_label"`
@@ -302,6 +304,34 @@ func (s *Store) PendingCount(ctx context.Context, orgID uuid.UUID) (int, error) 
 	err := s.pool.QueryRow(ctx,
 		`SELECT count(*) FROM proposals WHERE org_id=$1 AND state='pending'`, orgID).Scan(&n)
 	return n, err
+}
+
+// PendingOfKinds returns every pending proposal of some kinds.
+func (s *Store) PendingOfKinds(ctx context.Context, orgID uuid.UUID, kinds []string) ([]Proposal, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+cols+` FROM proposals WHERE org_id=$1 AND state='pending' AND target_kind = ANY($2) ORDER BY created_at`, orgID, kinds)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Proposal, error) { return scan(row) })
+}
+
+// Asked says which of the keys were proposed before and are waiting or
+// were answered. One that expired unread may be proposed again. This is
+// for what the cell proposes by itself: it would otherwise repeat a
+// question every hour that somebody has said no to.
+func (s *Store) Asked(ctx context.Context, orgID uuid.UUID, kinds, keys []string) (map[string]bool, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT dedup_key FROM proposals
+		WHERE org_id=$1 AND target_kind = ANY($2) AND dedup_key = ANY($3) AND state IN ('pending', 'approved', 'rejected')`, orgID, kinds, keys)
+	if err != nil {
+		return nil, err
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	out := make(map[string]bool, len(found))
+	for _, k := range found {
+		out[k] = true
+	}
+	return out, err
 }
 
 // CheckDrift compares each change's Before against the target's value

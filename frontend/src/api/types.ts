@@ -431,6 +431,8 @@ export interface SchemaRegistry {
     added: number;
     changed: number;
     removed: number;
+    /** Message definitions, which suggestions are made from. Absent before v0.11.257. */
+    messages?: number;
     collisions: { group: string; schema: string; name: string; version: string; with?: string }[];
     collision_count: number;
     problems: string[];
@@ -3589,7 +3591,8 @@ export interface Proposal {
   target_label: string;
   changes: ProposalChange[];
   rationale: string;
-  proposed_by_kind: "service_account" | "user";
+  /** cell: found by Sluicio itself. */
+  proposed_by_kind: "service_account" | "user" | "cell";
   proposed_by_id?: string;
   proposed_by_label: string;
   /** How it arrived: "mcp" for an agent, "api" for a direct call. */
