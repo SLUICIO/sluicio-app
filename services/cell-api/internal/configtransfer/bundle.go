@@ -406,7 +406,10 @@ type DashboardItem struct {
 	Position    int     `json:"position"`
 	EntityKind  string  `json:"entity_kind,omitempty"`
 	Integration *string `json:"integration,omitempty"` // slug
-	SystemName  *string `json:"system_name,omitempty"`
+	// SystemName is the service a "system" item is about; System is the
+	// name of the system a "system_entity" item is.
+	SystemName *string `json:"system_name,omitempty"`
+	System     *string `json:"system,omitempty"`
 }
 
 // CellSetting rows are cell-wide (retention, alert email template,

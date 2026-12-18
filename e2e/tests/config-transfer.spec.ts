@@ -106,7 +106,7 @@ test.describe("Config export & import", () => {
 
   test("dry-run reports changes and applies nothing", async () => {
     const res = await target.post("/api/v1/settings/config-import?mode=strict&dry_run=true", { data: bundle });
-    expect(res.status()).toBe(200);
+    expect(res.status(), await res.text()).toBe(200);
     const report = await res.json();
     expect(report.dry_run).toBe(true);
     expect(report.sections.integrations.created).toBeGreaterThan(0);

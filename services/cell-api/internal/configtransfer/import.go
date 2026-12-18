@@ -1225,10 +1225,24 @@ func (r *resolver) importDashboards(dashboards []Dashboard) func() error {
 					}
 					integID = iid
 				}
+				var sysID any
+				if it.System != nil {
+					sid, err := r.system(*it.System)
+					if err != nil {
+						return err
+					}
+					sysID = sid
+				}
+				if it.EntityKind == "system_entity" && sysID == nil {
+					// A file from before the system was exported. The rest
+					// of it is still good.
+					r.rep.warnf("dashboard %q: a pinned system is left out, the file does not name it", d.Name)
+					continue
+				}
 				if _, err := r.tx.Exec(r.ctx, `
-					INSERT INTO dashboard_items (dashboard_id, integration_id, widget_type, position, entity_kind, system_name)
-					VALUES ($1,$2,$3,$4,NULLIF($5,''),$6)`,
-					id, integID, it.WidgetType, it.Position, it.EntityKind, it.SystemName); err != nil {
+					INSERT INTO dashboard_items (dashboard_id, integration_id, widget_type, position, entity_kind, system_name, system_id)
+					VALUES ($1,$2,$3,$4,NULLIF($5,''),$6,$7)`,
+					id, integID, it.WidgetType, it.Position, it.EntityKind, it.SystemName, sysID); err != nil {
 					return err
 				}
 			}

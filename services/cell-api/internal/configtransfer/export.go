@@ -64,7 +64,7 @@ func Export(ctx context.Context, tx pgx.Tx, orgID string, appVersion string) (*B
 		{"message_views", func() error { return exportMessageViews(ctx, tx, orgID, b, groupSlug, integSlug) }},
 		{"templates", func() error { return exportTemplates(ctx, tx, orgID, b) }},
 		{"alert_rules", func() error { return exportAlertRules(ctx, tx, orgID, b, integSlug, groupSlug, channelName) }},
-		{"dashboards", func() error { return exportDashboards(ctx, tx, orgID, b, groupSlug, integSlug) }},
+		{"dashboards", func() error { return exportDashboards(ctx, tx, orgID, b, groupSlug, integSlug, systemName) }},
 		{"cell_settings", func() error { return exportCellSettings(ctx, tx, b) }},
 		{"payload_links", func() error { return exportPayloadLinks(ctx, tx, orgID, b) }},
 		{"schema_discovery", func() error { return exportSchemaDiscovery(ctx, tx, orgID, b) }},
@@ -915,7 +915,7 @@ func exportAlertRules(ctx context.Context, tx pgx.Tx, org string, b *Bundle, int
 	return nil
 }
 
-func exportDashboards(ctx context.Context, tx pgx.Tx, org string, b *Bundle, groupSlug, integSlug map[string]string) error {
+func exportDashboards(ctx context.Context, tx pgx.Tx, org string, b *Bundle, groupSlug, integSlug, systemName map[string]string) error {
 	rows, err := tx.Query(ctx, `
 		SELECT id, name, is_default, auto_include_all, COALESCE(default_widget_type,''), COALESCE(position,0), group_id,
 		       environments, COALESCE(include_rule::text, '')
@@ -950,21 +950,26 @@ func exportDashboards(ctx context.Context, tx pgx.Tx, org string, b *Bundle, gro
 	}
 	for i, did := range dids {
 		irows, err := tx.Query(ctx, `
-			SELECT widget_type, COALESCE(position,0), COALESCE(entity_kind,''), integration_id, system_name
+			SELECT widget_type, COALESCE(position,0), COALESCE(entity_kind,''), integration_id, system_name, system_id
 			FROM dashboard_items WHERE dashboard_id=$1 ORDER BY position`, did)
 		if err != nil {
 			return err
 		}
 		for irows.Next() {
 			var it DashboardItem
-			var integID *string
-			if err := irows.Scan(&it.WidgetType, &it.Position, &it.EntityKind, &integID, &it.SystemName); err != nil {
+			var integID, sysID *string
+			if err := irows.Scan(&it.WidgetType, &it.Position, &it.EntityKind, &integID, &it.SystemName, &sysID); err != nil {
 				irows.Close()
 				return err
 			}
 			if integID != nil {
 				if s, ok := integSlug[*integID]; ok {
 					it.Integration = &s
+				}
+			}
+			if sysID != nil {
+				if s, ok := systemName[*sysID]; ok {
+					it.System = &s
 				}
 			}
 			b.Sections.Dashboards[i].Items = append(b.Sections.Dashboards[i].Items, it)
