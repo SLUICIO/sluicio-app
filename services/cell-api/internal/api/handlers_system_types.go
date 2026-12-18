@@ -10,10 +10,12 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -86,6 +88,19 @@ func (h *Handlers) mergedSystemTypes(ctx context.Context, orgID uuid.UUID) ([]ef
 		out = append(out, byKey[k])
 	}
 	return out, nil
+}
+
+// sortTypesByLabel puts a list of types in the order a reader looks them
+// up in: by name, whatever its case ("cert-manager" among the Cs), and not
+// the order they were added to the code. Only for showing them; detection
+// keeps the catalog's own order.
+func sortTypesByLabel(types []effectiveType) {
+	slices.SortStableFunc(types, func(a, b effectiveType) int {
+		return cmp.Or(
+			strings.Compare(strings.ToLower(a.Template.Label), strings.ToLower(b.Template.Label)),
+			strings.Compare(a.Template.Kind, b.Template.Kind),
+		)
+	})
 }
 
 // effectiveTemplates is mergedSystemTypes reduced to the templates the engine
@@ -174,6 +189,7 @@ func (h *Handlers) listSystemTypes(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
 		return
 	}
+	sortTypesByLabel(merged)
 	out := make([]systemTypeDTO, len(merged))
 	for i, e := range merged {
 		out[i] = effectiveToDTO(e)
