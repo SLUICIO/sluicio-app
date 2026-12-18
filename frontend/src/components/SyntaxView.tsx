@@ -2,8 +2,8 @@
 //
 // SyntaxView — Prism-backed read-only viewer for schema content. Maps
 // the schema's declared `format` onto a Prism language and renders the
-// highlighted markup. Falls back to plain monospace text when the
-// format is unknown.
+// highlighted markup. When the format does not say, the content does: JSON
+// and XML are recognised. Anything else is plain monospace text.
 
 import { useMemo } from "react";
 
@@ -13,16 +13,20 @@ import Prism from "prismjs";
 import "prismjs/components/prism-markup"; // xml / html / svg / xslt-as-xml
 import "prismjs/components/prism-json";
 import "prismjs/components/prism-yaml";
+// Liquid is a template language and needs this one first. Without it, its
+// hook throws while highlighting any language, not only Liquid.
+import "prismjs/components/prism-markup-templating";
 import "prismjs/components/prism-liquid";
 import "prismjs/components/prism-protobuf";
 import "prismjs/components/prism-bash"; // used by openapi-as-yaml diffs etc.
-import "prismjs/themes/prism.css";
 
 const FORMAT_TO_LANGUAGE: Record<string, string> = {
   json: "json",
+  jsonschema: "json",
   yaml: "yaml",
   yml: "yaml",
   xml: "markup",
+  xsd: "markup",
   xslt: "markup",
   html: "markup",
   liquid: "liquid",
@@ -39,6 +43,25 @@ export function formatToLanguage(format: string | undefined | null): string {
   return FORMAT_TO_LANGUAGE[format.toLowerCase()] ?? "none";
 }
 
+/** The language to highlight in: what the format says, unless the content
+ *  says otherwise (OpenAPI is written in both YAML and JSON). */
+export function languageOf(format: string | undefined | null, content: string): string {
+  const lang = formatToLanguage(format);
+  const start = content.trimStart();
+  if (lang === "none" && start.startsWith("<")) return "markup";
+  if (lang === "none" || lang === "yaml") {
+    if (start.startsWith("{") || start.startsWith("[")) {
+      try {
+        JSON.parse(content);
+        return "json";
+      } catch {
+        /* not JSON after all */
+      }
+    }
+  }
+  return lang;
+}
+
 interface Props {
   content: string;
   format: string;
@@ -50,7 +73,7 @@ interface Props {
 }
 
 export default function SyntaxView({ content, format, noWrap = true, maxHeight = 360 }: Props) {
-  const lang = formatToLanguage(format);
+  const lang = languageOf(format, content);
   const html = useMemo(() => {
     if (lang === "none" || !Prism.languages[lang]) {
       return escapeHtml(content);
@@ -64,7 +87,7 @@ export default function SyntaxView({ content, format, noWrap = true, maxHeight =
 
   return (
     <pre
-      className={`language-${lang}`}
+      className={`syntax language-${lang}`}
       style={{
         margin: 0,
         padding: 12,

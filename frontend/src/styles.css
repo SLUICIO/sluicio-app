@@ -2258,6 +2258,33 @@ input[type="checkbox"][aria-invalid="true"] { outline: 2px solid var(--err); out
 .sparkline__tip-value { display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
 .sparkline__tip-swatch { width: 8px; height: 8px; border-radius: 2px; }
 
+/* ── SyntaxView ──────────────────────────────────────────────────────
+   Prism's tokens in the app's own colours, so they can be read in both
+   themes (Prism's default theme is for a light page only). */
+.syntax { color: var(--ink); tab-size: 2; }
+.syntax .token.property,
+.syntax .token.tag,
+.syntax .token.keyword,
+.syntax .token.atrule,
+.syntax .token.key,
+.syntax .token.class-name,
+.syntax .token.function { color: color-mix(in oklab, var(--primary) 75%, var(--primary-ink)); font-weight: 600; }
+.syntax .token.string,
+.syntax .token.scalar,
+.syntax .token.attr-value { color: color-mix(in oklab, var(--ok) 75%, var(--ok-ink)); }
+.syntax .token.number,
+.syntax .token.boolean,
+.syntax .token.null,
+.syntax .token.constant,
+.syntax .token.datetime,
+.syntax .token.attr-name { color: color-mix(in oklab, var(--warn) 75%, var(--warn-ink)); }
+.syntax .token.comment,
+.syntax .token.prolog,
+.syntax .token.doctype,
+.syntax .token.cdata { color: var(--muted); font-style: italic; }
+.syntax .token.punctuation,
+.syntax .token.operator { color: var(--muted); font-weight: 400; }
+
 /* ── EditDrawer ──────────────────────────────────────────────────────
    Overlay drawer for the admin pages' create / edit forms (Tags,
    Schemas, Maps, Metadata fields). Rendered via a portal to
