@@ -40,19 +40,23 @@ export default function SchemaDiscoverySettings() {
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
 
-  const load = () =>
+  // current says whether the answer is still wanted: one that comes late
+  // must not replace what somebody has begun to edit.
+  const load = (current = () => true) =>
     api
       .getSchemaDiscovery()
       .then((r) => {
+        if (!current()) return;
         setLoaded(r);
         setAttributes(r.attributes ?? []);
         setAliases(aliasRows(r.aliases ?? {}));
         setWithin(r.assume_within_hours ?? 24);
       })
-      .catch((e) => setError(message(e)));
+      .catch((e) => current() && setError(message(e)));
 
   useEffect(() => {
-    void load();
+    let live = true;
+    void load(() => live);
     // Suggestions for the pickers; each works without them.
     api
       .messageFields("7d")
@@ -70,6 +74,9 @@ export default function SchemaDiscoverySettings() {
       .listSchemaNames()
       .then((r) => setNames([...new Set((r.schemas ?? []).map((s) => s.name))]))
       .catch(() => setNames([]));
+    return () => {
+      live = false;
+    };
   }, []);
 
   const wire = useMemo(() => discoveryWire(attributes, aliases, within), [attributes, aliases, within]);
