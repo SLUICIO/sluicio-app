@@ -3,8 +3,27 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.256 — 2026-12-18
+
+- fix(messages): fill the schema and payload-link columns for integration grants (167ff0c)
+- fix(schemas): open the schemas of an integration somebody was granted (fc666ea)
+- fix(schemas): highlight the content of schemas and maps (eb3cb26)
+- feat(schemas): open a schema beside the page its name stands on (e7395a2)
+- feat(messages): say which schemas a message carried, and filter on one (5da61b0)
+- fix(configtransfer): import a service's schemas before the service has sent anything (05f94e4)
+- feat(schemas): keep the schemas of an xRegistry in the catalogue (#44) (77ff718)
+- feat(integrations): say what each service receives and sends (725442d)
+- fix(metrics): open a metric row from the keyboard (15fdb80)
+- feat(integrations): mark the required fields that are empty (f340586)
+- feat(system-types): PostgreSQL, MySQL and Apache Cassandra (d83c1df)
+- feat(system-types): list the types by name (876e192)
+- feat(environments): one environment choice in the top bar, followed by every page (ed2247a)
+- fix(alerting): a new integration's first alerts name their environment (e6390a7)
+- feat(environments): what is listed from Postgres follows the environment (e0310bf)
+
 ## v0.11.255 — 2026-12-18
 
+- release v0.11.255 - refresh internal changelog (2876601)
 - test(e2e): pick the schema attribute whether or not its key has loaded (8648c81)
 - fix(configtransfer): a dashboard with a pinned system can be imported again (f5a2ab3)
 - fix(settings): a late answer no longer replaces an edited schema setting (bee269b)
