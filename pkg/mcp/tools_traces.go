@@ -185,10 +185,12 @@ func (s *Server) searchTraces(a map[string]any) (string, error) {
 		return "", err
 	}
 
+	schema := argStr(a, "schema")
+
 	// Errors only is the default for triage, and wrong for a lookup: the
 	// invoice someone asks about is most often one that went through.
 	var filters []map[string]any
-	if argBool(a, "errors_only", len(attrFilters) == 0 && integ.ID == "") {
+	if argBool(a, "errors_only", len(attrFilters) == 0 && integ.ID == "" && schema == "") {
 		filters = append(filters, map[string]any{"field": "status", "op": "is", "value": "err"})
 	}
 	if integ.Name != "" {
@@ -200,6 +202,9 @@ func (s *Server) searchTraces(a map[string]any) (string, error) {
 	if v := argStr(a, "query"); v != "" {
 		filters = append(filters, map[string]any{"field": "errorType", "op": "contains", "value": v})
 	}
+	if schema != "" {
+		filters = append(filters, map[string]any{"field": "schema", "op": "is", "value": schema})
+	}
 	filters = append(filters, attrFilters...)
 
 	limit := argInt(a, "limit", 100)
@@ -208,9 +213,9 @@ func (s *Server) searchTraces(a map[string]any) (string, error) {
 	}
 	q := rangeArg(a, "24h")
 	envArg(q, a)
-	// Payload links travel inline: an agent would rather wait than make a
+	// Payload links and schemas travel inline: an agent would rather wait than make a
 	// second call for them.
-	body := map[string]any{"filters": filters, "limit": limit, "payload_links": true}
+	body := map[string]any{"filters": filters, "limit": limit, "payload_links": true, "schemas": true}
 	// Within an integration, each message also says where it stands
 	// against the integration's trace-completion rules: complete, or
 	// waiting or delayed at a stage.

@@ -647,7 +647,7 @@ export default function ServiceDetail() {
                     </button>
                   </div>
                 )}
-                <ServiceMessagesTab serviceName={name} />
+                <ServiceMessagesTab serviceName={name} schemas={meta?.schemas} />
                 {showTraceAlert && (
                   <CreateTraceAlertDrawer serviceName={name} onClose={() => setShowTraceAlert(false)} />
                 )}

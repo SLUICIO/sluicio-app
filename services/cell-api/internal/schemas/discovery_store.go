@@ -289,15 +289,7 @@ func (c *catalogue) find(ctx context.Context, name, attribute string) (id uuid.U
 	if c.known == nil {
 		c.known, c.room = map[string]uuid.UUID{}, map[string]int{}
 	}
-	// The name the telemetry uses comes first: it is how a renamed schema
-	// is found. Then the catalogue's own name, or the id a registry has it
-	// under; with several versions the one without a version, since the
-	// telemetry names none, or the registry's default.
-	err = c.tx.QueryRow(ctx, `
-		SELECT id FROM schemas
-		WHERE organization_id = $1 AND (observed_name = $2 OR name = $2 OR (origin = 'registry' AND registry_schema = $2))
-		ORDER BY (observed_name IS NOT DISTINCT FROM $2) DESC, (version = '') DESC, (removed_at IS NULL) DESC, registry_default DESC, updated_at DESC, id
-		LIMIT 1`, c.org, name).Scan(&id)
+	err = c.tx.QueryRow(ctx, schemaByTelemetryName("id", "$1", "$2"), c.org, name).Scan(&id)
 	if err == nil {
 		c.known[name] = id
 		_, err = c.tx.Exec(ctx, `

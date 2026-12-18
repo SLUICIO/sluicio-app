@@ -38,7 +38,7 @@ catalog in docs/testing/protocols/).
 | `system-types-sharing` | Shareable system types | Export any system type (built-ins included) as a portable `.systemtype.yaml`/JSON, share it anywhere, import into another cell — docs/system-types-sharing.md |
 | `monitoring-templates` | Monitoring templates | Reusable check bundles applied per system |
 | `tags-metadata` | Tags & metadata fields | Org-defined tags, typed metadata fields; searchable (`meta:` filters) |
-| `schemas` | Schemas | Catalogue of message types with the services that send and receive them, added by hand or read from chosen span attributes, with aliases, a limit per attribute and links per integration slice |
+| `schemas` | Schemas | Catalogue of message types with the services that send and receive them, added by hand or read from chosen span attributes, with aliases, a limit per attribute and links per integration slice; messages show the schemas their telemetry names in a column, per step and in the CSV export, and can be filtered on one |
 | `schema-registries` | Schema registries | Schemas kept in an xRegistry 1.0, read into the catalogue on a schedule from its API, a document at an address or an uploaded one: every version, read-only, with collisions and removals reported, credentials write-only and redacted in configuration transfer |
 | `schema-topology` | Schema topology | How schemas lead to each other across services, seen in traces or assumed where a trace stops, with the reason for each assumption; a person confirms or dismisses it, and a confirmed one is drawn in the service topology and counts towards integration candidates |
 | `service-facets` | Service facets | Facet classification with manual overrides |

@@ -32,6 +32,7 @@ const BUILTIN_LABELS: Record<BuiltinColumnID, string> = {
   step: "step",
   duration: "duration",
   completion: "completion",
+  schema: "schema",
 };
 
 interface Props {

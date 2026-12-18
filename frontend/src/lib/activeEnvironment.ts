@@ -175,6 +175,7 @@ const NARROWED = [
   "/services",
   "/systems",
   "/messages/",
+  "/message-schemas",
   "/logs",
   "/log-",
   "/metric-",
@@ -192,10 +193,14 @@ const NARROWED = [
   "/global-search",
 ];
 
+// A search and the schema column of its result: reads with a body.
+const READS_BY_POST = ["/messages/search", "/message-schemas"];
+
 /** Whether a request follows the choice of environments. Writes never do: an
  *  environment narrows what is read, never what is changed. */
 export function followsEnvironment(path: string, method: string): boolean {
-  if (method !== "GET" && !(method === "POST" && path.startsWith("/messages/search"))) return false;
+  const reads = method === "GET" || (method === "POST" && READS_BY_POST.some((p) => path.startsWith(p)));
+  if (!reads) return false;
   if (wholePage) return AROUND_THE_PAGE.some((p) => path.startsWith(p));
   return NARROWED.some((p) => path.startsWith(p)) || path.includes("integration=");
 }

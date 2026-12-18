@@ -258,3 +258,13 @@ func TestDefaultMessageColumnsExcludeTheFixedChrome(t *testing.T) {
 		t.Error("the default set must not be empty")
 	}
 }
+
+func TestDefaultColumnsWithSchema(t *testing.T) {
+	cols := DefaultMessageColumnsWithSchema()
+	if len(cols) != len(DefaultMessageColumns())+1 || cols[1].Key != BuiltinSchema || cols[1].Label != "schema" {
+		t.Fatalf("got %+v", cols)
+	}
+	if got, err := NormalizeMessageColumns(cols); err != nil || len(got) != len(cols) {
+		t.Fatalf("the default can be saved as it is: %v, %v", got, err)
+	}
+}

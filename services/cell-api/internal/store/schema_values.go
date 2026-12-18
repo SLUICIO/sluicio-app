@@ -83,11 +83,14 @@ func (s *Store) SchemaValues(ctx context.Context, attrs []SchemaAttribute, slice
 
 // schemaPick is the SQL that reads a span's message type: which of the
 // attributes applies to it (1-based, 0 for none), its value, and the
-// condition that skips spans with none of them. attr reads the column
-// "kind" (schemaSpanKindExpr) and value reads "attr".
-type schemaPick struct{ attr, value, has string }
+// condition that skips spans with none of them. value reads the column
+// "attr"; direct is the same value for a place with no such column, empty
+// for a span without one.
+type schemaPick struct{ attr, value, direct, has string }
 
-func pickSchema(attrs []SchemaAttribute) schemaPick {
+// pickSchema builds it; kind is where the span's kind is read, a column or
+// schemaSpanKindExpr.
+func pickSchema(attrs []SchemaAttribute, kind string) schemaPick {
 	literals := func(vals []string) string {
 		out := make([]string, len(vals))
 		for i, v := range vals {
@@ -95,7 +98,7 @@ func pickSchema(attrs []SchemaAttribute) schemaPick {
 		}
 		return "(" + strings.Join(out, ", ") + ")"
 	}
-	var pick, value, keys []string
+	var pick, value, direct, keys []string
 	for i, a := range attrs {
 		v := "trimBoth(SpanAttributes[" + sqlString(a.Key) + "])"
 		cond := []string{v + " != ''"}
@@ -107,19 +110,21 @@ func pickSchema(attrs []SchemaAttribute) schemaPick {
 			}
 		}
 		if len(a.Kinds) > 0 {
-			cond = append(cond, "kind IN "+literals(a.Kinds))
+			cond = append(cond, kind+" IN "+literals(a.Kinds))
 		}
 		if len(a.Services) > 0 {
 			cond = append(cond, "ServiceName IN "+literals(a.Services))
 		}
 		pick = append(pick, strings.Join(cond, " AND "), fmt.Sprint(i+1))
 		value = append(value, fmt.Sprintf("attr = %d", i+1), v)
+		direct = append(direct, strings.Join(cond, " AND "), v)
 		keys = append(keys, sqlString(a.Key))
 	}
 	return schemaPick{
-		attr:  "toUInt8(multiIf(" + strings.Join(pick, ", ") + ", 0))",
-		value: "multiIf(" + strings.Join(value, ", ") + ", '')",
-		has:   "hasAny(mapKeys(SpanAttributes), [" + strings.Join(keys, ", ") + "])",
+		attr:   "toUInt8(multiIf(" + strings.Join(pick, ", ") + ", 0))",
+		value:  "multiIf(" + strings.Join(value, ", ") + ", '')",
+		direct: "multiIf(" + strings.Join(direct, ", ") + ", '')",
+		has:    "hasAny(mapKeys(SpanAttributes), [" + strings.Join(keys, ", ") + "])",
 	}
 }
 
@@ -127,7 +132,7 @@ func schemaValuesSQL(attrs []SchemaAttribute, slice *IntegrationSlice, from, to 
 	if len(attrs) == 0 || (slice != nil && len(slice.Services) == 0) {
 		return "", nil
 	}
-	pick := pickSchema(attrs)
+	pick := pickSchema(attrs, "kind")
 	args := []any{from, to}
 	narrow := ""
 	if slice != nil {

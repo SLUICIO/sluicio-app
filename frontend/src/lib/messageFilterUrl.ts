@@ -40,6 +40,7 @@ const FIELDS: Field[] = [
   "status",
   "service",
   "errorType",
+  "schema",
   "traceId",
   "spanId",
 ];

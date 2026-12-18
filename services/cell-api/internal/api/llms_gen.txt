@@ -283,6 +283,9 @@ Machine spec: /api/v1/openapi.json · Interactive: /api/docs · AI agents: prefe
 - GET /api/v1/me/preferences/{key} — Get me
 - PUT /api/v1/me/preferences/{key} — Update me
 
+## message-schemas
+- POST /api/v1/message-schemas — Create message-schema
+
 ## message-views
 - GET /api/v1/message-views — List message-views
 - POST /api/v1/message-views — Create message-view

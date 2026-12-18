@@ -15,6 +15,7 @@ import SpanGraph from "../components/SpanGraph";
 import MessageChain from "../components/MessageChain";
 import TraceErrorPanel from "../components/TraceErrorPanel";
 import SpanEvents, { exceptionOf } from "../components/SpanEvents";
+import { SpanSchemaInfo } from "../components/MessageSchemaCell";
 import { SpanPayloadLinks } from "../components/PayloadLinkCell";
 import TraceWaterfall from "../components/TraceWaterfall";
 import TraceTrimPanel from "../components/traces/TraceTrimPanel";
@@ -823,6 +824,7 @@ function SpanDetailsPanel({
       </div>
       <div className="p-4" style={{ overflowY: "auto" }}>
         <KeyAttributes span={span} keyAttrs={keyAttrs} />
+        <SpanSchemaInfo schema={span.schema} />
         <SpanPayloadLinks links={span.payload_links} />
         <SpanEvents span={span} />
         <Attrs label="Resource attributes" attrs={span.resource_attributes} />

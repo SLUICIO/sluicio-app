@@ -35,6 +35,10 @@ type SQL struct {
 	// name selected by the user (the FilterEditor stores names, not
 	// IDs). The caller resolves this to a service-name allowlist.
 	IntegrationName string
+	// Schemas are the schema rows, each the names one row accepts. The
+	// caller turns a name into what the telemetry calls it, which only the
+	// catalogue knows, and ANDs the clause.
+	Schemas [][]string
 	// ExcludeClauses are the positive forms of negated rows. The caller
 	// turns them into an anti-join, which is what makes a negation mean
 	// "no step in this message" rather than "some step does not".
@@ -95,6 +99,23 @@ func Build(filters []Filter) (SQL, error) {
 			v := strings.TrimSpace(f.Value)
 			if v != "" && !strings.EqualFold(v, "any") {
 				out.IntegrationName = v
+			}
+
+		case FieldSchema:
+			var names []string
+			switch f.Op {
+			case OpIs, OpEquals:
+				// The whole value: a schema's name may hold a comma.
+				if v := strings.TrimSpace(f.Value); v != "" {
+					names = []string{v}
+				}
+			case OpIn:
+				names = splitList(f.Value)
+			default:
+				return SQL{}, fmt.Errorf("unsupported operator %q for schema", f.Op)
+			}
+			if len(names) > 0 {
+				out.Schemas = append(out.Schemas, names)
 			}
 
 		case FieldTraceID:

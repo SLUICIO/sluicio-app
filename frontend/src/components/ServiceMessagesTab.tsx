@@ -20,7 +20,9 @@ import { visibilityLabel } from "./search/viewVisibility";
 import SharePermalinkButton from "./search/SharePermalinkButton";
 import { StatusPip } from "./primitives";
 import VirtualInfiniteList from "./VirtualInfiniteList";
+import MessageSchemaCell from "./MessageSchemaCell";
 import PayloadLinkCell from "./PayloadLinkCell";
+import { useMessageSchemaFill, observedSchemaNames } from "../lib/messageSchemas";
 import { payloadLinkLabel, usePayloadLinkFill } from "../lib/payloadLinks";
 import TraceDrawer from "./TraceDrawer";
 import type {
@@ -29,6 +31,7 @@ import type {
   MessageFilter,
   MessageView,
   TraceSearchResult,
+  ServiceSchemaLink,
 } from "../api/types";
 import type { SavedView } from "./search/types";
 import { formatDateTime, formatDurationMs, formatRelative } from "../lib/format";
@@ -104,9 +107,12 @@ function viewFromWire(v: MessageView): SavedView {
 
 interface Props {
   serviceName: string;
+  // What the service works with, for the schema filter.
+  schemas?: ServiceSchemaLink[];
 }
 
-export default function ServiceMessagesTab({ serviceName }: Props) {
+export default function ServiceMessagesTab({ serviceName, schemas }: Props) {
+  const knownSchemas = useMemo(() => observedSchemaNames([schemas ?? []]), [schemas]);
   const [windowVal] = useTimeWindow();
 
   // User-set filters (everything except the locked scope row, which is
@@ -127,6 +133,9 @@ export default function ServiceMessagesTab({ serviceName }: Props) {
   const payload = usePayloadLinkFill(results);
 
   const resetPayloadLinks = payload.reset;
+  // The schema column, filled the same way and shown when any message has one.
+  const schemaFill = useMessageSchemaFill(results, true);
+  const resetSchemas = schemaFill.reset;
   const [hasResults, setHasResults] = useState(false);
   const [nextCursor, setNextCursor] = useState<MessageCursor | undefined>(
     undefined,
@@ -202,6 +211,7 @@ export default function ServiceMessagesTab({ serviceName }: Props) {
       })
       .then((r) => {
         resetPayloadLinks();
+        resetSchemas();
         setResults(r.results ?? []);
         setNextCursor(r.next_cursor);
         setHasMore(!!r.next_cursor);
@@ -209,7 +219,7 @@ export default function ServiceMessagesTab({ serviceName }: Props) {
       })
       .catch((e) => setError(String(e.message ?? e)))
       .finally(() => setLoading(false));
-  }, [composedFilters, windowVal, resetPayloadLinks]);
+  }, [composedFilters, windowVal, resetPayloadLinks, resetSchemas]);
 
   useEffect(() => {
     const t = window.setTimeout(run, 350);
@@ -373,6 +383,7 @@ export default function ServiceMessagesTab({ serviceName }: Props) {
         onChange={onFiltersChange}
         knownIntegrations={integrations.map((i) => ({ id: i.id, name: i.name, services: i.services }))}
         recentValues={recentValues}
+        knownSchemas={knownSchemas}
       />
 
       {/* Save-as-view nudge — shown once the user adds a free filter. */}
@@ -419,7 +430,7 @@ export default function ServiceMessagesTab({ serviceName }: Props) {
             hasMore={hasMore}
             loadingMore={loadingMore}
             loadMore={loadMore}
-            gridTemplate={`24px 110px 160px 1fr 1fr${payload.columns.map(() => " minmax(120px,0.7fr)").join("")} 80px 56px`}
+            gridTemplate={`24px 110px 160px${schemaFill.any ? " minmax(120px,0.8fr)" : ""} 1fr 1fr${payload.columns.map(() => " minmax(120px,0.7fr)").join("")} 80px 56px`}
             rowHeight={40}
             fill
             itemKey={(r) => r.trace_id}
@@ -441,6 +452,7 @@ export default function ServiceMessagesTab({ serviceName }: Props) {
                 <span></span>
                 <span>time</span>
                 <span>msg id</span>
+                {schemaFill.any && <span>schema</span>}
                 <span>service · matched</span>
                 <span>matched fields</span>
                 {payload.columns.map((a) => (
@@ -469,6 +481,9 @@ export default function ServiceMessagesTab({ serviceName }: Props) {
                   >
                     no trace ID — can't open
                   </span>
+                )}
+                {schemaFill.any && (
+                  <MessageSchemaCell schemas={schemaFill.schemas[r.trace_id]} loading={!(r.trace_id in schemaFill.schemas)} />
                 )}
                 <span className="truncate">
                   {r.matched_service}

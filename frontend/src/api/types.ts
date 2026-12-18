@@ -247,6 +247,32 @@ export interface SpanSummary {
   /** The span's own links to a payload, one per configured link
    *  attribute it carries. */
   payload_links?: SpanPayloadLink[];
+  /** The type of message the span received or sent. */
+  schema?: SpanSchema;
+}
+
+/** A schema one message carried, and what each service did with it. No
+ *  version: the telemetry names a type, not which version was sent. */
+export interface MessageSchema {
+  /** Absent for a type that is not in the catalogue. */
+  id?: string;
+  name: string;
+  services: { service: string; direction: SchemaDirection }[];
+}
+
+/** One message's schemas, the earliest first. */
+export interface MessageSchemas {
+  schemas: MessageSchema[];
+  /** Schemas left out beyond the cap. */
+  more?: number;
+}
+
+export interface SpanSchema {
+  id?: string;
+  name: string;
+  direction: SchemaDirection;
+  /** The type as the span carries it. */
+  value: string;
 }
 
 /** One link attribute: a span attribute shown as a link to a message's
@@ -1159,6 +1185,8 @@ export interface IntegrationDetail {
   tags?: Tag[];
   // External links in their saved order (runbook, console, repository).
   links?: ExternalLink[];
+  // What each member receives and sends, by service name.
+  service_schemas?: Record<string, FlowSchemaRef[]>;
   window?: Window;
   // Integration-level distinct trace counts over the window. Unlike
   // summing per-service trace_count, a trace spanning two of the
@@ -1492,6 +1520,8 @@ export interface TraceSearchResult {
   /** Present when the search asked for payload links inline (the CSV
    *  export); the lists fetch them after rendering. Keyed by attribute. */
   payload_links?: Record<string, PayloadLinks>;
+  /** Present when the search asked for schemas inline, likewise. */
+  schemas?: MessageSchemas;
   trace_id: string;
   trace_start: string;
   duration_ms: number;
@@ -1533,7 +1563,7 @@ export const isAttributeColumn = (c: MessageColumn) => c.kind !== "builtin";
 // the timestamp and the "open" affordance are deliberately NOT here:
 // they are not columns and cannot be removed. A message list with no
 // time cannot be read and one with no way in cannot be used.
-export const BUILTIN_COLUMNS = ["msg_id", "service", "step", "duration", "completion"] as const;
+export const BUILTIN_COLUMNS = ["msg_id", "service", "step", "duration", "completion", "schema"] as const;
 export type BuiltinColumnID = (typeof BUILTIN_COLUMNS)[number];
 
 // The server's cap on ATTRIBUTE columns, mirrored so the picker can
@@ -1626,6 +1656,7 @@ export type MessageField =
   | "status"
   | "service"
   | "errorType"
+  | "schema"
   | "traceId"
   | "spanId";
 
@@ -1761,6 +1792,8 @@ export interface MessageSearchRequest {
   viewId?: string;
   /** Fill each result's payload_links inline (the CSV export). */
   payload_links?: boolean;
+  /** And each result's schemas. */
+  schemas?: boolean;
 }
 
 // Identity, organizations, roles --------------------------------------

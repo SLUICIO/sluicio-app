@@ -22,6 +22,7 @@ package integrations
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -63,6 +64,12 @@ const (
 	// and only means something on an integration with such a rule. The
 	// Messages view fills it after the list renders (completion-status).
 	BuiltinCompletion = "completion"
+	// BuiltinSchema is what each message is: the schemas its steps carry,
+	// read from the organization's message-type attributes. In the defaults
+	// only where the integration's telemetry names any
+	// (DefaultMessageColumnsWithSchema), and filled like completion, after
+	// the list has rendered.
+	BuiltinSchema = "schema"
 )
 
 // builtinLabels is the default heading for each built-in, and doubles
@@ -75,6 +82,7 @@ var builtinLabels = map[string]string{
 	BuiltinStep:       "step",
 	BuiltinDuration:   "duration",
 	BuiltinCompletion: "completion",
+	BuiltinSchema:     "schema",
 }
 
 // MessageColumn is one column of the message list: either a built-in
@@ -112,6 +120,13 @@ func DefaultMessageColumns() []MessageColumn {
 		{Kind: ColumnKindBuiltin, Key: BuiltinStep, Label: builtinLabels[BuiltinStep]},
 		{Kind: ColumnKindBuiltin, Key: BuiltinDuration, Label: builtinLabels[BuiltinDuration]},
 	}
+}
+
+// DefaultMessageColumnsWithSchema is the default set for an integration
+// whose messages say what they are.
+func DefaultMessageColumnsWithSchema() []MessageColumn {
+	cols := DefaultMessageColumns()
+	return slices.Insert(cols, 1, MessageColumn{Kind: ColumnKindBuiltin, Key: BuiltinSchema, Label: builtinLabels[BuiltinSchema]})
 }
 
 // ErrInvalidMessageColumns wraps every rejection from

@@ -30,6 +30,7 @@ const (
 	FieldStatus      Field = "status"
 	FieldService     Field = "service"
 	FieldErrorType   Field = "errorType"
+	FieldSchema      Field = "schema"
 	FieldTraceID     Field = "traceId"
 	FieldSpanID      Field = "spanId"
 )
@@ -37,7 +38,7 @@ const (
 // AllFields is the ordered set the API exposes via /messages/fields.
 var AllFields = []Field{
 	FieldPayload, FieldTime, FieldIntegration,
-	FieldStatus, FieldService, FieldErrorType,
+	FieldStatus, FieldService, FieldErrorType, FieldSchema,
 	FieldTraceID, FieldSpanID,
 }
 
@@ -125,7 +126,7 @@ type Filter struct {
 // search engine does that when it builds the SQL.
 func (f Filter) Validate() error {
 	switch f.Field {
-	case FieldPayload, FieldTime, FieldIntegration, FieldStatus, FieldService, FieldErrorType, FieldTraceID, FieldSpanID:
+	case FieldPayload, FieldTime, FieldIntegration, FieldStatus, FieldService, FieldErrorType, FieldSchema, FieldTraceID, FieldSpanID:
 		// ok
 	default:
 		return fmt.Errorf("unknown field %q", f.Field)
@@ -295,6 +296,8 @@ type SearchRequest struct {
 	// PayloadLinks asks for each message's payload links inline, for a
 	// caller that would rather wait than make a second call.
 	PayloadLinks bool `json:"payload_links,omitempty"`
+	// Schemas asks for the types of message in each trace, likewise.
+	Schemas bool `json:"schemas,omitempty"`
 }
 
 // SearchCursor is the keyset position for the next page of results.

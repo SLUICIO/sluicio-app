@@ -8,9 +8,12 @@
 // here, so the columns appear by the same rule everywhere: when at least
 // one message on the page carries the attribute.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
+import { usePageFill } from "./pageFill";
 import type { PayloadLinkAttribute, PayloadLinks, TraceSearchResult } from "../api/types";
+
+const NO_LINKS = {};
 
 let attributesPromise: Promise<PayloadLinkAttribute[]> | null = null;
 
@@ -63,11 +66,6 @@ export function presentAttributes(
   return attrs.filter((a) => seen.has(a.attribute));
 }
 
-/** The earliest-first start of a page: the read's lower time bound. */
-function earliest(rows: TraceSearchResult[]): string {
-  return rows.reduce((min, r) => (r.trace_start < min ? r.trace_start : min), rows[0].trace_start);
-}
-
 /**
  * The payload links of the messages on the page, keyed by trace id, and
  * the link attributes to show as columns. A message being fetched is
@@ -78,31 +76,11 @@ function earliest(rows: TraceSearchResult[]): string {
  */
 export function usePayloadLinkFill(results: TraceSearchResult[], integrationId?: string) {
   const attrs = usePayloadLinkAttributes();
-  const [links, setLinks] = useState<Record<string, Record<string, PayloadLinks>>>({});
-  const asked = useRef(new Set<string>());
-  const reset = useCallback(() => {
-    asked.current = new Set();
-    setLinks({});
-  }, []);
-
-  useEffect(() => {
-    if (attrs.length === 0) return;
-    const todo = results.filter((r) => r.trace_id && !asked.current.has(r.trace_id));
-    if (todo.length === 0) return;
-    todo.forEach((r) => asked.current.add(r.trace_id));
-    const ids = todo.map((r) => r.trace_id);
-    const settle = (byTrace: Record<string, Record<string, PayloadLinks>>) =>
-      setLinks((prev) => {
-        const next = { ...prev };
-        // A message with no links gets an empty entry: answered, not loading.
-        for (const id of ids) next[id] = byTrace[id] ?? {};
-        return next;
-      });
-    api
-      .payloadLinks(ids, earliest(todo), integrationId)
-      .then((res) => settle(res.links ?? {}))
-      .catch(() => settle({}));
-  }, [results, attrs, integrationId]);
+  const fetch = useCallback(
+    (ids: string[], from: string) => api.payloadLinks(ids, from, integrationId).then((res) => res.links ?? {}),
+    [integrationId],
+  );
+  const { byTrace: links, reset } = usePageFill<Record<string, PayloadLinks>>(results, attrs.length > 0, fetch, NO_LINKS);
 
   const columns = useMemo(() => presentAttributes(attrs, links), [attrs, links]);
   return { attributes: attrs, columns, links, reset };

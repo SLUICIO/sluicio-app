@@ -5,6 +5,7 @@ package schemas
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"reflect"
@@ -224,5 +225,61 @@ func TestPassReadsOnlyWhatArrived(t *testing.T) {
 	}
 	if got := f.asked[0][0].OnlyValues; !reflect.DeepEqual(got, []string{"order.created"}) {
 		t.Errorf("a stopped attribute still reads %v", got)
+	}
+}
+
+func TestValueOnASpan(t *testing.T) {
+	d := Discovery{Attributes: []DiscoveryAttribute{
+		{Key: "type", Services: []string{"orders"}, Kinds: []string{"consumer"}},
+		{Key: "event", Kinds: []string{"consumer", "internal"}},
+	}}
+	both := map[string]string{"type": " order.created ", "event": "second"}
+	for _, c := range []struct {
+		attrs               map[string]string
+		service, kind, want string
+	}{
+		{both, "orders", "Consumer", "order.created"},
+		{both, "billing", "Consumer", "second"},
+		{both, "orders", "Producer", ""},
+		{both, "billing", "Unspecified", "second"},
+		{map[string]string{"type": "  "}, "orders", "Consumer", ""},
+		{map[string]string{"event": strings.Repeat("x", store.MaxSchemaValueLen+1)}, "orders", "Consumer", ""},
+	} {
+		if got := d.ValueOn(c.attrs, c.service, c.kind); got != c.want {
+			t.Errorf("ValueOn(%s, %s) = %q, want %q", c.service, c.kind, got, c.want)
+		}
+	}
+}
+
+func TestCollectMessages(t *testing.T) {
+	d := Discovery{Aliases: map[string]string{"ordercreated": "order.created"}}
+	names := map[string]Named{"order.created": {ID: "1", Name: "Order created"}, "new.type": {Name: "new.type"}}
+	rows := []store.MessageSchemaValue{
+		{TraceID: "a", Value: "OrderCreated", ServiceName: "shop", SpanKind: "producer"},
+		{TraceID: "a", Value: "order.created", ServiceName: "erp", SpanKind: "consumer"},
+		{TraceID: "a", Value: "order.created", ServiceName: "shop", SpanKind: "client"},
+		{TraceID: "a", Value: "new.type", ServiceName: "erp", SpanKind: "producer"},
+		{TraceID: "a", Value: "deleted", ServiceName: "erp", SpanKind: "producer"},
+		{TraceID: "b", Value: "deleted", ServiceName: "erp", SpanKind: "producer"},
+	}
+	for i := range MaxSchemasPerMessage + 2 {
+		v := fmt.Sprintf("t%d", i)
+		names[v] = Named{Name: v}
+		row := store.MessageSchemaValue{TraceID: "batch", Value: v, ServiceName: "erp", SpanKind: "consumer"}
+		rows = append(rows, row, row)
+	}
+	got := d.CollectMessages(rows, names)
+	want := MessageSchemas{Schemas: []MessageSchema{
+		{ID: "1", Name: "Order created", Services: []MessageSchemaUse{{"shop", DirectionOut}, {"erp", DirectionIn}}},
+		{Name: "new.type", Services: []MessageSchemaUse{{"erp", DirectionOut}}},
+	}}
+	if !reflect.DeepEqual(got["a"], want) {
+		t.Errorf("got %+v\nwant %+v", got["a"], want)
+	}
+	if _, ok := got["b"]; ok {
+		t.Error("a message with only deleted schemas has none")
+	}
+	if m := got["batch"]; len(m.Schemas) != MaxSchemasPerMessage || m.More != 2 {
+		t.Errorf("a batch lists %d and counts %d more", len(m.Schemas), m.More)
 	}
 }

@@ -64,10 +64,13 @@ function escapeCell(value: unknown): string {
 // address, as recorded).
 export function messageRowsToCsv(rows: TraceSearchResult[], payloadAttrs: PayloadLinkAttribute[] = []): string {
   const present = payloadAttrs.filter((a) => rows.some((r) => (r.payload_links?.[a.attribute]?.links.length ?? 0) > 0));
-  const header = [...COLUMNS.map((c) => c.header), ...present.map(payloadLinkLabel)].map(escapeCell).join(",");
+  // The schemas, too, only where a message has one.
+  const schemas = rows.some((r) => (r.schemas?.schemas.length ?? 0) > 0);
+  const header = [...COLUMNS.map((c) => c.header), ...(schemas ? ["schemas"] : []), ...present.map(payloadLinkLabel)].map(escapeCell).join(",");
   const lines = rows.map((r) =>
     [
       ...COLUMNS.map((c) => c.get(r)),
+      ...(schemas ? [(r.schemas?.schemas ?? []).map((s) => s.name).join(", ")] : []),
       ...present.map((a) => (r.payload_links?.[a.attribute]?.links ?? []).map((l) => l.url ?? l.value).join(" ")),
     ]
       .map(escapeCell)
@@ -109,6 +112,7 @@ export async function fetchAllMessages(req: {
       limit: EXPORT_PAGE,
       cursor,
       payload_links: true,
+      schemas: true,
     });
     rows.push(...(res.results ?? []));
     if (rows.length >= CSV_EXPORT_CAP) {

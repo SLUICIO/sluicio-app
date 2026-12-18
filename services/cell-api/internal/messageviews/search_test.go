@@ -6,6 +6,7 @@
 package messageviews
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -210,5 +211,25 @@ func TestExistenceRowsSurviveWithoutAValue(t *testing.T) {
 		if len(out.Clauses)+len(out.ExcludeClauses) == 0 {
 			t.Errorf("%s was dropped for want of a value it does not take", op)
 		}
+	}
+}
+
+// A schema's name is the catalogue's, so the caller turns it into what the
+// telemetry sends.
+func TestSchemaRowsAreLeftToTheCaller(t *testing.T) {
+	sql, err := Build([]Filter{
+		{Field: FieldSchema, Op: OpIs, Value: " Order, created "},
+		{Field: FieldSchema, Op: OpIn, Value: "Order, Invoice"},
+		{Field: FieldSchema, Op: OpIs, Value: ""},
+		{Field: FieldSchema, Op: OpIs, Value: "muted", Optional: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := [][]string{{"Order, created"}, {"Order", "Invoice"}}; !reflect.DeepEqual(sql.Schemas, want) || len(sql.Clauses) != 0 {
+		t.Fatalf("schemas %v, clauses %v", sql.Schemas, sql.Clauses)
+	}
+	if _, err := Build([]Filter{{Field: FieldSchema, Op: OpContains, Value: "x"}}); err == nil {
+		t.Fatal("contains is refused rather than ignored")
 	}
 }

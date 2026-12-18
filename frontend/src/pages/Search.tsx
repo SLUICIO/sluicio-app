@@ -19,7 +19,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
+import MessageSchemaCell from "../components/MessageSchemaCell";
 import PayloadLinkCell from "../components/PayloadLinkCell";
+import { useMessageSchemaFill } from "../lib/messageSchemas";
 import { payloadLinkLabel, usePayloadLinkFill } from "../lib/payloadLinks";
 import TraceDrawer from "../components/TraceDrawer";
 import FilterEditor, { type Filter } from "../components/search/FilterEditor";
@@ -179,6 +181,9 @@ export default function Search() {
   const payload = usePayloadLinkFill(results);
 
   const resetPayloadLinks = payload.reset;
+  // The schema column, filled the same way and shown when any message has one.
+  const schemaFill = useMessageSchemaFill(results, true);
+  const resetSchemas = schemaFill.reset;
   // The clicked message opens in a right-side trace blade (like the
   // service- and integration-scoped message views), not a full-page nav.
   const [openTraceId, setOpenTraceId] = useState<string | null>(null);
@@ -303,6 +308,7 @@ export default function Search() {
       })
       .then((r) => {
         resetPayloadLinks();
+        resetSchemas();
         setResults(r.results ?? []);
         setNextCursor(r.next_cursor);
         setHasMore(!!r.next_cursor);
@@ -310,7 +316,7 @@ export default function Search() {
       })
       .catch((e) => setError(String(e.message ?? e)))
       .finally(() => setLoading(false));
-  }, [draftFilters, windowVal, resetPayloadLinks]);
+  }, [draftFilters, windowVal, resetPayloadLinks, resetSchemas]);
 
   // Auto-run when the filter set changes; debounced so a flurry of
   // pill edits doesn't hammer the API.
@@ -627,7 +633,7 @@ export default function Search() {
               hasMore={hasMore}
               loadingMore={loadingMore}
               loadMore={loadMore}
-              gridTemplate={`24px 110px 160px 1fr 1fr${payload.columns.map(() => " minmax(120px,0.7fr)").join("")} 80px 56px`}
+              gridTemplate={`24px 110px 160px${schemaFill.any ? " minmax(120px,0.8fr)" : ""} 1fr 1fr${payload.columns.map(() => " minmax(120px,0.7fr)").join("")} 80px 56px`}
               rowHeight={40}
               itemKey={(r) => r.trace_id}
               onRowClick={(r) => {
@@ -648,6 +654,7 @@ export default function Search() {
                   <span></span>
                   <span>time</span>
                   <span>msg id</span>
+                  {schemaFill.any && <span>schema</span>}
                   <span>integration · service</span>
                   <span>matched fields</span>
                   {payload.columns.map((a) => (
@@ -676,6 +683,9 @@ export default function Search() {
                     >
                       no trace ID — can't open
                     </span>
+                  )}
+                  {schemaFill.any && (
+                    <MessageSchemaCell schemas={schemaFill.schemas[r.trace_id]} loading={!(r.trace_id in schemaFill.schemas)} />
                   )}
                   <span className="truncate">
                     {r.matched_service}

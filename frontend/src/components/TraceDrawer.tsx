@@ -17,6 +17,7 @@ import { pickInitialSpan } from "../lib/spanSelection";
 import { api } from "../api/client";
 import TraceWaterfall from "./TraceWaterfall";
 import SpanEvents from "./SpanEvents";
+import { SpanSchemaInfo } from "./MessageSchemaCell";
 import { SpanPayloadLinks } from "./PayloadLinkCell";
 import { KVTable, StatusPip, attributeRows } from "./primitives";
 import PromoteAttributeButton from "./integrations/PromoteAttributeButton";
@@ -400,6 +401,7 @@ export default function TraceDrawer({
                     )}
                   </div>
                   <div className="p-4" style={{ overflowY: "auto" }}>
+                    <SpanSchemaInfo schema={selected.schema} />
                     <SpanPayloadLinks links={selected.payload_links} />
                     <SpanEvents span={selected} />
                     <AttrTable

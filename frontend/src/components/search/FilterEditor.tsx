@@ -11,7 +11,7 @@ import Pill from "./Pill";
 import type { MessageAttributeKey, MessageFieldDescriptor } from "../../api/types";
 import { uid } from "../../lib/uid";
 
-export type Field = "payload" | "time" | "integration" | "status" | "service" | "errorType" | "traceId" | "spanId";
+export type Field = "payload" | "time" | "integration" | "status" | "service" | "errorType" | "schema" | "traceId" | "spanId";
 export type Operator =
   | "equals"
   | "contains"
@@ -33,7 +33,7 @@ export const VALUELESS_OPS: Operator[] = ["exists", "not_exists"];
 // The fields the add-field picker offers by default (global Message Search).
 // Scoped surfaces can pass a narrower `fields` prop — e.g. the integration
 // Messages tab drops "integration" since the page is already one integration.
-const DEFAULT_PICKER_FIELDS: Field[] = ["payload", "integration", "status", "service", "errorType", "traceId", "spanId"];
+const DEFAULT_PICKER_FIELDS: Field[] = ["payload", "integration", "status", "schema", "service", "errorType", "traceId", "spanId"];
 
 /**
  * What to call an attribute row.
@@ -135,6 +135,9 @@ interface Props {
    *  summary sentence and the query still see them; only the pill goes.
    *  For a page whose own header already names the scope. */
   hideLockedRows?: boolean;
+  // The schemas the messages here carry. Wins over fieldCatalog. Without
+  // any, the schema field is not offered: there is nothing to pick.
+  knownSchemas?: string[];
   // When set, the payload value picker becomes a typeahead: it calls this to
   // load the top-N observed values for the chosen attribute key (e.g.
   // integration-scoped). A free-text fallback always remains for exact values
@@ -157,6 +160,7 @@ const FIELD_LABELS: Record<Field, string> = {
   status: "status",
   service: "service",
   errorType: "error type",
+  schema: "schema",
   traceId: "trace ID",
   spanId: "span ID",
 };
@@ -191,6 +195,7 @@ export default function FilterEditor({
   attributeKeys: attributeKeysProp,
   attributesRestricted,
   hideLockedRows,
+  knownSchemas: knownSchemasProp,
   fetchAttrValues,
 }: Props) {
 
@@ -208,6 +213,12 @@ export default function FilterEditor({
     () => fieldCatalog?.find((f) => f.field === "errorType")?.enumValues ?? [],
     [fieldCatalog],
   );
+
+  const knownSchemas = useMemo(
+    () => knownSchemasProp ?? fieldCatalog?.find((f) => f.field === "schema")?.enumValues ?? [],
+    [knownSchemasProp, fieldCatalog],
+  );
+  const offered = useMemo(() => fields.filter((f) => f !== "schema" || knownSchemas.length > 0), [fields, knownSchemas]);
 
   // Cross-narrowing: once one side of integration/service is chosen, the
   // other side's picker only offers compatible values. "any", muted
@@ -315,9 +326,10 @@ export default function FilterEditor({
             knownIntegrations={narrowedIntegrations}
             knownServices={narrowedServices}
             knownErrorTypes={knownErrorTypes}
+            knownSchemas={knownSchemas}
             attributeKeys={attributeKeys}
             attributesRestricted={attributesRestricted}
-            pickerFields={fields}
+            pickerFields={offered}
             fetchAttrValues={fetchAttrValues}
           />
         ))}
@@ -346,6 +358,7 @@ interface RowProps {
   knownIntegrations?: { id: string; name: string; services?: string[] }[];
   knownServices?: string[];
   knownErrorTypes?: string[];
+  knownSchemas?: string[];
   attributeKeys?: MessageAttributeKey[];
   /** The attribute list is the integration's configured set, not the
    *  whole vocabulary (issue #31). Hides the free-text escape hatch:
@@ -370,6 +383,7 @@ function FilterRow({
   knownIntegrations,
   knownServices,
   knownErrorTypes,
+  knownSchemas,
   attributeKeys,
   attributesRestricted,
   pickerFields,
@@ -419,9 +433,9 @@ function FilterRow({
             attributesRestricted={attributesRestricted}
             fields={pickerFields}
             onPick={(f, path) => {
-              // trace/span id only support exact match — pin the op so the
-              // pill never shows a stale operator the picker won't offer.
-              const idField = f === "traceId" || f === "spanId";
+              // trace/span id and schema only support exact match: pin the op
+              // so the pill never shows a stale operator the picker won't offer.
+              const idField = f === "traceId" || f === "spanId" || f === "schema";
               onUpdate({ field: f, fieldPath: path, ...(idField ? { op: "is" as Operator } : {}) });
               close();
             }}
@@ -466,6 +480,7 @@ function FilterRow({
             knownIntegrations={knownIntegrations}
             knownServices={knownServices}
             knownErrorTypes={knownErrorTypes}
+            knownSchemas={knownSchemas}
             fetchAttrValues={fetchAttrValues}
             onPick={(v) => {
               onUpdate({ value: v });
@@ -696,7 +711,7 @@ function OpPicker({ current, field, onPick }: OpPickerProps) {
         ? // exact match, or a fragment (partial ids from log lines /
           // truncated copy-pastes).
           ["is", "contains"]
-        : field === "status" || field === "integration" || field === "service"
+        : field === "status" || field === "integration" || field === "service" || field === "schema"
           ? ["is", "in"]
           : [
               "equals",
@@ -734,6 +749,7 @@ interface ValuePickerProps {
   knownIntegrations?: { id: string; name: string; services?: string[] }[];
   knownServices?: string[];
   knownErrorTypes?: string[];
+  knownSchemas?: string[];
   fetchAttrValues?: (key: string) => Promise<AttrValueSuggestion[]>;
   onPick: (v: string) => void;
 }
@@ -746,11 +762,12 @@ function ValuePicker({
   knownIntegrations,
   knownServices,
   knownErrorTypes,
+  knownSchemas,
   fetchAttrValues,
   onPick,
 }: ValuePickerProps) {
   const [draft, setDraft] = useState(current);
-  const [svcFilter, setSvcFilter] = useState("");
+  const [nameFilter, setNameFilter] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -837,22 +854,24 @@ function ValuePicker({
 
   // Service is picked by NAME from the catalog — a service id is
   // meaningless to the user. Typeahead-filtered list of service names.
-  if (field === "service" && knownServices && knownServices.length > 0) {
-    const matches = knownServices.filter((s) =>
-      s.toLowerCase().includes(svcFilter.trim().toLowerCase()),
+  // A schema is picked the same way, by its name in the catalogue.
+  const names = field === "service" ? knownServices : field === "schema" ? knownSchemas : undefined;
+  if (names && names.length > 0) {
+    const matches = names.filter((s) =>
+      s.toLowerCase().includes(nameFilter.trim().toLowerCase()),
     );
     return (
       <div className="space-y-2 text-sm">
-        <div className="text-xs text-muted">Pick a service (by name)</div>
+        <div className="text-xs text-muted">{field === "schema" ? "Pick a schema" : "Pick a service (by name)"}</div>
         <input
           ref={inputRef}
           type="text"
-          value={svcFilter}
-          onChange={(e) => setSvcFilter(e.target.value)}
+          value={nameFilter}
+          onChange={(e) => setNameFilter(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && matches.length > 0) onPick(matches[0]);
           }}
-          placeholder="filter services…"
+          placeholder={`filter ${field}s…`}
           className="w-full rounded border px-2 py-1 text-sm"
           style={{ borderColor: "var(--primary)", background: "var(--primary-soft)", color: "var(--primary-ink)" }}
         />
@@ -869,7 +888,7 @@ function ValuePicker({
             </button>
           ))}
           {matches.length === 0 && (
-            <div className="px-2 py-1 text-xs text-muted">no matching service</div>
+            <div className="px-2 py-1 text-xs text-muted">no matching {field}</div>
           )}
         </div>
       </div>

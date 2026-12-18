@@ -75,6 +75,7 @@ describe("followsEnvironment", () => {
     ])
       expect(followsEnvironment(path, "GET"), path).toBe(true);
     expect(followsEnvironment("/messages/search?range=1h", "POST")).toBe(true);
+    expect(followsEnvironment("/message-schemas", "POST")).toBe(true);
   });
 
   it("leaves writes, configuration and one message alone", () => {

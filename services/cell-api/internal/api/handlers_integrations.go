@@ -2532,11 +2532,7 @@ func unionServiceNames(lists ...[]string) []string {
 // environments, so two integrations on one runtime each show the messages
 // they carry. A failure leaves them out rather than failing the page.
 func (h *Handlers) memberSchemas(r *http.Request, full integrations.IntegrationWithMatchers, members []string) map[string][]FlowSchemaRef {
-	seenBy := uuid.Nil
-	if integrations.SelectsSlice(full.Matchers, full.Integration.RuleMatch) {
-		seenBy = full.Integration.ID
-	}
-	links, err := h.Schemas.LinksFor(r.Context(), middleware.OrgID(r), members, seenBy,
+	links, err := h.Schemas.LinksFor(r.Context(), middleware.OrgID(r), members, schemaSlice(full),
 		func(env string) bool { return envctx.In(r.Context(), env) })
 	if err != nil {
 		h.Logger.Warn("list schemas of integration failed", "err", err)

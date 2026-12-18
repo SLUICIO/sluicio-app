@@ -612,6 +612,16 @@ func (h *Handlers) fieldsCatalog(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
+	if names := h.knownSchemaNames(r, serviceNames); len(names) > 0 {
+		descriptors = append(descriptors, MessageFieldDescriptor{
+			Field:       "schema",
+			Label:       "schema",
+			Description: "Restrict to messages where a step received or sent this schema, by its name in the catalogue.",
+			Operators:   []string{"is", "in"},
+			EnumValues:  names,
+		})
+	}
+
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{
 		"window": tr.Window(),
 		"fields": descriptors,
@@ -696,6 +706,12 @@ func (h *Handlers) searchMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := h.addSchemaClauses(r, &plan); err != nil {
+		h.Logger.Error("resolve schema filter failed", "err", err)
+		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
+		return
+	}
+
 	// Resolve integration filter → service-name allowlist.
 	serviceFilter := plan.ServiceNameLiterals
 	// The column set for this result. Sourced from the integration when
@@ -736,7 +752,9 @@ func (h *Handlers) searchMessages(w http.ResponseWriter, r *http.Request) {
 			// source, so a stale client cannot label column 2 with
 			// column 1's heading.
 			if full, err := h.Integrations.Get(r.Context(), middleware.OrgID(r), id); err == nil {
-				messageColumns = full.MessageColumns
+				if messageColumns = full.MessageColumns; len(messageColumns) == 0 {
+					messageColumns = h.defaultIntegrationColumns(r, full)
+				}
 				// Enforce the integration's filter-field list, not merely
 				// offer it (issue #31). Curating the picker alone would
 				// leave the promise hollow for anyone calling the API,
@@ -910,6 +928,16 @@ func (h *Handlers) searchMessages(w http.ResponseWriter, r *http.Request) {
 		byTrace := h.payloadLinksFor(r, ids, from, integID)
 		for i := range results {
 			results[i].PayloadLinks = byTrace[results[i].TraceID]
+		}
+	}
+
+	if req.Schemas {
+		ids, from := completionTargets(results)
+		byTrace := h.messageSchemasFor(r, ids, from, integID)
+		for i := range results {
+			if m, ok := byTrace[results[i].TraceID]; ok {
+				results[i].Schemas = &m
+			}
 		}
 	}
 
@@ -1097,7 +1125,7 @@ func intersectStrings(a, b []string) []string {
 }
 
 // completionTargets is a result page's trace ids and the earliest of
-// their starts, which is as far back as a status read has to look.
+// their times (messageStart says where a read of them begins).
 func completionTargets(results []TraceSearchResult) ([]string, time.Time) {
 	ids := make([]string, 0, len(results))
 	var from time.Time
@@ -1121,6 +1149,7 @@ func completionTargets(results []TraceSearchResult) ([]string, time.Time) {
 // than failing the caller: the messages are the answer, their
 // completion is an annotation.
 func (h *Handlers) completionStatuses(r *http.Request, integID uuid.UUID, ids []string, from time.Time) map[string][]tracecompletion.TraceStatus {
+	from = messageStart(from)
 	out := map[string][]tracecompletion.TraceStatus{}
 	if h.TraceCompletion == nil || h.TraceCompletionEvaluator == nil || len(ids) == 0 {
 		return out
@@ -1190,11 +1219,5 @@ func (h *Handlers) completionStatus(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusBadRequest, "at most 1000 trace ids")
 		return
 	}
-	from := body.From
-	// Never further back than the longest message window, whatever the
-	// client sends.
-	if floor := time.Now().Add(-45 * 24 * time.Hour); from.IsZero() || from.Before(floor) {
-		from = floor
-	}
-	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"statuses": h.completionStatuses(r, integID, body.TraceIDs, from)})
+	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"statuses": h.completionStatuses(r, integID, body.TraceIDs, body.From)})
 }

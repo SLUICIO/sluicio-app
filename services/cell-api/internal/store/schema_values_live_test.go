@@ -119,4 +119,50 @@ func TestSchemaValuesLive(t *testing.T) {
 	if r := rows[0]; !r.FirstSeenAt.Equal(now.Add(-time.Minute)) || !r.LastSeenAt.Equal(now.Add(-59*time.Second)) {
 		t.Errorf("seen %v to %v", r.FirstSeenAt, r.LastSeenAt)
 	}
+
+	// The same spans by message, and as a condition of a search.
+	ids := make([]string, 8)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("sv%030d", run+int64(i))
+	}
+	byMessage := func(sl IntegrationSlice, ids ...string) []string {
+		t.Helper()
+		vals, err := s.MessageSchemaValues(ctx, ids, []SchemaAttribute{queue, event}, sl, now.Add(-time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []string{}
+		for _, v := range vals {
+			out = append(out, fmt.Sprintf("%s %s %s", strings.TrimLeft(v.TraceID[2:], "0"), v.SpanKind, v.Value))
+		}
+		slices.Sort(out)
+		return out
+	}
+	tid := func(i int64) string { return fmt.Sprint(run + i) }
+	want("the types of a page of messages", byMessage(IntegrationSlice{}, ids...),
+		tid(0)+" producer order.created", tid(1)+" producer order.created", tid(2)+" producer order.cancelled",
+		tid(3)+" consumer order.created", tid(4)+" client erp.written", tid(5)+` internal it's \ odd`)
+	want("only the messages asked for", byMessage(IntegrationSlice{}, ids[2]), tid(2)+" producer order.cancelled")
+	want("an integration's part of them", byMessage(IntegrationSlice{Services: []string{shop}, Groups: [][]LogAttrFilter{{{Key: "flow", Op: AttrOpEq, Value: "a"}}}}, ids...),
+		tid(0)+" producer order.created", tid(1)+" producer order.created")
+
+	matching := func(exact, folded []string) []string {
+		t.Helper()
+		clause, args := SchemaClause([]SchemaAttribute{queue, event}, exact, folded)
+		rows, err := s.SearchMessages(ctx, MessagesSearchParams{From: now.Add(-time.Hour), To: now, Limit: 100,
+			ServiceFilter: []string{shop, erp}, Clauses: []string{clause}, Args: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []string{}
+		for _, r := range rows {
+			out = append(out, strings.TrimLeft(r.TraceID[2:], "0"))
+		}
+		slices.Sort(out)
+		return out
+	}
+	want("searched by type", matching([]string{"order.created"}, nil), tid(0), tid(1), tid(3))
+	want("searched by an alias, in any case", matching([]string{"erp.written"}, []string{"order.cancelled"}), tid(2), tid(4))
+	want("the attribute that does not count is not searched", matching([]string{"ignored-second", "INSERT"}, nil))
+	want("a type the telemetry never names", matching(nil, nil))
 }

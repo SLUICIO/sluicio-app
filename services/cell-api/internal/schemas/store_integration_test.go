@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -257,6 +258,61 @@ Order created[discovered]: in erp(o), out shop(o)`)
 	e.want("turned off", `
 invoice.sent[manual]: out erp(m)
 Order created[discovered]:`)
+}
+
+// A message's schema is the one its telemetry name leads to, and the filter
+// goes the other way.
+func TestSchemasByTelemetryName(t *testing.T) {
+	e := newEnv(t)
+	aliases := map[string]string{"OrderCreated": "order.created"}
+	e.save(aliases, anyKind)
+	e.record(
+		e.seen("OrderCreated", "shop", "producer", "prod", time.Hour),
+		e.seen("order.cancelled", "shop", "producer", "prod", time.Hour),
+		e.seen("gone", "erp", "consumer", "prod", time.Hour))
+	_, err := e.s.Update(e.ctx, e.org, e.id("order.created"), schemas.Input{Name: "Order"})
+	e.must(err)
+	_, err = e.s.Delete(e.ctx, e.org, e.id("gone"))
+	e.must(err)
+
+	got, err := e.s.Named(e.ctx, e.org, []string{"order.created", "order.created", "order.cancelled", "gone", "too.new"})
+	e.must(err)
+	want := map[string]schemas.Named{
+		"order.created":   {ID: e.id("Order").String(), Name: "Order"},
+		"order.cancelled": {ID: e.id("order.cancelled").String(), Name: "order.cancelled"},
+		"too.new":         {Name: "too.new"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v\nwant %v", got, want)
+	}
+
+	st, err := e.s.GetDiscovery(e.ctx, e.org)
+	e.must(err)
+	values := func(names ...string) string {
+		t.Helper()
+		exact, folded, err := e.s.ValuesOf(e.ctx, e.org, st.Config, names)
+		e.must(err)
+		return fmt.Sprint(exact, folded)
+	}
+	for _, c := range []struct{ name, want string }{
+		{"Order", "[Order order.created] [ordercreated]"},
+		{"order.cancelled", "[order.cancelled] []"},
+		{"order.created", "[] []"}, // its name is Order now
+		{"gone", "[] []"},
+	} {
+		if got := values(c.name); got != c.want {
+			t.Errorf("%s is sent as %s, want %s", c.name, got, c.want)
+		}
+	}
+
+	names, err := e.s.SeenNames(e.ctx, e.org, []string{"shop", "erp"}, uuid.Nil, nil)
+	e.must(err)
+	if !slices.Equal(names, []string{"Order", "order.cancelled"}) {
+		t.Errorf("seen %v", names)
+	}
+	if any, err := e.s.AnySeen(e.ctx, e.org, []string{"erp"}, uuid.Nil); err != nil || any {
+		t.Errorf("erp only has the deleted one: %v, %v", any, err)
+	}
 }
 
 func TestSeveralSchemasByHand(t *testing.T) {

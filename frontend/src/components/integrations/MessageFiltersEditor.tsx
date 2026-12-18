@@ -30,6 +30,7 @@ interface MessageFilter {
 // explores by them.
 const BUILTIN_FIELDS: { key: string; label: string; lookup?: boolean }[] = [
   { key: "status", label: "status" },
+  { key: "schema", label: "schema" },
   { key: "service", label: "service", lookup: true },
   { key: "errorType", label: "error type", lookup: true },
   { key: "traceId", label: "trace ID", lookup: true },

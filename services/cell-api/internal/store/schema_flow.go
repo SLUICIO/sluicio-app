@@ -49,7 +49,7 @@ func (s *Store) SchemaSpans(ctx context.Context, attrs []SchemaAttribute, from, 
 	if len(attrs) == 0 {
 		return nil
 	}
-	pick := pickSchema(attrs)
+	pick := pickSchema(attrs, "kind")
 	q := `
 		SELECT cityHash64(TraceId) AS trace, cityHash64(SpanId), if(ParentSpanId = '', 0, cityHash64(ParentSpanId)),
 		       toString(ServiceName), toString(kind), Timestamp, attr, value,
@@ -122,7 +122,7 @@ func (s *Store) LinkedSchemaSpans(ctx context.Context, attrs []SchemaAttribute, 
 	if len(attrs) == 0 {
 		return out, nil
 	}
-	pick := pickSchema(attrs)
+	pick := pickSchema(attrs, "kind")
 	for ids := range slices.Chunk(traceIDs, linkedTraces) {
 		rows, err := s.conn.Query(ctx, `
 			SELECT TraceId, SpanId, toString(ServiceName), toString(kind), attr, value, toString(env)
@@ -184,7 +184,7 @@ func (s *Store) SchemaIDMatches(ctx context.Context, attrs []SchemaAttribute, se
 	if len(attrs) == 0 || len(services) < 2 {
 		return nil, nil
 	}
-	pick := pickSchema(attrs)
+	pick := pickSchema(attrs, "kind")
 	ids := make([]string, len(schemaIDKeys))
 	for i, k := range schemaIDKeys {
 		ids[i] = "SpanAttributes[" + sqlString(k) + "]"

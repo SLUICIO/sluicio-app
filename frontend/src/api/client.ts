@@ -8,6 +8,7 @@ import type {
   RuleDelivery,
   RuleState,
   TraceCompletionStatus,
+  MessageSchemas,
   PayloadLinkAttribute,
   PayloadLinks,
   SchemaDiscovery,
@@ -1473,6 +1474,13 @@ export const api = {
     put<{ attributes: PayloadLinkAttribute[] }>(`/settings/payload-links`, { attributes }),
   payloadLinks: (traceIDs: string[], from: string, integrationID?: string) =>
     post<{ links: Record<string, Record<string, PayloadLinks>> }>(`/payload-links`, {
+      trace_ids: traceIDs,
+      from,
+      ...(integrationID ? { integration: integrationID } : {}),
+    }),
+  // The schemas of a page of messages, fetched the same way.
+  messageSchemas: (traceIDs: string[], from: string, integrationID?: string) =>
+    post<{ schemas: Record<string, MessageSchemas> }>(`/message-schemas`, {
       trace_ids: traceIDs,
       from,
       ...(integrationID ? { integration: integrationID } : {}),

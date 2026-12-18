@@ -1787,6 +1787,7 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/integrations/{id}/completion-status", h.completionStatus)
 	// The payload-link columns of a message list, fetched after the list.
 	mux.HandleFunc("POST /api/v1/payload-links", h.resolvePayloadLinks)
+	mux.HandleFunc("POST /api/v1/message-schemas", h.resolveMessageSchemas)
 	mux.HandleFunc("GET /api/v1/integrations/{id}/completion-firings", h.listCompletionFirings)
 	// A read with a body: a draft rule tried against stored traces.
 	mux.HandleFunc("POST /api/v1/integrations/{id}/completion-rules/dry-run", h.dryRunCompletionRule)
@@ -3470,6 +3471,7 @@ func (h *Handlers) traceDetail(w http.ResponseWriter, r *http.Request) {
 			spans[i].PayloadLinks = payloadlinks.ForSpan(attrs, spans[i].SpanAttributes)
 		}
 	}
+	h.fillSpanSchemas(r, spans)
 	out := TraceDetail{
 		TraceID:   traceID,
 		Spans:     spans,

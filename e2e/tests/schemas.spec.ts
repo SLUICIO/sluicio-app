@@ -158,3 +158,94 @@ test("a trace that stops leaves a dependency to confirm", async ({ page, request
     await api.put("/api/v1/settings/schema-discovery", { data: setting(before) });
   }
 });
+
+test("a message says which schemas it carried", async ({ page, request }) => {
+  test.setTimeout(180_000);
+  const run = Date.now().toString(36);
+  const [shop, erp] = [`e2e-shop-${run}`, `e2e-erp-${run}`];
+  const key = `e2e.${run}.type`;
+  const [placed, booked] = [`placed.${run}`, `booked.${run}`];
+  const send = async (service: string, spans: Parameters<typeof encodeTraceExport>[1]) => {
+    const resp = await request.post(`${INGEST}/v1/traces`, {
+      headers: { "Content-Type": "application/x-protobuf" },
+      data: encodeTraceExport(service, spans),
+    });
+    expect(resp.ok(), `ingest: ${resp.status()}`).toBeTruthy();
+  };
+  const [both, one] = [crypto.randomBytes(16).toString("hex"), crypto.randomBytes(16).toString("hex")];
+  const root = crypto.randomBytes(8).toString("hex");
+  const at = Date.now();
+  await send(shop, [
+    { name: "publish order", kind: "producer", traceId: both, spanId: root, atMs: at - 4000, attrs: { [key]: placed } },
+    { name: "publish order", kind: "producer", traceId: one, atMs: at - 4000, attrs: { [key]: placed } },
+  ]);
+  await send(erp, [
+    { name: "consume order", kind: "consumer", traceId: both, parentSpanId: root, atMs: at - 3000, attrs: { [key]: placed } },
+    { name: "publish shipment", kind: "producer", traceId: both, parentSpanId: root, atMs: at - 2000, attrs: { [key]: booked } },
+  ]);
+
+  await logIn(page);
+  const api = page.request;
+  const before = await (await api.get("/api/v1/settings/schema-discovery")).json();
+  for (const service of [shop, erp]) {
+    await expect
+      .poll(async () => (await (await api.get("/api/v1/services?range=1h")).text()).includes(service), { timeout: 60_000 })
+      .toBeTruthy();
+  }
+  let integration = "";
+  try {
+    const saved = await api.put("/api/v1/settings/schema-discovery", {
+      data: { attributes: [...(before.attributes ?? []), { key, kinds: ["consumer", "producer"] }], aliases: before.aliases ?? {} },
+    });
+    expect(saved.ok(), await saved.text()).toBeTruthy();
+    const made = await api.post("/api/v1/integrations", {
+      data: {
+        name: `E2E schemas ${run}`,
+        slug: `e2e-schemas-${run}`,
+        rule_match: "any",
+        matchers: [shop, erp].map((value, group) => ({ attribute: "service.name", operator: "equals", value, match_group: group })),
+      },
+    });
+    expect(made.ok(), await made.text()).toBeTruthy();
+    const body = await made.json();
+    integration = body.integration?.id ?? body.id;
+    // Nobody chose columns: the schema is among them once the telemetry names one.
+    await expect
+      .poll(async () => JSON.stringify((await (await api.get(`/api/v1/integrations/${integration}?range=1h`)).json()).service_schemas ?? {}), { timeout: 90_000 })
+      .toContain(booked);
+
+    await page.goto(`/integrations/${integration}/messages`);
+    const rowOf = (trace: string) => page.locator("[class*=cursor-pointer]").filter({ hasText: trace.slice(0, 16) });
+    await expect(rowOf(one).getByRole("link", { name: placed })).toBeVisible({ timeout: 30_000 });
+    await expect(rowOf(one).getByRole("button", { name: "+1" })).toHaveCount(0);
+    await rowOf(both).getByRole("button", { name: "+1" }).click();
+    const list = page.getByRole("dialog", { name: "Schemas of this message" });
+    await expect(list).toContainText(`${shop} sends`);
+    await expect(list).toContainText(`${erp} receives`);
+    await expect(list.getByRole("link", { name: booked })).toBeVisible();
+    await page.keyboard.press("Escape");
+
+    await page.getByRole("button", { name: "+ add a filter" }).click();
+    await page.getByRole("button", { name: /^attribute/ }).click();
+    await page.getByRole("button", { name: "schema", exact: true }).click();
+    await page.getByRole("button", { name: /^—/ }).click();
+    await page.getByRole("button", { name: booked, exact: true }).click();
+    await expect(rowOf(one)).toHaveCount(0);
+    await expect(rowOf(both)).toHaveCount(1);
+    await page.reload();
+    await expect(rowOf(both)).toHaveCount(1);
+    await expect(rowOf(one)).toHaveCount(0);
+
+    // Each step says what it did with which.
+    await rowOf(both).click();
+    await page.getByText("publish shipment").last().click();
+    await expect(page.locator(".kv__section").filter({ hasText: "Schema" })).toBeVisible();
+    await expect(page.getByRole("link", { name: booked }).last()).toBeVisible();
+
+    await page.goto(`/search?q=${encodeURIComponent(`@schema~is:${booked}`)}`);
+    await expect(rowOf(both).getByRole("link", { name: placed })).toBeVisible({ timeout: 30_000 });
+  } finally {
+    await api.put("/api/v1/settings/schema-discovery", { data: setting(before) });
+    if (integration) await api.delete(`/api/v1/integrations/${integration}`);
+  }
+});

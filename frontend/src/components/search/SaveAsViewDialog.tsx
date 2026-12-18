@@ -56,6 +56,7 @@ const FIELD_LABELS: Record<string, string> = {
   status: "status",
   service: "service",
   errorType: "error type",
+  schema: "schema",
 };
 
 export default function SaveAsViewDialog({

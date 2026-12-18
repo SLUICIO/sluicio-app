@@ -6,6 +6,7 @@ package api
 
 import (
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/payloadlinks"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/schemas"
 	"time"
 
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/erroracks"
@@ -506,6 +507,9 @@ type SpanSummary struct {
 	// PayloadLinks are the span's own links to a payload, one per
 	// configured link attribute it carries.
 	PayloadLinks []payloadlinks.SpanLink `json:"payload_links,omitempty"`
+	// Schema is the type of message the span received or sent, when the
+	// organization reads message types from the telemetry and it has one.
+	Schema *schemas.SpanSchema `json:"schema,omitempty"`
 }
 
 // SpanEvent is one event on a span.
@@ -594,6 +598,10 @@ type TraceSearchResult struct {
 	// search, the CSV export); the message lists read them from
 	// /payload-links after the list has rendered.
 	PayloadLinks map[string]payloadlinks.Links `json:"payload_links,omitempty"`
+	// Schemas are the types of message in the trace. Present when the
+	// request asked for them, like PayloadLinks; the message lists read
+	// them from /message-schemas.
+	Schemas *schemas.MessageSchemas `json:"schemas,omitempty"`
 }
 
 // MessageCursorJSON is the keyset cursor for the next page of message

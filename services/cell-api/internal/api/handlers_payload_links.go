@@ -12,7 +12,6 @@ package api
 import (
 	"encoding/json"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -87,33 +86,12 @@ func (h *Handlers) putPayloadLinks(w http.ResponseWriter, r *http.Request) {
 // list slower. With an integration, only the spans of its members count:
 // the integration's list shows its own slice.
 func (h *Handlers) resolvePayloadLinks(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		TraceIDs    []string  `json:"trace_ids"`
-		From        time.Time `json:"from"`
-		Integration string    `json:"integration,omitempty"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
-		httpserver.WriteError(w, http.StatusBadRequest, "invalid JSON body")
+	traceIDs, from, integID, ok := h.decodeMessagePage(w, r)
+	if !ok {
 		return
-	}
-	if len(body.TraceIDs) > 1000 {
-		httpserver.WriteError(w, http.StatusBadRequest, "at most 1000 trace ids")
-		return
-	}
-	var integID uuid.UUID
-	if ref := strings.TrimSpace(body.Integration); ref != "" {
-		id, err := uuid.Parse(ref)
-		if err != nil {
-			httpserver.WriteError(w, http.StatusBadRequest, "invalid integration id")
-			return
-		}
-		if _, ok := h.gateIntegrationMembers(w, r, id); !ok {
-			return
-		}
-		integID = id
 	}
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{
-		"links": h.payloadLinksFor(r, body.TraceIDs, body.From, integID),
+		"links": h.payloadLinksFor(r, traceIDs, from, integID),
 	})
 }
 
@@ -123,21 +101,11 @@ func (h *Handlers) resolvePayloadLinks(w http.ResponseWriter, r *http.Request) {
 func (h *Handlers) payloadLinksFor(r *http.Request, traceIDs []string, from time.Time, integID uuid.UUID) map[string]map[string]payloadlinks.Links {
 	out := map[string]map[string]payloadlinks.Links{}
 	attrs := h.payloadLinkAttributes(r)
-	ids := make([]string, 0, len(traceIDs))
-	for _, id := range traceIDs {
-		if id = strings.ToLower(strings.TrimSpace(id)); id != "" {
-			ids = append(ids, id)
-		}
-	}
+	ids, from := messagePage(traceIDs, from)
 	if len(attrs) == 0 || len(ids) == 0 || h.Store == nil {
 		return out
 	}
-	// Never further back than the longest message window, whatever the
-	// client sends.
-	if floor := time.Now().Add(-45 * 24 * time.Hour); from.IsZero() || from.Before(floor) {
-		from = floor
-	}
-	services, ok := h.payloadLinkServices(r, integID)
+	services, ok := h.messagePageServices(r, integID)
 	if !ok {
 		return out
 	}
@@ -159,12 +127,12 @@ func (h *Handlers) payloadLinksFor(r *http.Request, traceIDs []string, from time
 	return payloadlinks.Collect(attrs, spans)
 }
 
-// payloadLinkServices is the set of services whose spans may lend a
-// message its links: the integration's members inside an integration,
+// messagePageServices is the set of services whose spans may lend a
+// message its links or its schemas: the integration's members inside an integration,
 // the reader's visible services for a reader who sees part of the estate,
 // and every service (nil) otherwise. ok is false when the reader may see
 // none, so the read is skipped rather than run unfiltered.
-func (h *Handlers) payloadLinkServices(r *http.Request, integID uuid.UUID) ([]string, bool) {
+func (h *Handlers) messagePageServices(r *http.Request, integID uuid.UUID) ([]string, bool) {
 	if integID != uuid.Nil {
 		all, err := h.Catalog.IntegrationServices(r.Context(), integID)
 		if err != nil {

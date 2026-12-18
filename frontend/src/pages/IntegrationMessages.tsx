@@ -31,7 +31,9 @@ import { StatusPip } from "../components/primitives";
 import VirtualInfiniteList from "../components/VirtualInfiniteList";
 import MessageColumnsEditor from "../components/integrations/MessageColumnsEditor";
 import TraceDrawer from "../components/TraceDrawer";
+import MessageSchemaCell from "../components/MessageSchemaCell";
 import PayloadLinkCell from "../components/PayloadLinkCell";
+import { memberSchemaNames, useMessageSchemaFill } from "../lib/messageSchemas";
 import { payloadLinkLabel, usePayloadLinkFill } from "../lib/payloadLinks";
 import type {
   Integration,
@@ -67,7 +69,7 @@ import { useAutoRefresh } from "../lib/autoRefresh";
 // "integration" is intentionally omitted — the page is already scoped to one
 // integration (the locked row), so filtering by integration here is
 // redundant. Everything else stays available.
-const INTEGRATION_FILTER_FIELDS: Field[] = ["payload", "status", "service", "errorType", "traceId", "spanId"];
+const INTEGRATION_FILTER_FIELDS: Field[] = ["payload", "status", "schema", "service", "errorType", "traceId", "spanId"];
 
 // Which of the standard fields this integration offers (issue #31).
 //
@@ -124,6 +126,7 @@ function columnWidth(c: MessageColumn): string {
     case "duration":
       return "80px";
     case "completion":
+    case "schema":
       return "minmax(130px,1fr)";
     default:
       return "minmax(90px,1fr)";
@@ -283,6 +286,9 @@ export default function IntegrationMessagesPage() {
   // carries, filled after the list like the completion column.
   const payload = usePayloadLinkFill(results, id);
   const resetPayloadLinks = payload.reset;
+  const showSchema = columns.some((c) => c.kind === "builtin" && c.key === "schema");
+  const schemaFill = useMessageSchemaFill(results, showSchema, id);
+  const resetSchemas = schemaFill.reset;
   const [hasResults, setHasResults] = useState(false);
   const [nextCursor, setNextCursor] = useState<MessageCursor | undefined>(undefined);
   const [hasMore, setHasMore] = useState(false);
@@ -308,6 +314,8 @@ export default function IntegrationMessagesPage() {
       .then((r) => setIntegrations(r.integrations ?? []))
       .catch(() => setIntegrations([]));
   }, [windowVal]);
+
+  const knownSchemas = useMemo(() => memberSchemaNames(detail?.service_schemas), [detail]);
 
   // Payload attribute keys scoped to *this* integration's traffic — drive
   // the field typeahead so the user picks from attributes that actually flow
@@ -502,6 +510,7 @@ export default function IntegrationMessagesPage() {
         completionAsked.current = new Set();
         setCompletion({});
         resetPayloadLinks();
+        resetSchemas();
         setResults(r.results ?? []);
         setNextCursor(r.next_cursor);
         setHasMore(!!r.next_cursor);
@@ -517,7 +526,7 @@ export default function IntegrationMessagesPage() {
     // views can carry identical filters and different column sets, and
     // without this switching between them would leave the table showing
     // the previous view's headings.
-  }, [composedFilters, lockedFilter, windowVal, activeView?.id, resetPayloadLinks]);
+  }, [composedFilters, lockedFilter, windowVal, activeView?.id, resetPayloadLinks, resetSchemas]);
 
   useEffect(() => {
     const t = window.setTimeout(run, 350);
@@ -890,6 +899,7 @@ export default function IntegrationMessagesPage() {
         knownIntegrations={integrations.map((i) => ({ id: i.id, name: i.name, services: i.services }))}
         fields={offeredFields(detail?.integration.message_filters)}
         attributeKeys={attrKeys}
+        knownSchemas={knownSchemas}
         // A configured filter list means the picker IS the vocabulary
         // (issue #31), so the free-text escape hatch goes away with it.
         attributesRestricted={(detail?.integration.message_filters ?? []).length > 0}
@@ -1069,6 +1079,8 @@ export default function IntegrationMessagesPage() {
                         );
                       case "completion":
                         return <CompletionCell key={c.key} statuses={completion[r.trace_id]} loading={!(r.trace_id in completion)} />;
+                      case "schema":
+                        return <MessageSchemaCell key={c.key} schemas={schemaFill.schemas[r.trace_id]} loading={!(r.trace_id in schemaFill.schemas)} />;
                       default:
                         return <span key={c.key} />;
                     }

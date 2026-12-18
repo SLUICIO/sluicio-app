@@ -68,6 +68,7 @@ const (
 // kind itself; none of the three is something an editor curates here.
 const (
 	FilterStatus    = "status"
+	FilterSchema    = "schema"
 	FilterService   = "service"
 	FilterErrorType = "errorType"
 	FilterTraceID   = "traceId"
@@ -80,6 +81,7 @@ const (
 // error naming it.
 var builtinFilterLabels = map[string]string{
 	FilterStatus:    "status",
+	FilterSchema:    "schema",
 	FilterService:   "service",
 	FilterErrorType: "error type",
 	FilterTraceID:   "trace ID",
