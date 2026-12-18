@@ -1191,6 +1191,21 @@ type environmentListing struct {
 
 const environmentListingTTL = 5 * time.Minute
 
+// emptyListingTTL is how long "no environments at all" is kept: within
+// one tick of the engine. An integration says so before its service is
+// known, and a check that fires in the minutes after that would be about
+// no environment, which every environment choice shows (#49).
+const emptyListingTTL = 20 * time.Second
+
+// fresh is whether the listing still answers at now.
+func (l environmentListing) fresh(now time.Time) bool {
+	ttl := environmentListingTTL
+	if len(l.envs) == 0 {
+		ttl = emptyListingTTL
+	}
+	return now.Sub(l.at) < ttl
+}
+
 // environmentSignalsTTL is how long the environments of an integration's
 // logs and metrics are kept. Spans name nearly every environment an
 // integration runs in and come from the minute rollups at a few rows a
@@ -1202,7 +1217,7 @@ func (a *environmentListerAdapter) IntegrationEnvironments(ctx context.Context, 
 	a.mu.Lock()
 	c, cached := a.cache[id]
 	a.mu.Unlock()
-	if cached && time.Since(c.at) < environmentListingTTL {
+	if cached && c.fresh(time.Now()) {
 		return c.envs, nil
 	}
 
