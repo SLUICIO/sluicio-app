@@ -311,6 +311,10 @@ type FlowSchemaRef struct {
 	// a person set it. Both can hold.
 	Observed bool `json:"observed,omitempty"`
 	Manual   bool `json:"manual,omitempty"`
+	// Registry is the schema registry that keeps it, when one does, and
+	// Removed says that registry no longer has it.
+	Registry string `json:"registry,omitempty"`
+	Removed  bool   `json:"removed,omitempty"`
 }
 
 // FlowMap is one transformation (Maps catalogue) relevant to this

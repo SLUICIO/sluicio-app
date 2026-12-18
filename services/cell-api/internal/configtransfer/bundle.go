@@ -79,6 +79,8 @@ type Sections struct {
 	// when the organization never set it up, so the target keeps its own.
 	// What was seen does not travel: the target sees its own telemetry.
 	SchemaDiscovery *SchemaDiscovery `json:"schema_discovery,omitempty"`
+	// SchemaRegistries are the connections to schema registries (#44).
+	SchemaRegistries []SchemaRegistry `json:"schema_registries,omitempty"`
 }
 
 // SchemaDiscovery is the setting that turns message types into schemas.
@@ -148,6 +150,35 @@ type Schema struct {
 	Origin          string `json:"origin,omitempty"`
 	SourceAttribute string `json:"source_attribute,omitempty"`
 	ObservedName    string `json:"observed_name,omitempty"`
+	// Registry is set on one a registry keeps. The schema travels with its
+	// body, so that what points at it resolves before the first sync here.
+	Registry *SchemaRegistryRef `json:"registry,omitempty"`
+}
+
+// SchemaRegistryRef is where in a registry a schema comes from.
+type SchemaRegistryRef struct {
+	// Name is the connection's, or empty when it has been deleted.
+	Name    string `json:"name,omitempty"`
+	Group   string `json:"group"`
+	Schema  string `json:"schema"`
+	Format  string `json:"format,omitempty"`
+	URL     string `json:"url,omitempty"`
+	Default bool   `json:"default,omitempty"`
+	Removed bool   `json:"removed,omitempty"`
+}
+
+// SchemaRegistry is a connection to a registry, without its credential and
+// without an uploaded document.
+type SchemaRegistry struct {
+	Name             string   `json:"name"`
+	Source           string   `json:"source"`
+	URL              string   `json:"url,omitempty"`
+	Auth             string   `json:"auth,omitempty"`
+	AuthHeader       string   `json:"auth_header,omitempty"`
+	Groups           []string `json:"groups,omitempty"`
+	AllowedHosts     []string `json:"allowed_hosts,omitempty"`
+	IntervalMinutes  int      `json:"interval_minutes,omitempty"`
+	NeedsCredentials bool     `json:"needs_credentials,omitempty"`
 }
 
 type MapDef struct {
@@ -458,7 +489,8 @@ type Report struct {
 	Mode     Mode                     `json:"mode"`
 	DryRun   bool                     `json:"dry_run"`
 	Sections map[string]SectionReport `json:"sections"`
-	// NeedsCredentials lists channels imported without secrets.
+	// NeedsCredentials lists channels and schema registries imported
+	// without secrets.
 	NeedsCredentials []string `json:"needs_credentials,omitempty"`
 	Warnings         []string `json:"warnings,omitempty"`
 }

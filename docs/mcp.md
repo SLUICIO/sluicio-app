@@ -42,7 +42,7 @@ five.
 | `sluicio_get_system` | one system + member services (arg: `id`) |
 | `sluicio_system_types` | the system-types catalog, each with its docs.sluicio.com URL |
 | `sluicio_schema_topology` | which schema leads to which through each service, and the dependencies assumed where no trace joins two services, each with its reason (args: `window`, `environment`, `service`) |
-| `sluicio_list_schemas` | the schema catalogue: each message type, who sends and receives it, and whether a person or the telemetry says so (args: `query`, `service`) |
+| `sluicio_list_schemas` | the schema catalogue: each message type, who sends and receives it, and whether a person, the telemetry or a schema registry says so (args: `query`, `service`) |
 | `sluicio_get_schema` | one schema with its body and the services that use it (arg: `id`) |
 | `sluicio_errors` | the "in trouble" feed (arg: `window`) |
 | `sluicio_health` | what's unhealthy and WHY — entities grouped with their failing checks (arg: `window`) |

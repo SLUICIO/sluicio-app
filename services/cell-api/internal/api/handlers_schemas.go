@@ -173,6 +173,10 @@ func (h *Handlers) deleteSchema(w http.ResponseWriter, r *http.Request) {
 			httpserver.WriteError(w, http.StatusNotFound, "schema not found")
 			return
 		}
+		if errors.Is(err, schemas.ErrReadOnly) {
+			httpserver.WriteError(w, http.StatusConflict, "the registry still has this schema, so it would come back: remove it there first")
+			return
+		}
 		h.Logger.Error("delete schema failed", "err", err)
 		httpserver.WriteError(w, http.StatusInternalServerError, "delete failed")
 		return
@@ -267,6 +271,9 @@ func writeSchemaValidationError(w http.ResponseWriter, err error) bool {
 	switch {
 	case errors.Is(err, schemas.ErrNameExists):
 		httpserver.WriteError(w, http.StatusConflict, "a schema with that name already exists")
+		return true
+	case errors.Is(err, schemas.ErrReadOnly):
+		httpserver.WriteError(w, http.StatusConflict, "this schema is kept by a registry: change it there")
 		return true
 	case errors.Is(err, schemas.ErrValidation),
 		errors.Is(err, schemas.ErrBadDirection),

@@ -3,7 +3,8 @@
 // Schemas admin page. Each schema is a type of message a service consumes
 // or produces. People add them with their shape, and telemetry names them
 // when an attribute is chosen under Settings (issue #52); those have no
-// body until somebody adds one. The right-hand column shows which services
+// body until somebody adds one. A schema registry keeps its own here too
+// (issue #44), and those are changed there. The right-hand column shows which services
 // use each schema, so a delete is informed.
 
 import { FormEvent, lazy, Suspense, useEffect, useRef, useState } from "react";
@@ -15,7 +16,7 @@ import { EditDrawer } from "../components/primitives";
 import { usePageTitle } from "../lib/usePageTitle";
 import { useCurrentUser } from "../lib/useCurrentUser";
 import { formatRelative } from "../lib/format";
-import { DIRECTION_VERB, SCHEMA_DIRECTIONS, describeLink, filterSchemas, type OriginFilter } from "../lib/schemaLinks";
+import { DIRECTION_VERB, SCHEMA_DIRECTIONS, describeLink, filterSchemas, matchesOrigin, type OriginFilter } from "../lib/schemaLinks";
 import { canSeeSettingsTab } from "../lib/settingsAccess";
 
 // CodeMirror is ~150 KB gzip — lazy-loaded so the schemas list page
@@ -44,6 +45,16 @@ const EMPTY: SchemaInput = {
   content: "",
 };
 
+const sameRegistrySchema = (a: Schema, b: Schema) =>
+  a.registry?.id === b.registry?.id && a.registry?.group === b.registry?.group && a.registry?.schema === b.registry?.schema;
+
+const ORIGINS: { value: OriginFilter; label: string }[] = [
+  { value: "discovered", label: "Found in telemetry" },
+  { value: "manual", label: "Added by hand" },
+  { value: "registry", label: "From a registry" },
+  { value: "removed", label: "No longer in the registry" },
+];
+
 export default function SchemasPage() {
   usePageTitle("Schemas");
   // Editing the schema catalogue is an editor+ action; viewers are
@@ -68,7 +79,17 @@ export default function SchemasPage() {
       },
       { replace: true },
     );
-  const [origin, setOrigin] = useState<OriginFilter>("all");
+  const asked = params.get("origin") as OriginFilter | null;
+  const origin: OriginFilter = asked && ORIGINS.some((o) => o.value === asked) ? asked : "all";
+  const setOrigin = (o: OriginFilter) =>
+    setParams(
+      (prev) => {
+        if (o !== "all") prev.set("origin", o);
+        else prev.delete("origin");
+        return prev;
+      },
+      { replace: true },
+    );
   const [discovering, setDiscovering] = useState(false);
 
   const [schemas, setSchemas] = useState<Schema[]>([]);
@@ -129,7 +150,8 @@ export default function SchemasPage() {
   };
 
   const shown = filterSchemas(schemas, query, origin);
-  const hasBoth = schemas.some((s) => s.origin === "discovered") && schemas.some((s) => s.origin !== "discovered");
+  // Offered when there is something to tell apart, or one is chosen.
+  const origins = ORIGINS.filter((o) => o.value === origin || schemas.some((s) => matchesOrigin(s, o.value)));
   const settingsLink = <Link to="/settings?tab=system&sub=schemas">Settings, System, Schemas</Link>;
 
   return (
@@ -141,10 +163,20 @@ export default function SchemasPage() {
             The types of message that flow between services: which service
             sends each one (<b>Out</b>) and which receives it (<b>In</b>). Add
             them by hand with their shape, or have them read from the
-            telemetry{canConfigure ? <> under {settingsLink}</> : null}.
+            telemetry or from a schema registry.
           </p>
         </div>
-        <div>
+        <div style={{ display: "flex", gap: 8 }}>
+          {canConfigure && (
+            <>
+              <Link className="btn" to="/settings?tab=system&sub=schemas">
+                Telemetry
+              </Link>
+              <Link className="btn" to="/settings?tab=system&sub=schema-registries">
+                Registries
+              </Link>
+            </>
+          )}
           {canWrite && editing === null && (
             <button type="button" className="btn btn--primary" onClick={() => setEditing("new")}>
               + New schema
@@ -187,6 +219,7 @@ export default function SchemasPage() {
           title={viewing.version ? `${viewing.name} · ${viewing.version}` : viewing.name}
           content={viewing.content || ""}
           format={viewing.format}
+          about={viewing.registry && <RegistryDetails schema={viewing} />}
           onClose={() => setViewing(null)}
         />
       )}
@@ -219,7 +252,7 @@ export default function SchemasPage() {
             aria-label="Filter schemas"
             style={{ flex: "0 1 280px" }}
           />
-          {hasBoth && (
+          {(origins.length > 1 || origin !== "all") && (
             <select
               className="search__input"
               value={origin}
@@ -228,8 +261,11 @@ export default function SchemasPage() {
               style={{ flex: "0 0 auto", width: "auto" }}
             >
               <option value="all">All schemas</option>
-              <option value="discovered">Found in telemetry</option>
-              <option value="manual">Added by hand</option>
+              {origins.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
             </select>
           )}
           <span className="muted" style={{ fontSize: 13 }}>
@@ -258,6 +294,7 @@ export default function SchemasPage() {
                 <SchemaRow
                   key={s.id}
                   schema={s}
+                  isDefault={Boolean(s.registry?.default) && schemas.some((o) => o.id !== s.id && sameRegistrySchema(o, s))}
                   canWrite={canWrite}
                   canDelete={canDelete}
                   onView={() => setViewing(s)}
@@ -282,6 +319,8 @@ export default function SchemasPage() {
 // by" column stays inline.
 interface RowProps {
   schema: Schema;
+  // The registry's default, of several versions.
+  isDefault: boolean;
   canWrite: boolean;
   canDelete: boolean;
   onView: () => void;
@@ -289,8 +328,13 @@ interface RowProps {
   onDelete: () => void;
 }
 
-function SchemaRow({ schema, canWrite, canDelete, onView, onEdit, onDelete }: RowProps) {
+function SchemaRow({ schema, isDefault, canWrite, canDelete, onView, onEdit, onDelete }: RowProps) {
   const usage = schema.usage ?? [];
+  // A registry's own is changed there, and deleted here only once the
+  // registry no longer has it: until then it would come back.
+  const kept = schema.origin === "registry";
+  const edit = canWrite && !kept;
+  const remove = canDelete && (!kept || Boolean(schema.removed_at));
   const kindLabel = KINDS.find((k) => k.value === schema.kind)?.label ?? schema.kind;
 
   return (
@@ -310,14 +354,27 @@ function SchemaRow({ schema, canWrite, canDelete, onView, onEdit, onDelete }: Ro
             from <span className="mono">{schema.source_attribute}</span>
           </div>
         )}
+        {schema.registry && (
+          <div className="muted" style={{ fontSize: 12 }}>
+            {schema.registry.name ? `${schema.registry.name} · ${schema.registry.group}` : "from a registry that is no longer connected"}
+          </div>
+        )}
+        {schema.removed_at && (
+          <div style={{ fontSize: 12, color: "var(--warn-ink)" }}>no longer in the registry</div>
+        )}
         {schema.observed_name && schema.observed_name !== schema.name && (
           <div className="muted" style={{ fontSize: 12 }}>
             sent as <span className="mono">{schema.observed_name}</span>
           </div>
         )}
       </td>
-      <td className="mono">
-        {schema.version || <span className="muted">-</span>}
+      <td>
+        {schema.version ? <span className="mono">{schema.version}</span> : <span className="muted">-</span>}
+        {isDefault && (
+          <div className="muted" style={{ fontSize: 12 }} title="The version the registry gives when none is named">
+            default
+          </div>
+        )}
       </td>
       <td>
         <span
@@ -350,11 +407,54 @@ function SchemaRow({ schema, canWrite, canDelete, onView, onEdit, onDelete }: Ro
         {schema.last_seen_at ? formatRelative(schema.last_seen_at) : "-"}
       </td>
       <td className="num" style={{ whiteSpace: "nowrap" }}>
-        {canWrite && <button className="btn btn--link" onClick={onEdit}>Edit</button>}
-        {canDelete && <button className="btn btn--link" style={{ color: "var(--err)" }} onClick={onDelete}>Delete</button>}
-        {!canWrite && !canDelete && <span className="muted">-</span>}
+        {edit && <button className="btn btn--link" onClick={onEdit}>Edit</button>}
+        {remove && <button className="btn btn--link" style={{ color: "var(--err)" }} onClick={onDelete}>Delete</button>}
+        {!edit && !remove && <span className="muted">-</span>}
       </td>
     </tr>
+  );
+}
+
+// RegistryDetails says where in which registry a schema comes from, and
+// what the registry says about it, above its body.
+function RegistryDetails({ schema }: { schema: Schema }) {
+  const r = schema.registry!;
+  const labels = Object.entries(schema.labels ?? {});
+  const links = [
+    r.url && { href: r.url, text: "In the registry" },
+    schema.documentation_url && { href: schema.documentation_url, text: "Documentation" },
+  ].filter((l): l is { href: string; text: string } => Boolean(l));
+  return (
+    <div style={{ fontSize: 13, display: "flex", flexDirection: "column", gap: 6 }}>
+      <div>
+        {r.name ?? "A registry that is no longer connected"} · {r.group} · <span className="mono">{r.schema}</span>
+        {r.format && <span className="muted"> · {r.format}</span>}
+        {r.modified_at && <span className="muted"> · changed {formatRelative(r.modified_at)}</span>}
+      </div>
+      {schema.removed_at && (
+        <div style={{ color: "var(--warn-ink)" }}>
+          No longer in the registry since {formatRelative(schema.removed_at)}. It stays until somebody deletes it.
+        </div>
+      )}
+      {links.length > 0 && (
+        <div style={{ display: "flex", gap: 14 }}>
+          {links.map((l) => (
+            <a key={l.text} href={l.href} target="_blank" rel="noreferrer">
+              {l.text}
+            </a>
+          ))}
+        </div>
+      )}
+      {labels.length > 0 && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+          {labels.map(([k, v]) => (
+            <span key={k} className="badge">
+              {v ? `${k}: ${v}` : k}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 

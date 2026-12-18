@@ -128,8 +128,11 @@ type Handlers struct {
 	// SchemaDiscovery is the job that reads message types from the spans;
 	// nil where it does not run.
 	SchemaDiscovery *schemas.Discoverer
-	Maps            *maps.Store
-	Identity        *identity.Store
+	// SchemaRegistries is the job that reads the organization's schema
+	// registries (#44).
+	SchemaRegistries *schemas.RegistrySyncer
+	Maps             *maps.Store
+	Identity         *identity.Store
 	// Settings is the cell-wide key/value store (retention policy and
 	// future global knobs). Nil-safe at the handler level — the cell-
 	// settings endpoints return 503 if it's not wired.
@@ -1910,6 +1913,14 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 		mux.HandleFunc("PUT /api/v1/settings/schema-discovery", admin(h.blockDemo(h.putSchemaDiscovery)))
 		mux.HandleFunc("POST /api/v1/settings/schema-discovery/preview", admin(h.previewSchemaDiscovery))
 		mux.HandleFunc("POST /api/v1/settings/schema-discovery/restore", admin(h.blockDemo(h.restoreIgnoredSchema)))
+
+		// Schema registries: where the organization keeps its contracts.
+		mux.HandleFunc("GET /api/v1/settings/schema-registries", admin(h.listSchemaRegistries))
+		mux.HandleFunc("POST /api/v1/settings/schema-registries", admin(h.blockDemo(h.createSchemaRegistry)))
+		mux.HandleFunc("POST /api/v1/settings/schema-registries/groups", admin(h.blockDemo(h.schemaRegistryGroups)))
+		mux.HandleFunc("PUT /api/v1/settings/schema-registries/{id}", admin(h.blockDemo(h.updateSchemaRegistry)))
+		mux.HandleFunc("DELETE /api/v1/settings/schema-registries/{id}", admin(h.blockDemo(h.deleteSchemaRegistry)))
+		mux.HandleFunc("POST /api/v1/settings/schema-registries/{id}/sync", admin(h.blockDemo(h.syncSchemaRegistry)))
 
 		// Org-scoped announcement management was removed 2026-07-24 — one
 		// cell serves one org, so cell-wide (operator) is the single

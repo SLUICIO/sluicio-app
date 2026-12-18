@@ -44,7 +44,12 @@ export function describeLink(l: SchemaLink): string {
   return parts.join(", ");
 }
 
-export type OriginFilter = "all" | "discovered" | "manual";
+// "removed" is what a registry no longer has: a part of "registry" that
+// somebody has to look at.
+export type OriginFilter = "all" | "discovered" | "manual" | "registry" | "removed";
+
+export const matchesOrigin = (s: Schema, origin: OriginFilter): boolean =>
+  origin === "all" || (origin === "removed" ? Boolean(s.removed_at) : (s.origin ?? "manual") === origin);
 
 // The name the telemetry uses is searched too: a renamed schema is still
 // found by what its messages are called.
@@ -52,9 +57,9 @@ export function filterSchemas(rows: Schema[], query: string, origin: OriginFilte
   const q = query.trim().toLowerCase();
   return rows.filter(
     (s) =>
-      (origin === "all" || (s.origin ?? "manual") === origin) &&
+      matchesOrigin(s, origin) &&
       (q === "" ||
-        [s.name, s.observed_name, s.description, ...(s.usage ?? []).map((u) => u.service_name)].some((v) =>
+        [s.name, s.observed_name, s.description, s.registry?.name, s.registry?.group, s.registry?.schema, ...(s.usage ?? []).map((u) => u.service_name)].some((v) =>
           (v ?? "").toLowerCase().includes(q),
         )),
   );

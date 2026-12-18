@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/schemas"
 )
 
 func sprintf(format string, args ...any) string { return fmt.Sprintf(format, args...) }
@@ -48,6 +50,7 @@ func Export(ctx context.Context, tx pgx.Tx, orgID string, appVersion string) (*B
 	steps := []step{
 		{"tags", func() error { return exportTags(ctx, tx, orgID, b, tagSlug) }},
 		{"metadata_fields", func() error { return exportFields(ctx, tx, orgID, b, fieldKey) }},
+		{"schema_registries", func() error { return exportSchemaRegistries(ctx, tx, orgID, b) }},
 		{"schemas", func() error { return exportSchemas(ctx, tx, orgID, b, schemaKey) }},
 		{"maps", func() error { return exportMaps(ctx, tx, orgID, b, schemaKey) }},
 		{"system_types", func() error { return exportSystemTypes(ctx, tx, orgID, b) }},
@@ -127,12 +130,29 @@ func schemaNK(name, version string) string {
 	return name + "@" + version
 }
 
+func exportSchemaRegistries(ctx context.Context, tx pgx.Tx, org string, b *Bundle) error {
+	rows, err := tx.Query(ctx, `
+		SELECT name, source, url, auth, auth_header, groups, allowed_hosts, interval_minutes, auth <> 'none'
+		FROM schema_registries WHERE organization_id=$1 ORDER BY name`, org)
+	if err != nil {
+		return err
+	}
+	b.Sections.SchemaRegistries, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (SchemaRegistry, error) {
+		var x SchemaRegistry
+		err := row.Scan(&x.Name, &x.Source, &x.URL, &x.Auth, &x.AuthHeader, &x.Groups, &x.AllowedHosts, &x.IntervalMinutes, &x.NeedsCredentials)
+		return x, err
+	})
+	return err
+}
+
 func exportSchemas(ctx context.Context, tx pgx.Tx, org string, b *Bundle, ids map[string]string) error {
 	rows, err := tx.Query(ctx, `
-		SELECT id, name, COALESCE(version,''), COALESCE(kind,''), COALESCE(description,''),
-		       COALESCE(format,''), COALESCE(content,''),
-		       CASE WHEN origin = 'manual' THEN '' ELSE origin END, source_attribute, COALESCE(observed_name,'')
-		FROM schemas WHERE organization_id=$1 ORDER BY name, version`, org)
+		SELECT s.id, s.name, COALESCE(s.version,''), COALESCE(s.kind,''), COALESCE(s.description,''),
+		       COALESCE(s.format,''), COALESCE(s.content,''),
+		       CASE WHEN s.origin = 'manual' THEN '' ELSE s.origin END, s.source_attribute, COALESCE(s.observed_name,''),
+		       COALESCE(r.name,''), s.registry_group, s.registry_schema, s.registry_format, s.registry_url, s.registry_default, s.removed_at IS NOT NULL
+		FROM schemas s LEFT JOIN schema_registries r ON r.id = s.registry_id
+		WHERE s.organization_id=$1 ORDER BY s.name, s.version`, org)
 	if err != nil {
 		return err
 	}
@@ -140,8 +160,13 @@ func exportSchemas(ctx context.Context, tx pgx.Tx, org string, b *Bundle, ids ma
 	for rows.Next() {
 		var id string
 		var s Schema
-		if err := rows.Scan(&id, &s.Name, &s.Version, &s.Kind, &s.Description, &s.Format, &s.Content, &s.Origin, &s.SourceAttribute, &s.ObservedName); err != nil {
+		var ref SchemaRegistryRef
+		if err := rows.Scan(&id, &s.Name, &s.Version, &s.Kind, &s.Description, &s.Format, &s.Content, &s.Origin, &s.SourceAttribute, &s.ObservedName,
+			&ref.Name, &ref.Group, &ref.Schema, &ref.Format, &ref.URL, &ref.Default, &ref.Removed); err != nil {
 			return err
+		}
+		if s.Origin == schemas.OriginRegistry {
+			s.Registry = &ref
 		}
 		ids[id] = schemaNK(s.Name, s.Version)
 		b.Sections.Schemas = append(b.Sections.Schemas, s)

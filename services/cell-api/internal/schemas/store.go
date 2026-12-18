@@ -64,8 +64,8 @@ type Schema struct {
 	Content     string    `json:"content"`
 	CreatedAt   time.Time `json:"created_at,omitempty"`
 	UpdatedAt   time.Time `json:"updated_at,omitempty"`
-	// Origin is who made it: "manual", or "discovered" from telemetry (#52),
-	// in which case SourceAttribute is the span attribute it was read from.
+	// Origin is who made it: "manual", "registry", or "discovered" from
+	// telemetry (#52), in which case SourceAttribute is the span attribute it was read from.
 	Origin          string `json:"origin"`
 	SourceAttribute string `json:"source_attribute,omitempty"`
 	// ObservedName is the name the telemetry uses, when it has been seen.
@@ -73,6 +73,13 @@ type Schema struct {
 	ObservedName string     `json:"observed_name,omitempty"`
 	FirstSeenAt  *time.Time `json:"first_seen_at,omitempty"`
 	LastSeenAt   *time.Time `json:"last_seen_at,omitempty"`
+	// Registry is set on a schema a registry keeps (#44, Origin "registry").
+	// It cannot be changed here. RemovedAt is when the registry no longer
+	// had it; only then can it be deleted.
+	Registry         *RegistryRef      `json:"registry,omitempty"`
+	DocumentationURL string            `json:"documentation_url,omitempty"`
+	Labels           map[string]string `json:"labels,omitempty"`
+	RemovedAt        *time.Time        `json:"removed_at,omitempty"`
 	// UsageCount is the number of entries in Usage. Populated on list
 	// responses.
 	UsageCount int `json:"usage_count,omitempty"`
@@ -86,12 +93,17 @@ type Schema struct {
 // order, from a table aliased s.
 const schemaColumns = `s.id, s.organization_id, s.name, s.kind, s.version,
 	       s.description, s.format, s.content, s.created_at, s.updated_at,
-	       s.origin, s.source_attribute, COALESCE(s.observed_name, ''), s.first_seen_at, s.last_seen_at`
+	       s.origin, s.source_attribute, COALESCE(s.observed_name, ''), s.first_seen_at, s.last_seen_at,
+	       CASE WHEN s.origin = 'registry' THEN jsonb_strip_nulls(jsonb_build_object('id', s.registry_id,
+	         'name', (SELECT r.name FROM schema_registries r WHERE r.id = s.registry_id), 'group', s.registry_group, 'schema', s.registry_schema,
+	         'format', s.registry_format, 'url', s.registry_url, 'default', s.registry_default, 'modified_at', s.registry_modified_at)) END,
+	       s.documentation_url, s.labels, s.removed_at`
 
 func schemaFields(sch *Schema) []any {
 	return []any{&sch.ID, &sch.OrganizationID, &sch.Name, &sch.Kind, &sch.Version,
 		&sch.Description, &sch.Format, &sch.Content, &sch.CreatedAt, &sch.UpdatedAt,
-		&sch.Origin, &sch.SourceAttribute, &sch.ObservedName, &sch.FirstSeenAt, &sch.LastSeenAt}
+		&sch.Origin, &sch.SourceAttribute, &sch.ObservedName, &sch.FirstSeenAt, &sch.LastSeenAt,
+		&sch.Registry, &sch.DocumentationURL, &sch.Labels, &sch.RemovedAt}
 }
 
 // Input is the write payload accepted by Create / Update.
@@ -244,7 +256,8 @@ func (s *Store) Create(ctx context.Context, orgID uuid.UUID, in Input) (Schema, 
 }
 
 // Update changes the editable fields. Name is editable; if the new
-// name collides with another schema, ErrNameExists is returned.
+// name collides with another schema, ErrNameExists is returned, and
+// ErrReadOnly for one a registry keeps.
 func (s *Store) Update(ctx context.Context, orgID, id uuid.UUID, in Input) (Schema, error) {
 	if err := normalise(&in); err != nil {
 		return Schema{}, err
@@ -254,7 +267,7 @@ func (s *Store) Update(ctx context.Context, orgID, id uuid.UUID, in Input) (Sche
 		SET name = $3, kind = $4, version = $5,
 		    description = $6, format = $7, content = $8,
 		    updated_at = now()
-		WHERE organization_id = $1 AND id = $2
+		WHERE organization_id = $1 AND id = $2 AND origin <> 'registry'
 		RETURNING ` + schemaColumns
 	row := s.pool.QueryRow(ctx, q,
 		orgID, id, in.Name, in.Kind, in.Version,
@@ -262,7 +275,10 @@ func (s *Store) Update(ctx context.Context, orgID, id uuid.UUID, in Input) (Sche
 	var sch Schema
 	if err := row.Scan(schemaFields(&sch)...); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return Schema{}, ErrNotFound
+			if _, err := s.Get(ctx, orgID, id); err != nil {
+				return Schema{}, err
+			}
+			return Schema{}, ErrReadOnly
 		}
 		if isNameClash(err) {
 			return Schema{}, ErrNameExists
@@ -306,7 +322,8 @@ func isNameClash(err error) bool {
 
 // Delete removes a schema and its links. One that telemetry had named is
 // remembered as ignored, so discovery does not create it again; ignored is
-// then the name it was seen under.
+// then the name it was seen under. One a registry still has would come back
+// at the next sync: ErrReadOnly.
 func (s *Store) Delete(ctx context.Context, orgID, id uuid.UUID) (ignored string, err error) {
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// The discovery job may be about to link it.
@@ -314,10 +331,13 @@ func (s *Store) Delete(ctx context.Context, orgID, id uuid.UUID) (ignored string
 			return err
 		}
 		err := tx.QueryRow(ctx, `
-			DELETE FROM schemas WHERE organization_id = $1 AND id = $2
+			DELETE FROM schemas WHERE organization_id = $1 AND id = $2 AND (origin <> 'registry' OR removed_at IS NOT NULL)
 			RETURNING COALESCE(observed_name, '')`, orgID, id).Scan(&ignored)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+			if _, err := s.Get(ctx, orgID, id); err != nil {
+				return err
+			}
+			return ErrReadOnly
 		}
 		if err != nil || ignored == "" {
 			return err
@@ -327,7 +347,7 @@ func (s *Store) Delete(ctx context.Context, orgID, id uuid.UUID) (ignored string
 			ON CONFLICT DO NOTHING`, orgID, ignored)
 		return err
 	})
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrReadOnly) {
 		return "", fmt.Errorf("delete schema: %w", err)
 	}
 	return ignored, err
@@ -476,6 +496,10 @@ type SchemaLink struct {
 	Version  string    `json:"version,omitempty"`
 	Format   string    `json:"format,omitempty"`
 	Origin   string    `json:"origin"`
+	// Registry is the connection a registry schema comes from, and Removed
+	// says the registry no longer has it.
+	Registry string `json:"registry,omitempty"`
+	Removed  bool   `json:"removed,omitempty"`
 	Link
 }
 
@@ -498,7 +522,10 @@ func (s *Store) LinksFor(ctx context.Context, orgID uuid.UUID, services []string
 	for _, l := range links {
 		ids = append(ids, l.schemaID)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, name, version, format, origin FROM schemas WHERE organization_id = $1 AND id = ANY($2)`, orgID, ids)
+	rows, err := s.pool.Query(ctx, `
+		SELECT s.id, s.name, s.version, s.format, s.origin, COALESCE(r.name, ''), s.removed_at IS NOT NULL
+		FROM schemas s LEFT JOIN schema_registries r ON r.id = s.registry_id
+		WHERE s.organization_id = $1 AND s.id = ANY($2)`, orgID, ids)
 	if err != nil {
 		return nil, fmt.Errorf("linked schemas: %w", err)
 	}
@@ -506,7 +533,7 @@ func (s *Store) LinksFor(ctx context.Context, orgID uuid.UUID, services []string
 	byID := map[uuid.UUID]SchemaLink{}
 	for rows.Next() {
 		var l SchemaLink
-		if err := rows.Scan(&l.SchemaID, &l.Name, &l.Version, &l.Format, &l.Origin); err != nil {
+		if err := rows.Scan(&l.SchemaID, &l.Name, &l.Version, &l.Format, &l.Origin, &l.Registry, &l.Removed); err != nil {
 			return nil, err
 		}
 		byID[l.SchemaID] = l

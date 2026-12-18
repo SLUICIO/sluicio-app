@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 import { describe, expect, it } from "vitest";
 import type { Schema } from "../api/types";
-import { aliasProblem, aliasRows, describeLink, discoveryWire, filterSchemas, windowChoices, windowLabel } from "./schemaLinks";
+import { aliasProblem, aliasRows, describeLink, discoveryWire, filterSchemas, windowChoices, windowLabel, type OriginFilter } from "./schemaLinks";
 
 const schema = (name: string, extra: Partial<Schema> = {}): Schema => ({
   id: name, name, kind: "schema", version: "", description: "", format: "", content: "", ...extra,
@@ -28,12 +28,19 @@ describe("filterSchemas", () => {
     schema("order.created", { origin: "discovered", usage: [{ service_name: "webshop", direction: "out", manual: false, observed: true }] }),
     schema("Invoice", { origin: "discovered", observed_name: "INVOIC" }),
     schema("CreateOrderRequest", { description: "what the webshop posts" }),
+    schema("Parcel", { origin: "registry", registry: { name: "Contracts", group: "shipping", schema: "parcel" } }),
+    schema("Crate", { origin: "registry", registry: { group: "shipping", schema: "crate" }, removed_at: "2026-01-01T00:00:00Z" }),
   ];
-  const names = (q: string, o: "all" | "discovered" | "manual" = "all") => filterSchemas(rows, q, o).map((s) => s.name);
+  const names = (q: string, o: OriginFilter = "all") => filterSchemas(rows, q, o).map((s) => s.name);
   it("finds by name, the telemetry's name, description and service", () => {
     expect(names(" ORDER")).toEqual(["order.created", "CreateOrderRequest"]);
     expect(names("invoic")).toEqual(["Invoice"]);
     expect(names("webshop")).toEqual(["order.created", "CreateOrderRequest"]);
+  });
+  it("finds a registry's by the registry and the group, and the ones it no longer has", () => {
+    expect(names("contracts")).toEqual(["Parcel"]);
+    expect(names("shipping", "registry")).toEqual(["Parcel", "Crate"]);
+    expect(names("", "removed")).toEqual(["Crate"]);
   });
   it("counts a schema without an origin as added by hand", () => {
     expect(names("", "manual")).toEqual(["CreateOrderRequest"]);

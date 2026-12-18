@@ -148,20 +148,33 @@ var schemaDependencyItem = map[string]any{
 }
 
 var schemaItem = map[string]any{
-	"id":               strOut("Schema id (uuid), pass to sluicio_get_schema."),
-	"name":             strOut("The message type."),
-	"version":          strOut("Version, when the catalogue keeps several."),
-	"kind":             strOut("schema, example or other."),
-	"description":      strOut("What it is."),
-	"format":           strOut("The body's syntax: json, xml, avro and so on. Empty when it has no body."),
-	"content":          strOut("The body. Empty in a list, and for a discovered schema nobody has described yet."),
-	"origin":           strOut("manual (a person made it) or discovered (read from telemetry)."),
-	"source_attribute": strOut("The span attribute a discovered one was read from."),
-	"observed_name":    strOut("The name the telemetry uses, which stays when the schema is renamed."),
-	"first_seen_at":    strOut("First seen in telemetry (RFC3339)."),
-	"last_seen_at":     strOut("Last seen in telemetry (RFC3339)."),
-	"usage_count":      intOut("Entries in usage."),
-	"usage":            arrOf("The services that use it, of those the caller may see.", schemaUsageItem),
+	"id":          strOut("Schema id (uuid), pass to sluicio_get_schema."),
+	"name":        strOut("The message type."),
+	"version":     strOut("Version, when the catalogue keeps several."),
+	"kind":        strOut("schema, example or other."),
+	"description": strOut("What it is."),
+	"format":      strOut("The body's syntax: json, xml, avro and so on. Empty when it has no body."),
+	"content":     strOut("The body. Empty in a list, and for a discovered schema nobody has described yet."),
+	"origin":      strOut("manual (a person made it), discovered (read from telemetry) or registry (kept by a schema registry, and changed there)."),
+	"registry": objOf("Where a registry schema comes from.", map[string]any{
+		"id":          strOut("The connection. Absent when it has been deleted."),
+		"name":        strOut("The connection's name."),
+		"group":       strOut("The schema group in the registry."),
+		"schema":      strOut("The schema's id in the registry."),
+		"format":      strOut("The registry's own format string, such as Avro/1.11."),
+		"url":         strOut("Where this version is in the registry."),
+		"default":     boolOut("The version the registry gives when none is named."),
+		"modified_at": strOut("When the registry last changed it (RFC3339)."),
+	}),
+	"documentation_url": strOut("The registry's link to its documentation."),
+	"labels":            map[string]any{"type": "object", "description": "The registry's labels, by name.", "additionalProperties": true},
+	"removed_at":        strOut("When the registry no longer had it. It stays here while a service or a map points at it."),
+	"source_attribute":  strOut("The span attribute a discovered one was read from."),
+	"observed_name":     strOut("The name the telemetry uses, which stays when the schema is renamed."),
+	"first_seen_at":     strOut("First seen in telemetry (RFC3339)."),
+	"last_seen_at":      strOut("Last seen in telemetry (RFC3339)."),
+	"usage_count":       intOut("Entries in usage."),
+	"usage":             arrOf("The services that use it, of those the caller may see.", schemaUsageItem),
 }
 
 // serviceSummaryItem is the per-service rollup the services list
@@ -495,6 +508,11 @@ var (
 		"completion_rules": objOf("Its trace-completion rules, as sluicio_list_completion_rules returns them.", map[string]any{
 			"rules": arrOf("The rules.", nil),
 		}),
+		"service_schemas": map[string]any{
+			"type":                 "object",
+			"description":          "Member service → the schemas it receives and sends: a list of {schema_id, name, version, format, direction (in, out or handles), manual (a person set it), observed (the telemetry shows it), registry (the schema registry that keeps it), removed (that registry no longer has it)}. Pass schema_id to sluicio_get_schema for the body.",
+			"additionalProperties": true,
+		},
 		"window": windowOut,
 	}, "integration")
 

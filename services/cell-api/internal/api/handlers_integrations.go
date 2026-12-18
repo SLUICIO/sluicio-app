@@ -930,33 +930,11 @@ func (h *Handlers) integrationFlow(w http.ResponseWriter, r *http.Request) {
 	// structural knowledge, not per-trace data: "schema 1 in → map x →
 	// schema 2 out". Failures here are non-fatal: the graph still renders
 	// without the overlay.
-	//
-	// What was seen in telemetry follows the integration's own slice and the
-	// chosen environments, so two integrations on one runtime each show the
-	// messages they carry.
-	seenBy := uuid.Nil
-	if integrations.SelectsSlice(full.Matchers, full.Integration.RuleMatch) {
-		seenBy = id
-	}
-	serviceSchemas := map[string][]FlowSchemaRef{}
+	serviceSchemas := h.memberSchemas(r, full, memberNames)
 	relevantSchemaIDs := map[string]struct{}{}
-	links, sErr := h.Schemas.LinksFor(r.Context(), middleware.OrgID(r), memberNames, seenBy,
-		func(env string) bool { return envctx.In(r.Context(), env) })
-	if sErr != nil {
-		h.Logger.Warn("list schemas for flow failed", "err", sErr)
-	}
-	for service, list := range links {
+	for _, list := range serviceSchemas {
 		for _, l := range list {
-			serviceSchemas[service] = append(serviceSchemas[service], FlowSchemaRef{
-				SchemaID:  l.SchemaID.String(),
-				Name:      l.Name,
-				Version:   l.Version,
-				Format:    l.Format,
-				Direction: string(l.Direction),
-				Observed:  l.Observed,
-				Manual:    l.Manual,
-			})
-			relevantSchemaIDs[l.SchemaID.String()] = struct{}{}
+			relevantSchemaIDs[l.SchemaID] = struct{}{}
 		}
 	}
 	var flowMaps []FlowMap
@@ -1422,6 +1400,7 @@ func (h *Handlers) getIntegration(w http.ResponseWriter, r *http.Request) {
 		"can_manage":            h.canManageIntegration(r, id),
 		"matchers":              full.Matchers,
 		"sources":               h.sourceViews(r.Context(), sources),
+		"service_schemas":       h.memberSchemas(r, full, memberNames),
 		"services":              matched,
 		"status":                status,
 		"tags":                  integTags,
@@ -2545,5 +2524,38 @@ func unionServiceNames(lists ...[]string) []string {
 		}
 	}
 	sort.Strings(out)
+	return out
+}
+
+// memberSchemas lists what each member service receives and sends. What was
+// seen in telemetry follows the integration's own slice and the chosen
+// environments, so two integrations on one runtime each show the messages
+// they carry. A failure leaves them out rather than failing the page.
+func (h *Handlers) memberSchemas(r *http.Request, full integrations.IntegrationWithMatchers, members []string) map[string][]FlowSchemaRef {
+	seenBy := uuid.Nil
+	if integrations.SelectsSlice(full.Matchers, full.Integration.RuleMatch) {
+		seenBy = full.Integration.ID
+	}
+	links, err := h.Schemas.LinksFor(r.Context(), middleware.OrgID(r), members, seenBy,
+		func(env string) bool { return envctx.In(r.Context(), env) })
+	if err != nil {
+		h.Logger.Warn("list schemas of integration failed", "err", err)
+	}
+	out := map[string][]FlowSchemaRef{}
+	for service, list := range links {
+		for _, l := range list {
+			out[service] = append(out[service], FlowSchemaRef{
+				SchemaID:  l.SchemaID.String(),
+				Name:      l.Name,
+				Version:   l.Version,
+				Format:    l.Format,
+				Direction: string(l.Direction),
+				Observed:  l.Observed,
+				Manual:    l.Manual,
+				Registry:  l.Registry,
+				Removed:   l.Removed,
+			})
+		}
+	}
 	return out
 }

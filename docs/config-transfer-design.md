@@ -36,6 +36,7 @@ Included — the product-config domains:
 - custom service facets, facet mappings, facet overrides
 - service metadata (descriptions, custom metric definitions), service tags
 - tags, metadata fields, schemas, maps, message views
+- schema registry connections*, without credentials and without an uploaded document
 - dashboards (+ items)
 - monitoring templates
 - alert rules (+ trace-completion rules), notification channels*,

@@ -355,12 +355,76 @@ export interface Schema {
   usage?: SchemaUsage[];
   // "discovered" is a schema telemetry named (Settings > System >
   // Schemas); it has no format and no content until somebody adds them.
-  origin?: "manual" | "discovered";
+  // "registry" is one a schema registry keeps: it is changed there.
+  origin?: "manual" | "discovered" | "registry";
+  registry?: {
+    // Both are absent when the connection has been deleted.
+    id?: string;
+    name?: string;
+    group: string;
+    schema: string;
+    format?: string;
+    url?: string;
+    default?: boolean;
+    modified_at?: string;
+  };
+  documentation_url?: string;
+  labels?: Record<string, string>;
+  // When the registry no longer had it. Only then can it be deleted here.
+  removed_at?: string;
   source_attribute?: string;
   // The name the telemetry uses, which stays when the schema is renamed.
   observed_name?: string;
   first_seen_at?: string;
   last_seen_at?: string;
+}
+
+// A connection to a schema registry (Settings > System > Schema
+// registries). The credential is never returned: secret_set says whether
+// there is one.
+export interface SchemaRegistry {
+  id: string;
+  name: string;
+  source: SchemaRegistrySource;
+  url: string;
+  auth: "none" | "bearer" | "header";
+  auth_header?: string;
+  secret_set: boolean;
+  // Empty reads every group.
+  groups: string[];
+  allowed_hosts: string[];
+  interval_minutes: number;
+  document_set: boolean;
+  schemas: number;
+  removed: number;
+  last_attempt_at?: string;
+  last_success_at?: string;
+  last_error?: string;
+  last_result?: {
+    schemas: number;
+    added: number;
+    changed: number;
+    removed: number;
+    collisions: { group: string; schema: string; name: string; version: string; with?: string }[];
+    collision_count: number;
+    problems: string[];
+    problem_count: number;
+  };
+  syncing: boolean;
+}
+
+export type SchemaRegistrySource = "api" | "document" | "upload";
+
+// secret and document are left out to keep the ones that are stored.
+export type SchemaRegistryInput = Pick<
+  SchemaRegistry,
+  "name" | "source" | "url" | "auth" | "groups" | "allowed_hosts" | "interval_minutes"
+> & { auth_header: string; secret?: string; document?: string };
+
+export interface SchemaRegistryGroup {
+  id: string;
+  name?: string;
+  schemas: number;
 }
 
 export interface SchemaInput {
@@ -725,6 +789,9 @@ export interface FlowSchemaRef {
   direction: SchemaDirection;
   observed?: boolean;
   manual?: boolean;
+  // The schema registry that keeps it, and whether it no longer has it.
+  registry?: string;
+  removed?: boolean;
 }
 
 // FlowMap — a transformation relevant to the integration (its input or

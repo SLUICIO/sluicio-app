@@ -22,6 +22,9 @@ interface Props {
 }
 
 const source = (s: FlowSchemaRef) =>
+  [how(s), s.registry && `kept by ${s.registry}`, s.removed && "no longer in the registry"].filter(Boolean).join(" · ");
+
+const how = (s: FlowSchemaRef) =>
   s.manual && s.observed ? "set by hand, seen in telemetry" : s.observed ? "seen in telemetry" : "set by hand";
 
 export default function IntegrationSchemas({ services, schemas }: Props) {

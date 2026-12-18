@@ -100,6 +100,7 @@ import (
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/systemtypes"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/tags"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/tracecompletion"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/xregistry"
 )
 
 const serviceName = "cell-api"
@@ -560,6 +561,18 @@ func main() {
 	}
 	handlers.SchemaDiscovery = schemaDiscovery
 	go schemaDiscovery.Run(bgCtx)
+
+	// The organization's schema registries, read into the catalogue (#44).
+	// On a managed instance whoever connects one is not who runs the
+	// machine, so the reader stays off the private network around it.
+	schemaRegistries := &schemas.RegistrySyncer{
+		Store: schemasStore, Client: xregistry.NewClient(managed), Org: integrations.DefaultOrgID, Log: logger,
+		Changed: func(ctx context.Context, reg schemas.Registry, res schemas.SyncResult) {
+			handlers.RecordRegistrySync(ctx, integrations.DefaultOrgID, reg, res)
+		},
+	}
+	handlers.SchemaRegistries = schemaRegistries
+	go schemaRegistries.Run(bgCtx)
 
 	// Background alerting: evaluate metric rules and deliver firings to
 	// channels. Shares the ClickHouse + Postgres stores; stops with ctx.

@@ -22,6 +22,8 @@ const (
 	// telemetry did.
 	OriginManual     = "manual"
 	OriginDiscovered = "discovered"
+	// OriginRegistry is one a schema registry keeps (#44).
+	OriginRegistry = "registry"
 )
 
 // DirectionHandles is a link seen on a span that neither sends nor

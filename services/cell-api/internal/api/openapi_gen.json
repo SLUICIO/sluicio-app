@@ -7230,6 +7230,134 @@
         ]
       }
     },
+    "/api/v1/settings/schema-registries": {
+      "get": {
+        "operationId": "get_api_v1_settings_schema_registries",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          }
+        },
+        "summary": "List settings",
+        "tags": [
+          "settings"
+        ]
+      },
+      "post": {
+        "operationId": "post_api_v1_settings_schema_registries",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          }
+        },
+        "summary": "Create setting",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/v1/settings/schema-registries/groups": {
+      "post": {
+        "operationId": "post_api_v1_settings_schema_registries_groups",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          }
+        },
+        "summary": "Create setting",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/v1/settings/schema-registries/{id}": {
+      "delete": {
+        "operationId": "delete_api_v1_settings_schema_registries_id_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          }
+        },
+        "summary": "Delete setting",
+        "tags": [
+          "settings"
+        ]
+      },
+      "put": {
+        "operationId": "put_api_v1_settings_schema_registries_id_",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          }
+        },
+        "summary": "Update setting",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/v1/settings/schema-registries/{id}/sync": {
+      "post": {
+        "operationId": "post_api_v1_settings_schema_registries_id_sync",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Unauthenticated"
+          }
+        },
+        "summary": "Create setting",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
     "/api/v1/settings/service-accounts": {
       "get": {
         "operationId": "get_api_v1_settings_service_accounts",

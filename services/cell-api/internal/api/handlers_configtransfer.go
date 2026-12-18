@@ -25,6 +25,7 @@ import (
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/api/middleware"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/configtransfer"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/deploymentlimits"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/schemas"
 )
 
 // exportConfig: GET /api/v1/settings/config-export
@@ -147,6 +148,15 @@ func (h *Handlers) importConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		h.SchemaDiscovery.Kick()
 	}
+	if len(bundle.Sections.SchemaRegistries) > 0 && h.Schemas != nil {
+		if regs, err := h.Schemas.ListRegistries(r.Context(), orgID); err == nil {
+			for _, reg := range regs {
+				if reg.Source != schemas.RegistryUpload && (reg.Auth == schemas.RegistryAuthNone || reg.SecretSet) {
+					h.SchemaRegistries.Ask(reg.ID)
+				}
+			}
+		}
+	}
 	h.recordAudit(r, "config.imported", "org", orgID.String(), map[string]any{
 		"mode": string(mode), "source_org": bundle.Source.OrgSlug, "report": report.Sections,
 	})
@@ -164,6 +174,7 @@ func sectionCounts(b *configtransfer.Bundle) map[string]int {
 		"notification_profiles": len(s.Profiles), "alert_rules": len(s.AlertRules),
 		"dashboards": len(s.Dashboards), "cell_settings": len(s.CellSettings),
 		"payload_links": payloadLinkCount(s.PayloadLinks), "schema_discovery": schemaDiscoveryCount(s.SchemaDiscovery),
+		"schema_registries": len(s.SchemaRegistries),
 	}
 }
 

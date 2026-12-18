@@ -16,6 +16,7 @@ import (
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/extlinks"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/payloadlinks"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/schemas"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/xregistry"
 )
 
 // ConflictError is a natural-key collision under ModeStrict. The
@@ -65,6 +66,7 @@ func Import(ctx context.Context, tx pgx.Tx, orgID string, b *Bundle, opts Option
 	steps := []step{
 		{"tags", r.importTags(b.Sections.Tags)},
 		{"metadata_fields", r.importFields(b.Sections.MetadataFields)},
+		{"schema_registries", r.importSchemaRegistries(b.Sections.SchemaRegistries)},
 		{"schemas", r.importSchemas(b.Sections.Schemas)},
 		{"maps", r.importMaps(b.Sections.Maps)},
 		{"system_types", r.importSystemTypes(b.Sections.SystemTypes)},
@@ -315,6 +317,91 @@ func (r *resolver) importFields(fields []MetadataField) func() error {
 	}
 }
 
+// importSchemaRegistries creates the connections, or updates the ones that
+// go by the same name. The credential never travels: a connection that is
+// here keeps its own unless the address is on another server now.
+func (r *resolver) importSchemaRegistries(registries []SchemaRegistry) func() error {
+	return func() error {
+		sec := r.rep.section("schema_registries")
+		defer r.rep.save("schema_registries", sec)
+		for _, x := range registries {
+			in := schemas.RegistryInput{
+				Name: x.Name, Source: x.Source, URL: x.URL, Auth: x.Auth, AuthHeader: x.AuthHeader,
+				Groups: x.Groups, AllowedHosts: x.AllowedHosts, IntervalMinutes: x.IntervalMinutes,
+			}
+			// The two things a bundle never has are stood in for, so that the
+			// rest is held to the same rules as in the API.
+			if in.Auth != "" && in.Auth != schemas.RegistryAuthNone {
+				in.Secret = new(string)
+				*in.Secret = "-"
+			}
+			if in.Source == schemas.RegistryUpload {
+				in.Document = new(string)
+			}
+			in, err := in.Normalize(nil)
+			if err != nil {
+				return &ValidationError{Msg: fmt.Sprintf("schema registry %q: %v", x.Name, err)}
+			}
+			id, err := r.upsert(sec, "schema registry", in.Name,
+				`SELECT id FROM schema_registries WHERE organization_id=$1 AND name=$2`, []any{r.org, in.Name},
+				func() (string, error) {
+					var id string
+					err := r.tx.QueryRow(r.ctx, `
+						INSERT INTO schema_registries (organization_id, name, source, url, auth, auth_header, groups, allowed_hosts, interval_minutes)
+						VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+						r.org, in.Name, in.Source, in.URL, in.Auth, in.AuthHeader, in.Groups, in.AllowedHosts, in.IntervalMinutes).Scan(&id)
+					return id, err
+				},
+				func(id string) error {
+					var url string
+					if err := r.tx.QueryRow(r.ctx, `SELECT url FROM schema_registries WHERE id=$1`, id).Scan(&url); err != nil {
+						return err
+					}
+					_, err := r.tx.Exec(r.ctx, `
+						UPDATE schema_registries SET source=$2, url=$3, auth=$4, auth_header=$5, groups=$6, allowed_hosts=$7, interval_minutes=$8,
+						       auth_secret = CASE WHEN $9 THEN auth_secret ELSE '' END,
+						       document = CASE WHEN $2 = 'upload' THEN document END, updated_at=clock_timestamp()
+						WHERE id=$1`,
+						id, in.Source, in.URL, in.Auth, in.AuthHeader, in.Groups, in.AllowedHosts, in.IntervalMinutes,
+						in.Auth != schemas.RegistryAuthNone && xregistry.SameOrigin(url, in.URL))
+					return err
+				})
+			if err != nil {
+				return err
+			}
+			var noSecret, noDocument bool
+			if err := r.tx.QueryRow(r.ctx, `
+				SELECT auth <> 'none' AND auth_secret = '', source = 'upload' AND document IS NULL FROM schema_registries WHERE id=$1`, id).Scan(&noSecret, &noDocument); err != nil {
+				return err
+			}
+			if noSecret {
+				r.rep.NeedsCredentials = append(r.rep.NeedsCredentials, in.Name)
+			}
+			if noDocument {
+				r.rep.warnf("schema registry %q reads an uploaded document, which is not in the bundle: upload it again to keep its schemas up to date", in.Name)
+			}
+		}
+		return nil
+	}
+}
+
+// setRegistryRef ties a schema that was just created to the registry it
+// comes from, which the next sync then brings up to date.
+func (r *resolver) setRegistryRef(id string, s Schema) error {
+	if s.Origin != schemas.OriginRegistry {
+		return nil
+	}
+	if s.Registry == nil {
+		return &ValidationError{Msg: fmt.Sprintf("schema %q: one from a registry needs registry", schemaNK(s.Name, s.Version))}
+	}
+	_, err := r.tx.Exec(r.ctx, `
+		UPDATE schemas SET registry_id = (SELECT x.id FROM schema_registries x WHERE x.organization_id=$1 AND x.name=$3),
+		       registry_group=$4, registry_schema=$5, registry_format=$6, registry_url=$7, registry_default=$8,
+		       removed_at = CASE WHEN $9 THEN now() END
+		WHERE id=$2`, r.org, id, s.Registry.Name, s.Registry.Group, s.Registry.Schema, s.Registry.Format, s.Registry.URL, s.Registry.Default, s.Registry.Removed)
+	return err
+}
+
 func (r *resolver) importSchemas(schemas []Schema) func() error {
 	return func() error {
 		sec := r.rep.section("schemas")
@@ -336,11 +423,15 @@ func (r *resolver) importSchemas(schemas []Schema) func() error {
 					if err != nil {
 						return id, err
 					}
+					if err := r.setRegistryRef(id, s); err != nil {
+						return id, err
+					}
 					return id, r.setObservedName(id, s.ObservedName)
 				},
 				func(id string) error {
 					_, err := r.tx.Exec(r.ctx, `
-						UPDATE schemas SET kind=COALESCE(NULLIF($2,''),'schema'), description=$3, format=$4, content=$5, updated_at=now() WHERE id=$1`,
+						UPDATE schemas SET kind=COALESCE(NULLIF($2,''),'schema'), description=$3, format=$4, content=$5, updated_at=now()
+						WHERE id=$1 AND origin <> 'registry'`, // what a registry keeps here is its own
 						id, s.Kind, s.Description, s.Format, s.Content)
 					if err != nil {
 						return err

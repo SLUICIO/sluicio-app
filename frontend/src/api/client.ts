@@ -14,6 +14,9 @@ import type {
   SchemaTopology,
   SchemaDiscoveryConfig,
   SchemaDiscoveryPreview,
+  SchemaRegistry,
+  SchemaRegistryGroup,
+  SchemaRegistryInput,
   ServiceSchemaLink,
   IntegrationSource,
   IntegrationSourceView,
@@ -788,6 +791,18 @@ export const api = {
   getSchemaDiscovery: () => get<SchemaDiscovery>(`/settings/schema-discovery`),
   putSchemaDiscovery: (body: SchemaDiscoveryConfig) =>
     put<SchemaDiscoveryConfig & { created?: string[]; removed?: string[] }>(`/settings/schema-discovery`, body),
+
+  // Schema registries: where the organization keeps its contracts.
+  listSchemaRegistries: () => get<{ registries: SchemaRegistry[] }>(`/settings/schema-registries`),
+  createSchemaRegistry: (body: SchemaRegistryInput) => post<SchemaRegistry>(`/settings/schema-registries`, body),
+  updateSchemaRegistry: (id: string, body: SchemaRegistryInput) =>
+    put<SchemaRegistry>(`/settings/schema-registries/${encodeURIComponent(id)}`, body),
+  deleteSchemaRegistry: (id: string) => del(`/settings/schema-registries/${encodeURIComponent(id)}`),
+  syncSchemaRegistry: (id: string) => post<SchemaRegistry>(`/settings/schema-registries/${encodeURIComponent(id)}/sync`, {}),
+  // The groups a connection would find, without saving it.
+  schemaRegistryGroups: (body: SchemaRegistryInput & { id?: string }) =>
+    post<{ groups: SchemaRegistryGroup[] }>(`/settings/schema-registries/groups`, body),
+
   previewSchemaDiscovery: (body: SchemaDiscoveryConfig) =>
     post<SchemaDiscoveryPreview>(`/settings/schema-discovery/preview`, body),
   restoreIgnoredSchema: (name: string) => post<void>(`/settings/schema-discovery/restore`, { name }),

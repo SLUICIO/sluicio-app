@@ -6,7 +6,7 @@
 // Schemas admin pages: opening content no longer pushes the table rows
 // apart, and the whole body is easy to copy at once.
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { EditDrawer } from "./primitives";
 import SyntaxView from "./SyntaxView";
 
@@ -16,10 +16,12 @@ interface Props {
   content: string;
   // Declared format (json, yaml, xslt, …) — drives syntax highlighting.
   format: string;
+  // Shown above the content: where it comes from.
+  about?: ReactNode;
   onClose: () => void;
 }
 
-export default function ContentViewerDrawer({ title, content, format, onClose }: Props) {
+export default function ContentViewerDrawer({ title, content, format, about, onClose }: Props) {
   const [copied, setCopied] = useState(false);
 
   const copy = async () => {
@@ -36,6 +38,7 @@ export default function ContentViewerDrawer({ title, content, format, onClose }:
   return (
     <EditDrawer title={title} width="wide" onClose={onClose}>
       <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        {about}
         <div
           style={{
             display: "flex",

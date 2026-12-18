@@ -17,7 +17,8 @@ wire a no-op recorder and the Settings tab shows an upgrade notice.
   service accounts, tokens, ingest keys, SSO providers, org profile.
 - **Configuration** — integrations, matchers, alert rules, notification
   channels/profiles (names only; channel configs hold webhook secrets),
-  completion rules, schemas, maps, tags, metadata fields, system types,
+  completion rules, schemas, schema registries (and each sync that
+  changed the catalogue), maps, tags, metadata fields, system types,
   monitoring templates, systems, badges, facets, cell settings.
 - **Operator actions** — dual-written: once to the operator's own org log
   and once to the target org's log, so tenant admins see cell-operator
