@@ -441,8 +441,8 @@ var monitoringTemplates = []monitoringTemplate{
 		// above emit. kube-state-metrics scraped through the prometheus
 		// receiver arrives as kube_* with entirely different metric names,
 		// so detecting it here would name the kind correctly and then apply
-		// a set of checks that can never fire. An org on that path is better
-		// served by a custom type carrying its own names.
+		// a set of checks that can never fire. That path has its own type,
+		// kube-state-metrics, below.
 		//
 		// Note k8s.node.condition is disabled by default, but the receiver
 		// still emits k8s.node.condition_ready: node_conditions_to_report
@@ -462,11 +462,161 @@ var monitoringTemplates = []monitoringTemplate{
 		},
 	},
 	{
+		// kube-state-metrics: the same cluster as the type above, seen through the
+		// other common pipeline. The Grafana k8s-monitoring chart and every
+		// Prometheus-style setup deliver kube_* names, which share nothing with
+		// the receivers' k8s.* names, so it is its own type rather than a second
+		// half that could never fire. Grounded in what k8s-monitoring 4.6.3 sent
+		// over OTLP (testdata/k8s-monitoring-4.6.3.txt).
+		//
+		// # Why the checks read the failing state, not "healthy < 1"
+		//
+		// A check splits by one attribute, and object names repeat across
+		// namespaces: "web" in test and in production are one split value. Their
+		// series are pooled, so a minimum over the healthy state and a maximum
+		// over the failing state both catch one broken "web" among many, but a
+		// "failing for the whole window" minimum would be hidden by the other.
+		//
+		// # Why availability is the condition and not the replica count
+		//
+		// A Deployment scaled to zero on purpose has zero available replicas and
+		// is Available. Counting replicas would page for every workload somebody
+		// switched off.
+		Kind: "kube-state-metrics", Label: "Kubernetes (kube-state-metrics)", System: true,
+		DetectPrefixes: []string{"kube_"},
+		Checks: []systemCheck{
+			{Name: "Node not ready", Description: "A node is NotReady, or the control plane has lost contact with it. Its pods are being evicted or are already gone.", Metric: "kube_node_status_condition", Agg: alerting.AggMin, Op: alerting.OpLT, Threshold: 1, Attrs: []alerting.AttrFilter{{Key: "condition", Op: "eq", Value: "Ready"}, {Key: "status", Op: "eq", Value: "true"}}, SplitBy: "node", Severity: alerting.SeverityCritical},
+			{Name: "Deployment not available", Description: "A Deployment has fewer available replicas than its rollout strategy allows. One scaled to zero on purpose does not count.", Metric: "kube_deployment_status_condition", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 0, Attrs: []alerting.AttrFilter{{Key: "condition", Op: "eq", Value: "Available"}, {Key: "status", Op: "eq", Value: "false"}}, SplitBy: "deployment", Severity: alerting.SeverityCritical},
+			{Name: "Container cannot start", Description: "A container is waiting in CrashLoopBackOff, on an image it cannot pull, or on configuration that does not resolve. It will not recover on its own.", Metric: "kube_pod_container_status_waiting_reason", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 0, Attrs: []alerting.AttrFilter{{Key: "reason", Op: "matches", Value: "^(CrashLoopBackOff|ImagePullBackOff|ErrImagePull|InvalidImageName|CreateContainerConfigError|CreateContainerError)$"}}, SplitBy: "pod", Severity: alerting.SeverityWarning},
+			{Name: "Container restart loop", Description: "Containers of a pod restarted repeatedly in the window: an OOM kill, a failing probe or a crash. Counts restarts that happened, not the lifetime total.", Metric: "kube_pod_container_status_restarts_total", Agg: alerting.AggIncrease, Op: alerting.OpGT, Threshold: 3, SplitBy: "pod", Severity: alerting.SeverityWarning, Unit: "restarts", Display: true},
+			{Name: "Job failed", Description: "A Job gave up. Fires until the failed Job is deleted or cleaned up, which is also how long the evidence exists.", Metric: "kube_job_failed", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 0, Attrs: []alerting.AttrFilter{{Key: "condition", Op: "eq", Value: "true"}}, SplitBy: "job_name", Severity: alerting.SeverityWarning},
+			{Name: "DaemonSet missing pods", Description: "A DaemonSet is not available on every node it should run on. Often the log or metric agent itself, which is how a node goes quiet without anything reporting it.", Metric: "kube_daemonset_status_number_unavailable", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 0, SplitBy: "daemonset", Severity: alerting.SeverityWarning, Unit: "nodes"},
+			{Name: "Cluster metrics stopped", Description: "No node is reported any more: kube-state-metrics or the collector scraping it has stopped, so every other check here is blind.", Metric: "kube_node_info", Agg: alerting.AggMax, Op: alerting.OpLT, Threshold: 1, FireOnNoData: true, Severity: alerting.SeverityCritical},
+		},
+	},
+	{
+		// Argo CD, read from the application controller. It is the one component
+		// that knows the state of every application: argocd_app_info carries
+		// health, sync status and the phase of the last sync as labels, with the
+		// value always 1, so a check selects a state and asks whether any
+		// application is in it. Grounded in Argo CD 3.6.7
+		// (testdata/argocd-3.6.7.txt).
+		//
+		// # Health alone misses the quiet failures
+		//
+		// An application whose repository is unreachable, or whose path is gone,
+		// keeps reporting Healthy: what is deployed still runs, Argo CD just
+		// cannot compare it with anything. Only sync status Unknown says so.
+		//
+		// # No check on OutOfSync
+		//
+		// With auto-sync every ordinary deployment passes through OutOfSync, and
+		// without it the state means "waiting for a person". Neither is a fault.
+		// A sync that does not get there is, and that is the failed-sync check.
+		Kind: "argocd", Label: "Argo CD", System: true,
+		DetectPrefixes: []string{"argocd_app_", "argocd_cluster_"},
+		Checks: []systemCheck{
+			{Name: "Argo CD application degraded", Description: "The application is deployed but not healthy: a rollout that does not finish, pods that do not start, a resource that reports an error.", Metric: "argocd_app_info", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 0, Attrs: []alerting.AttrFilter{{Key: "health_status", Op: "eq", Value: "Degraded"}}, SplitBy: "name", Severity: alerting.SeverityWarning, Unit: "apps", Display: true},
+			{Name: "Argo CD cannot compare application", Description: "Sync status is Unknown: the repository does not answer, the path or revision does not exist, or the manifests do not render. New commits are not deployed, while health keeps saying Healthy.", Metric: "argocd_app_info", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 0, Attrs: []alerting.AttrFilter{{Key: "sync_status", Op: "eq", Value: "Unknown"}}, SplitBy: "name", Severity: alerting.SeverityWarning, Unit: "apps", Display: true},
+			{Name: "Argo CD sync failed", Description: "The last sync gave up, after its retries. What is running is not what is in Git. Clears on the next sync that succeeds.", Metric: "argocd_app_info", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 0, Attrs: []alerting.AttrFilter{{Key: "phase", Op: "matches", Value: "^(Failed|Error)$"}}, SplitBy: "name", Severity: alerting.SeverityWarning, Unit: "apps", Display: true},
+			{Name: "Argo CD lost a cluster", Description: "The controller cannot reach a cluster it deploys to, so nothing there is synced or watched.", Metric: "argocd_cluster_connection_status", Agg: alerting.AggMin, Op: alerting.OpLT, Threshold: 1, SplitBy: "server", Severity: alerting.SeverityCritical},
+			{Name: "Argo CD controller stopped", Description: "The application controller no longer reports. Nothing is synced in any application. Fires on the absence of the metric, because a stopped controller emits nothing left to threshold.", Metric: "argocd_cluster_info", Agg: alerting.AggMax, Op: alerting.OpLT, Threshold: 1, FireOnNoData: true, Severity: alerting.SeverityCritical},
+		},
+	},
+	{
+		// Harbor, read from its exporter, which asks every component how it is
+		// doing. Grounded in Harbor 2.16.0 (testdata/harbor-2.16.0.txt).
+		//
+		// # Silence is a state here
+		//
+		// The exporter gets its health from core. With core down it keeps
+		// answering scrapes and simply leaves harbor_up and harbor_health out, so
+		// the worst outage is the one without a zero anywhere. That is why the
+		// health check also fires on no data.
+		//
+		// # No quota check
+		//
+		// Usage and limit are two metrics, and a check reads one. A fixed number
+		// of bytes would be wrong for every project but one.
+		Kind: "harbor", Label: "Harbor", System: true,
+		DetectPrefixes: []string{"harbor_up", "harbor_health"},
+		Checks: []systemCheck{
+			{Name: "Harbor unhealthy", Description: "Harbor reports itself unhealthy, or its core does not answer at all. Pushes and pulls are failing or about to.", Metric: "harbor_health", Agg: alerting.AggMin, Op: alerting.OpLT, Threshold: 1, FireOnNoData: true, Severity: alerting.SeverityCritical, Display: true},
+			{Name: "Harbor component down", Description: "One component does not answer its health check. The firing names it: without the registry no image can be pulled, without the portal only the web page is gone.", Metric: "harbor_up", Agg: alerting.AggMin, Op: alerting.OpLT, Threshold: 1, SplitBy: "component", Severity: alerting.SeverityCritical},
+			{Name: "Harbor jobs waiting", Description: "The next job of a type has waited more than 10 minutes to start, so replication, scanning or garbage collection is falling behind.", Metric: "harbor_task_queue_latency", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 600, SplitBy: "type", Severity: alerting.SeverityWarning, Unit: "s", Display: true},
+		},
+	},
+	{
+		// Harbor's job service, a separate process with separate metrics, so a
+		// separate type. The exporter knows how long jobs wait; only this process
+		// knows that they fail. A replication that fails leaves Harbor healthy
+		// and the other registry without the image.
+		//
+		// harbor_jobservice_task_total has a series per type and status, created
+		// by the first task that ends that way. A counter that appears at 1 has
+		// not risen yet, so the very first failure of a type after a restart is
+		// not seen. A failed replication is retried, and the retry is.
+		Kind: "harbor-jobservice", Label: "Harbor job service", System: true,
+		DetectPrefixes: []string{"harbor_jobservice_"},
+		Checks: []systemCheck{
+			{Name: "Harbor jobs failing", Description: "Background jobs are failing: replication, vulnerability scans, garbage collection or retention. Harbor itself stays healthy while they do.", Metric: "harbor_jobservice_task_total", Agg: alerting.AggIncrease, Op: alerting.OpGT, Threshold: 0, Attrs: []alerting.AttrFilter{{Key: "status", Op: "eq", Value: "fail"}}, SplitBy: "type", Severity: alerting.SeverityWarning, Unit: "jobs", Display: true},
+		},
+	},
+	{
+		// cert-manager, read from the controller. Grounded in cert-manager 1.21.3
+		// (testdata/cert-manager-1.21.3.txt).
+		//
+		// # Renewal overdue, not "expires in N days"
+		//
+		// A fixed number of days is wrong for most certificates: 30 days is half
+		// the life of one and longer than the whole life of another. The
+		// controller publishes when it intends to renew each certificate, so the
+		// question is whether that moment passed without a renewal. A certificate
+		// that was never issued has the timestamp 0 and is overdue as well.
+		Kind: "cert-manager", Label: "cert-manager", System: true,
+		DetectPrefixes: []string{"certmanager_"},
+		Checks: []systemCheck{
+			{Name: "Certificate not ready", Description: "A certificate is not issued, has expired, or no longer matches its request. A new one can fire for the minute it takes to issue.", Metric: "certmanager_certificate_ready_status", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 0, Attrs: []alerting.AttrFilter{{Key: "condition", Op: "eq", Value: "False"}}, SplitBy: "name", Severity: alerting.SeverityWarning},
+			{Name: "Certificate renewal overdue", Description: "cert-manager should have renewed this certificate more than an hour ago and has not. It still works until it expires, which is the time left to fix it.", Metric: "certmanager_certificate_renewal_timestamp_seconds", Agg: alerting.AggAge, Op: alerting.OpGT, Threshold: 3600, SplitBy: "name", Severity: alerting.SeverityCritical, Unit: "s"},
+			{Name: "Cluster issuer not ready", Description: "A ClusterIssuer cannot issue: its CA secret is missing, or the ACME account could not be registered. Every certificate that uses it will fail to renew.", Metric: "certmanager_clusterissuer_ready_status", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 0, Attrs: []alerting.AttrFilter{{Key: "condition", Op: "eq", Value: "False"}}, SplitBy: "name", Severity: alerting.SeverityCritical},
+			{Name: "Issuer not ready", Description: "A namespaced Issuer cannot issue, so the certificates in its namespace that use it will fail to renew.", Metric: "certmanager_issuer_ready_status", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 0, Attrs: []alerting.AttrFilter{{Key: "condition", Op: "eq", Value: "False"}}, SplitBy: "name", Severity: alerting.SeverityWarning},
+			{Name: "cert-manager stopped", Description: "The controller no longer reports. Certificates keep working and nobody renews them, so this is silent until the first one expires.", Metric: "certmanager_clock_time_seconds_gauge", Agg: alerting.AggMax, Op: alerting.OpLT, Threshold: 1, FireOnNoData: true, Severity: alerting.SeverityCritical},
+		},
+	},
+	{
+		// Kargo, read from its controller (controller.metrics.enabled=true; off by
+		// default). Grounded in Kargo 1.12.7 (testdata/kargo-1.12.7.txt) and, for
+		// the reasons that capture could not provoke, its source.
+		//
+		// kargo_stages_by_ready_reason counts the stages of a project by the
+		// reason on their Ready condition, each stage exactly once, so the checks
+		// name the project. Kargo does not put the stage on the metric.
+		//
+		// A promotion somebody aborted is left out: that was a decision.
+		//
+		// The management controller carries no kargo_* metric and is not
+		// recognised as this type.
+		Kind: "kargo", Label: "Kargo", System: true,
+		DetectPrefixes: []string{"kargo_"},
+		Checks: []systemCheck{
+			{Name: "Kargo promotion failed", Description: "The last promotion of a stage failed, so that stage still runs the previous freight. Clears on the next promotion that succeeds.", Metric: "kargo_stages_by_ready_reason", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 0, Attrs: []alerting.AttrFilter{{Key: "reason", Op: "matches", Value: "^LastPromotion(Errored|Failed)$"}}, SplitBy: "project", Severity: alerting.SeverityWarning, Unit: "stages", Display: true},
+			{Name: "Kargo verification failed", Description: "A promotion went through but the verification after it did not, so the freight goes no further down the pipeline.", Metric: "kargo_stages_by_ready_reason", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 0, Attrs: []alerting.AttrFilter{{Key: "reason", Op: "matches", Value: "^Verification(Failed|Error|Inconclusive)$"}}, SplitBy: "project", Severity: alerting.SeverityWarning, Unit: "stages", Display: true},
+			{Name: "Kargo stage unhealthy", Description: "What a stage deployed is not healthy, usually the Argo CD application behind it.", Metric: "kargo_stages_by_ready_reason", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 0, Attrs: []alerting.AttrFilter{{Key: "reason", Op: "eq", Value: "Unhealthy"}}, SplitBy: "project", Severity: alerting.SeverityWarning, Unit: "stages", Display: true},
+			{Name: "Kargo warehouse cannot find freight", Description: "A warehouse fails to read its repository or registry. New versions are not discovered, and nothing fails further down: the pipeline just has nothing new to promote.", Metric: "controller_runtime_reconcile_errors_total", Agg: alerting.AggIncrease, Op: alerting.OpGT, Threshold: 0, Attrs: []alerting.AttrFilter{{Key: "controller", Op: "eq", Value: "warehouse"}}, Severity: alerting.SeverityWarning, Unit: "errors"},
+			{Name: "Kargo controller stopped", Description: "The controller no longer reports, so no promotion starts or finishes. Fires on the absence of the metric.", Metric: "controller_runtime_max_concurrent_reconciles", Agg: alerting.AggMax, Op: alerting.OpLT, Threshold: 1, FireOnNoData: true, Severity: alerting.SeverityCritical},
+		},
+	},
+	{
 		// Best-effort — nothing was emitting otelcol_* yet. Tune thresholds
 		// after applying. Gauges use max (peak); dropped/failed spans use the
 		// counter delta (increase).
+		//
+		// Detected on the process metrics, which every Collector reports and
+		// nothing that merely embeds Collector components does. The bare
+		// otelcol prefix also matched Grafana Alloy, whose counters have
+		// other names.
 		Kind: "otel-collector", Label: "OpenTelemetry Collector", System: false,
-		DetectPrefixes: []string{"otelcol"},
+		DetectPrefixes: []string{"otelcol_process_"},
 		Checks: []systemCheck{
 			{Name: "Collector exporter queue backlog", Description: "Export queue is filling — the collector can't ship telemetry fast enough.", Metric: "otelcol_exporter_queue_size", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 5000, Severity: alerting.SeverityWarning, Unit: "items", Display: true},
 			{Name: "Collector memory high", Description: "Collector resident memory is high.", Metric: "otelcol_process_memory_rss", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 1073741824, Severity: alerting.SeverityWarning, Unit: "bytes", Display: true},
@@ -477,6 +627,72 @@ var monitoringTemplates = []monitoringTemplate{
 			// Log check — catches export/config/permission failures the collector
 			// logs but that don't move a watched counter.
 			{Name: "Collector errors logged", Description: "The collector logged error-level messages (config, auth, permanent-error failures).", Signal: alerting.SignalLog, MinSeverity: 17, LogThreshold: 1, Severity: alerting.SeverityWarning},
+		},
+	},
+	{
+		// Grafana Alloy. It embeds Collector components, so it emits otelcol_*
+		// too, but not the Collector's names: counters end in _total and there is
+		// no otelcol_process_*. The Collector type above would be half dead on
+		// it. Grounded in Alloy 1.11.3 (testdata/alloy-1.11.3.txt).
+		//
+		// # Two checks for a bad configuration, because it fails two ways
+		//
+		// A file that does not parse is refused, and the config check sees it. A
+		// file that parses but holds a component that cannot be built is reported
+		// as loaded, with the component unhealthy. Either way Alloy goes on with
+		// what it had, so nothing else changes until the next restart, when it
+		// does not start at all.
+		//
+		// # Failed and retried are different failures
+		//
+		// An endpoint that rejects samples moves the failed counter. One that does
+		// not answer moves only the retry counter, for as long as it is gone, and
+		// the data is still lost once the log on disk is truncated.
+		//
+		// The remote_write and Loki checks have data only where those components
+		// are used.
+		Kind: "alloy", Label: "Grafana Alloy", System: false,
+		DetectPrefixes: []string{"alloy_"},
+		Checks: []systemCheck{
+			{Name: "Alloy component unhealthy", Description: "A component of the configuration is not working: a source that does not answer, or one that could not be built after a reload. The rest of Alloy goes on without it.", Metric: "alloy_component_controller_running_components", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 0, Attrs: []alerting.AttrFilter{{Key: "health_type", Op: "matches", Value: "^(unhealthy|exited)$"}}, Severity: alerting.SeverityWarning, Unit: "components", Display: true},
+			{Name: "Alloy configuration rejected", Description: "The last configuration did not load and Alloy runs on the previous one. The next restart will not start at all.", Metric: "alloy_config_last_load_successful", Agg: alerting.AggMin, Op: alerting.OpLT, Threshold: 1, Severity: alerting.SeverityWarning},
+			{Name: "Alloy stopped", Description: "Alloy no longer reports, so everything it collects is missing as well.", Metric: "alloy_build_info", Agg: alerting.AggMax, Op: alerting.OpLT, Threshold: 1, FireOnNoData: true, Severity: alerting.SeverityCritical},
+			{Name: "Alloy export queue filling", Description: "An OTLP exporter is queueing faster than it sends, for any signal. The default queue holds 1 000 requests and drops what comes after.", Metric: "otelcol_exporter_queue_size", Agg: alerting.AggMax, Op: alerting.OpGT, Threshold: 500, SplitBy: "component_id", Severity: alerting.SeverityWarning, Unit: "requests", Display: true},
+			{Name: "Alloy failing to export traces", Description: "Spans were given up on after the retries: they are lost.", Metric: "otelcol_exporter_send_failed_spans_total", Agg: alerting.AggIncrease, Op: alerting.OpGT, Threshold: 0, SplitBy: "component_id", Severity: alerting.SeverityWarning, Unit: "spans", Display: true},
+			{Name: "Alloy refusing traces", Description: "An OTLP receiver is answering senders with an error, because what comes after it does not accept the spans.", Metric: "otelcol_receiver_refused_spans_total", Agg: alerting.AggIncrease, Op: alerting.OpGT, Threshold: 0, SplitBy: "component_id", Severity: alerting.SeverityWarning, Unit: "spans"},
+			{Name: "Alloy metrics rejected", Description: "The remote_write endpoint refuses samples for good: wrong credentials, wrong address, or samples it does not accept. They are lost.", Metric: "prometheus_remote_storage_samples_failed_total", Agg: alerting.AggIncrease, Op: alerting.OpGT, Threshold: 0, SplitBy: "url", Severity: alerting.SeverityWarning, Unit: "samples"},
+			{Name: "Alloy metrics not getting through", Description: "Samples are retried over and over: the remote_write endpoint does not answer. The failed counter stays at zero during this.", Metric: "prometheus_remote_storage_samples_retried_total", Agg: alerting.AggIncrease, Op: alerting.OpGT, Threshold: 2000, SplitBy: "url", Severity: alerting.SeverityWarning, Unit: "samples"},
+			{Name: "Alloy logs dropped", Description: "Log lines were dropped on the way to Loki. The firing names why: rejected, rate limited, or a line too long.", Metric: "loki_write_dropped_entries_total", Agg: alerting.AggIncrease, Op: alerting.OpGT, Threshold: 0, SplitBy: "reason", Severity: alerting.SeverityWarning, Unit: "lines"},
+		},
+	},
+	{
+		// Renovate, and the second type recognised by span attributes: it exports
+		// traces and nothing else. Grounded in Renovate 45.41.4
+		// (testdata/renovate-45.41.4.txt).
+		//
+		// # No failed-trace check
+		//
+		// Every successful run has failed spans. Renovate probes for things that
+		// may not exist, and its HTTP client marks each 404 as an error. A failed-
+		// trace check would fire on every run.
+		//
+		// # Where a failure does show
+		//
+		// A run that cannot start marks the "config" span failed, not the root
+		// "run". A repository Renovate gives up on marks nothing failed at all,
+		// but it goes through a handleError span that no good run has. A lookup
+		// that finds no package leaves no trace: it is in the Dependency
+		// Dashboard and the log.
+		//
+		// Renovate is a job that comes and goes, so "stopped" is a run that did
+		// not happen. 25 hours fits the daily schedule; a weekly one needs more.
+		Kind: "renovate", Label: "Renovate", System: false,
+		DetectSpanAttrs: []string{"renovate."},
+		Checks: []systemCheck{
+			{Name: "Renovate could not start", Description: "The run ended before any repository was looked at: the token was refused, the platform did not answer, or the configuration is invalid.", Signal: "trace_error", TraceThreshold: 1, WindowSeconds: 3600, Attrs: []alerting.AttrFilter{{Key: "span.name", Op: "eq", Value: "config"}}, Scope: alerting.CheckScopeProcess, Severity: alerting.SeverityCritical},
+			{Name: "Renovate gave up on a repository", Description: "A repository was abandoned: an invalid renovate.json, a repository that is missing, archived or forbidden, or an unexpected error. The run itself still counts as successful.", Signal: "trace_attribute", TraceThreshold: 1, WindowSeconds: 3600, Attrs: []alerting.AttrFilter{{Key: "span.name", Op: "eq", Value: "handleError"}}, Scope: alerting.CheckScopeProcess, Severity: alerting.SeverityWarning},
+			{Name: "Renovate rate limited", Description: "A platform or registry answered 429, so lookups are skipped and updates are missed until the limit resets.", Signal: "trace_attribute", TraceThreshold: 1, WindowSeconds: 3600, Attrs: []alerting.AttrFilter{{Key: "http.response.status_code", Op: "eq", Value: "429"}}, Scope: alerting.CheckScopeProcess, Severity: alerting.SeverityWarning},
+			{Name: "Renovate did not run", Description: "No run in the last 25 hours. Dependencies go stale without anything failing. Raise the window for a schedule that is not daily.", Signal: "trace_volume", TraceThreshold: 1, WindowSeconds: 90000, Scope: alerting.CheckScopeProcess, Severity: alerting.SeverityWarning},
 		},
 	},
 	{

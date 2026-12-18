@@ -1,0 +1,58 @@
+# Harbor 2.16.0 (chart harbor 1.20.0), each component's metrics port.
+# Scraped by the prometheus receiver of an OpenTelemetry Collector (contrib
+# 0.157). Generic client-library series (go_*, process_*, workqueue_*,
+# rest_client_*, scrape_*, ...) are left out.
+# Provoked: the portal scaled to zero (harbor_up 0 and harbor_health 0), core
+# scaled to zero (the exporter kept answering but harbor_up and
+# harbor_health were gone), and a replication to a registry that does not
+# exist.
+#
+# metric <process> <name> <type> <label,keys>
+# value  <process> <name> <label> <value seen>   (labels the checks filter on)
+metric exporter harbor_artifact_pulled gauge project_name
+metric exporter harbor_health gauge -
+metric exporter harbor_project_artifact_total gauge artifact_type,project_name,public
+metric exporter harbor_project_member_total gauge project_name
+metric exporter harbor_project_quota_byte gauge project_name
+metric exporter harbor_project_quota_usage_byte gauge project_name
+metric exporter harbor_project_repo_total gauge project_name,public
+metric exporter harbor_project_total gauge public
+metric exporter harbor_statistics_private_project_amount gauge -
+metric exporter harbor_statistics_private_repo_amount gauge -
+metric exporter harbor_statistics_public_project_amount gauge -
+metric exporter harbor_statistics_public_repo_amount gauge -
+metric exporter harbor_statistics_total_project_amount gauge -
+metric exporter harbor_statistics_total_repo_amount gauge -
+metric exporter harbor_statistics_total_storage_consumption gauge -
+metric exporter harbor_system_info gauge auth_mode,harbor_version,self_registration
+metric exporter harbor_task_concurrency gauge pool,type
+metric exporter harbor_task_queue_latency gauge type
+metric exporter harbor_task_queue_size gauge type
+metric exporter harbor_task_scheduled_total gauge -
+metric exporter harbor_up gauge component
+metric exporter up gauge -
+metric jobservice harbor_jobservice_info gauge node,pool,workers
+metric jobservice harbor_jobservice_task_process_time_seconds summary status,type
+metric jobservice harbor_jobservice_task_total counter status,type
+metric jobservice up gauge -
+metric core harbor_core_http_inflight_requests gauge -
+metric core harbor_core_http_request_duration_seconds summary method,operation
+metric core harbor_core_http_request_total counter code,method,operation
+metric core up gauge -
+metric registry registry_http_in_flight_requests gauge handler
+metric registry registry_http_request_duration_seconds histogram handler,method
+metric registry registry_http_request_size_bytes histogram handler
+metric registry registry_http_requests_total counter code,handler,method
+metric registry registry_http_response_size_bytes histogram handler
+metric registry registry_storage_action_seconds histogram action,driver
+metric registry registry_storage_cache_total counter type
+metric registry up gauge -
+value exporter harbor_up component core
+value exporter harbor_up component database
+value exporter harbor_up component jobservice
+value exporter harbor_up component portal
+value exporter harbor_up component redis
+value exporter harbor_up component registry
+value exporter harbor_up component registryctl
+value jobservice harbor_jobservice_task_total status fail
+value jobservice harbor_jobservice_task_total status success

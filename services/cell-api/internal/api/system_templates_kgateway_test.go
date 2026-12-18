@@ -19,6 +19,11 @@ type telemetryCapture struct {
 	// metrics[process][name] = label keys on that metric.
 	metrics map[string]map[string]map[string]bool
 	spans   []capturedSpan
+	// values[process]["metric label"] = values seen on that label, for the
+	// labels checks filter on.
+	values map[string]map[string][]string
+	// spanAttrs = the attribute keys seen on any span.
+	spanAttrs []string
 }
 
 type capturedSpan struct {
@@ -32,7 +37,8 @@ func loadKgatewayCapture(t *testing.T) telemetryCapture {
 }
 
 // loadCapture reads a testdata capture of what a system actually emitted:
-// "metric" and "span" lines as the header of each file describes.
+// "metric", "value", "span" and "spanattr" lines as the header of each file
+// describes.
 func loadCapture(t *testing.T, path string) telemetryCapture {
 	t.Helper()
 	f, err := os.Open(path)
@@ -40,7 +46,7 @@ func loadCapture(t *testing.T, path string) telemetryCapture {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	c := telemetryCapture{metrics: map[string]map[string]map[string]bool{}}
+	c := telemetryCapture{metrics: map[string]map[string]map[string]bool{}, values: map[string]map[string][]string{}}
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		fields := strings.Fields(sc.Text())
@@ -60,6 +66,14 @@ func loadCapture(t *testing.T, path string) telemetryCapture {
 				}
 			}
 			c.metrics[proc][name] = labels
+		case "value":
+			proc, key := fields[1], fields[2]+" "+fields[3]
+			if c.values[proc] == nil {
+				c.values[proc] = map[string][]string{}
+			}
+			c.values[proc][key] = append(c.values[proc][key], strings.Join(fields[4:], " "))
+		case "spanattr":
+			c.spanAttrs = append(c.spanAttrs, fields[1])
 		case "span":
 			c.spans = append(c.spans, capturedSpan{name: fields[1], status: fields[2], flags: fields[3], failed: fields[4] == "error"})
 		}

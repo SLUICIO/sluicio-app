@@ -1,0 +1,71 @@
+# Renovate 45.41.4 exporting traces over OTLP (it exports no metrics).
+# Runs: a local directory, a token the platform refuses, and against a Gitea
+# server: a good repository, one with an invalid configuration, one with a
+# dependency that cannot be looked up, and one that does not exist.
+#
+# Only the refused token marks a Renovate span failed, and it marks
+# "config", not the root span "run". The GET errors below are from runs
+# that succeeded: Renovate probes for things that may not exist.
+#
+# span <name> <http status or -> <unused> <error|ok>   (names without spaces)
+# spanattr <key>
+span GET 200 - ok
+span GET 401 - error
+span GET 404 - error
+span POST 201 - ok
+span bun - - ok
+span checkoutBranch - - ok
+span clone - - ok
+span cloneSubmodules - - ok
+span config - - error
+span config - - ok
+span discover - - ok
+span emptyDirAndClone - - ok
+span extract - - ok
+span extractAllDependencies - - ok
+span fingerprint - - ok
+span getCommitsHourlyCount - - ok
+span getConcurrentBranchesCount - - ok
+span getConcurrentPrsCount - - ok
+span getFilteredFileList - - ok
+span getMatchingFiles - - ok
+span getPrHourlyCount - - ok
+span getReleases - - ok
+span handleError - - ok
+span helm-values - - ok
+span helmv3 - - ok
+span init - - ok
+span kustomize - - ok
+span lookup - - ok
+span nix - - ok
+span npm - - ok
+span renovate-config - - ok
+span renovate/left-pad-1.x - - ok
+span repository - - ok
+span run - - ok
+span syncGit - - ok
+span update - - ok
+spanattr code.function.name
+spanattr error.type
+spanattr http.request.method
+spanattr http.response.status_code
+spanattr network.peer.address
+spanattr network.peer.port
+spanattr network.protocol.version
+spanattr renovate.datasource
+spanattr renovate.packageName
+spanattr renovate.registryUrl
+spanattr renovate.split
+spanattr repository
+spanattr server.address
+spanattr server.port
+spanattr url.full
+spanattr user_agent.original
+spanattr vcs.git.operation.type
+spanattr vcs.git.subcommand
+spanattr vcs.owner.name
+spanattr vcs.provider.name
+spanattr vcs.ref.base.type
+spanattr vcs.ref.head.name
+spanattr vcs.ref.type
+spanattr vcs.repository.name

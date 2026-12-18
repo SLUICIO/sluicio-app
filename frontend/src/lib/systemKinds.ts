@@ -36,6 +36,16 @@ export const SYSTEM_KINDS: { value: string; label: string }[] = [
   // kubeadm, EKS, AKS, GKE, OpenShift. The checks read the Kubernetes API
   // and the kubelet, which all of them expose identically.
   { value: "kubernetes", label: "Kubernetes" },
+  // The same cluster through kube-state-metrics (kube_*), which names
+  // every metric differently from the Collector's own receivers (k8s.*).
+  { value: "kube-state-metrics", label: "Kubernetes (kube-state-metrics)" },
+  { value: "argocd", label: "Argo CD" },
+  // Harbor's exporter knows how the components are doing; only the job
+  // service knows that replications and scans fail.
+  { value: "harbor", label: "Harbor" },
+  { value: "harbor-jobservice", label: "Harbor job service" },
+  { value: "cert-manager", label: "cert-manager" },
+  { value: "kargo", label: "Kargo" },
   { value: "other", label: "Other" },
 ];
 
@@ -65,6 +75,12 @@ export const TEMPLATE_KINDS = new Set([
   "kgateway-controller",
   "paperless-ngx",
   "kubernetes",
+  "kube-state-metrics",
+  "argocd",
+  "harbor",
+  "harbor-jobservice",
+  "cert-manager",
+  "kargo",
 ]);
 
 export function hasSystemTemplate(kind: string | undefined): boolean {
@@ -77,6 +93,7 @@ export function hasSystemTemplate(kind: string | undefined): boolean {
 // suggestions) returns its own labels, so this is only the fallback list.
 export const SERVICE_TEMPLATE_KINDS: { value: string; label: string }[] = [
   { value: "otel-collector", label: "OpenTelemetry Collector" },
+  { value: "alloy", label: "Grafana Alloy" },
   { value: "dotnet-service", label: ".NET service" },
   // A Camel application is a workload you run, not a system you scrape,
   // so it belongs here rather than in SYSTEM_KINDS - even though the
@@ -89,6 +106,7 @@ export const SERVICE_TEMPLATE_KINDS: { value: string; label: string }[] = [
   // metric exists.
   { value: "airflow-dag-processor", label: "Airflow DAG processor" },
   { value: "airflow-triggerer", label: "Airflow triggerer" },
+  { value: "renovate", label: "Renovate" },
 ];
 
 export function templateKindLabel(kind: string | undefined): string {

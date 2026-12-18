@@ -1,0 +1,38 @@
+# Kargo 1.12.7 with controller.metrics.enabled=true, and the management
+# controller, which carries no kargo_* metric at all.
+# Scraped by the prometheus receiver of an OpenTelemetry Collector (contrib
+# 0.157). Generic client-library series (go_*, process_*, workqueue_*,
+# rest_client_*, scrape_*, ...) are left out.
+# A project with one stage that promoted and verified, one whose promotion
+# errored, and a warehouse subscribed to a repository that does not exist.
+#
+# metric <process> <name> <type> <label,keys>
+# value  <process> <name> <label> <value seen>   (labels the checks filter on)
+metric controller controller_runtime_active_workers gauge controller
+metric controller controller_runtime_conversion_webhook_panics_total counter -
+metric controller controller_runtime_max_concurrent_reconciles gauge controller
+metric controller controller_runtime_reconcile_errors_total counter controller
+metric controller controller_runtime_reconcile_panics_total counter controller
+metric controller controller_runtime_reconcile_time_seconds histogram controller
+metric controller controller_runtime_reconcile_timeouts_total counter controller
+metric controller controller_runtime_reconcile_total counter controller,result
+metric controller controller_runtime_terminal_reconcile_errors_total counter controller
+metric controller kargo_promotion_duration_seconds histogram phase,project
+metric controller kargo_promotion_step_duration_seconds histogram project,stepKind,terminalStatus
+metric controller kargo_promotions_completed_total counter phase,project
+metric controller kargo_stages_by_ready_reason gauge project,reason
+metric controller up gauge -
+metric management controller_runtime_active_workers gauge controller
+metric management controller_runtime_conversion_webhook_panics_total counter -
+metric management controller_runtime_max_concurrent_reconciles gauge controller
+metric management controller_runtime_reconcile_errors_total counter controller
+metric management controller_runtime_reconcile_panics_total counter controller
+metric management controller_runtime_reconcile_time_seconds histogram controller
+metric management controller_runtime_reconcile_timeouts_total counter controller
+metric management controller_runtime_reconcile_total counter controller,result
+metric management controller_runtime_terminal_reconcile_errors_total counter controller
+metric management up gauge -
+value controller kargo_stages_by_ready_reason reason LastPromotionErrored
+value controller kargo_stages_by_ready_reason reason NoFreight
+value controller kargo_stages_by_ready_reason reason Verified
+value controller controller_runtime_reconcile_errors_total controller warehouse

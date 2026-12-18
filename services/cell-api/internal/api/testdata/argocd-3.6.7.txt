@@ -1,0 +1,84 @@
+# Argo CD 3.6.7 (chart argo-cd 10.20), each component's metrics port.
+# Scraped by the prometheus receiver of an OpenTelemetry Collector (contrib
+# 0.157). Generic client-library series (go_*, process_*, workqueue_*,
+# rest_client_*, scrape_*, ...) are left out.
+# Applications: one healthy, one whose image does not exist (Degraded), one
+# with a missing path and one with an unreachable repository (sync status
+# Unknown, health still Healthy), one never synced, and one that targets a
+# missing namespace (phase Running while it retried, then Failed).
+#
+# metric <process> <name> <type> <label,keys>
+# value  <process> <name> <label> <value seen>   (labels the checks filter on)
+metric controller argocd_app_info gauge autosync_enabled,dest_namespace,dest_server,health_status,name,namespace,operation,phase,project,repo,sync_status
+metric controller argocd_app_k8s_request_total counter dry_run,name,namespace,project,resource_kind,response_code,server,verb
+metric controller argocd_app_orphaned_resources_count gauge name,namespace,project
+metric controller argocd_app_reconcile histogram dest_server,namespace
+metric controller argocd_app_sync_duration_seconds_total counter dest_server,name,namespace,project
+metric controller argocd_app_sync_total counter dest_server,dry_run,name,namespace,phase,project
+metric controller argocd_cluster_api_resource_objects gauge server
+metric controller argocd_cluster_api_resources gauge server
+metric controller argocd_cluster_cache_age_seconds gauge server
+metric controller argocd_cluster_connection_status gauge k8s_version,server
+metric controller argocd_cluster_events_total counter group,kind,server
+metric controller argocd_cluster_info gauge k8s_version,name,server
+metric controller argocd_info gauge version
+metric controller argocd_kubectl_exec_pending gauge command,hostname
+metric controller argocd_kubectl_exec_total counter command,hostname
+metric controller argocd_kubectl_rate_limiter_duration_seconds histogram host,verb
+metric controller argocd_kubectl_request_duration_seconds histogram host,verb
+metric controller argocd_kubectl_request_size_bytes histogram host,method
+metric controller argocd_kubectl_requests_total counter code,host,method
+metric controller argocd_kubectl_response_size_bytes histogram host,method
+metric controller argocd_kubectl_transport_cache_entries gauge -
+metric controller argocd_kubectl_transport_create_calls_total counter result
+metric controller argocd_redis_request_duration histogram hostname,initiator
+metric controller argocd_redis_request_total counter command,failed,hostname,initiator
+metric controller argocd_resource_events_processed_in_batch gauge server
+metric controller argocd_resource_events_processing histogram server
+metric controller controller_runtime_conversion_webhook_panics_total counter -
+metric controller up gauge -
+metric repo-server argocd_git_lsremote_fail_total counter repo,revision
+metric repo-server argocd_git_request_duration_seconds histogram repo,request_type
+metric repo-server argocd_git_request_total counter repo,request_type
+metric repo-server argocd_redis_request_duration_seconds histogram initiator
+metric repo-server argocd_redis_request_total counter command,failed,initiator
+metric repo-server argocd_repo_parallelism_wait_duration_seconds histogram -
+metric repo-server argocd_repo_pending_request_total gauge repo
+metric repo-server up gauge -
+metric server argocd_info gauge version
+metric server argocd_kubectl_rate_limiter_duration_seconds histogram host,verb
+metric server argocd_kubectl_request_duration_seconds histogram host,verb
+metric server argocd_kubectl_request_size_bytes histogram host,method
+metric server argocd_kubectl_requests_total counter code,host,method
+metric server argocd_kubectl_response_size_bytes histogram host,method
+metric server argocd_redis_request_duration histogram initiator
+metric server argocd_redis_request_total counter command,failed,initiator
+metric server argocd_webhook_handlers_in_flight gauge -
+metric server up gauge -
+metric applicationset argocd_kubectl_rate_limiter_duration_seconds histogram host,verb
+metric applicationset argocd_kubectl_request_duration_seconds histogram host,verb
+metric applicationset argocd_kubectl_request_size_bytes histogram host,method
+metric applicationset argocd_kubectl_requests_total counter code,host,method
+metric applicationset argocd_kubectl_response_size_bytes histogram host,method
+metric applicationset controller_runtime_active_workers gauge controller
+metric applicationset controller_runtime_conversion_webhook_panics_total counter -
+metric applicationset controller_runtime_max_concurrent_reconciles gauge controller
+metric applicationset controller_runtime_reconcile_errors_total counter controller
+metric applicationset controller_runtime_reconcile_panics_total counter controller
+metric applicationset controller_runtime_reconcile_timeouts_total counter controller
+metric applicationset controller_runtime_reconcile_total counter controller,result
+metric applicationset controller_runtime_terminal_reconcile_errors_total counter controller
+metric applicationset up gauge -
+metric notifications argocd_webhook_handlers_in_flight gauge -
+metric notifications up gauge -
+value controller argocd_app_info health_status Degraded
+value controller argocd_app_info health_status Healthy
+value controller argocd_app_info health_status Missing
+value controller argocd_app_info health_status Progressing
+value controller argocd_app_info health_status Unknown
+value controller argocd_app_info sync_status OutOfSync
+value controller argocd_app_info sync_status Synced
+value controller argocd_app_info sync_status Unknown
+value controller argocd_app_info phase Failed
+value controller argocd_app_info phase Running
+value controller argocd_app_info phase Succeeded
