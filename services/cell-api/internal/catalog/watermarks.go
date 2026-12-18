@@ -5,6 +5,7 @@ package catalog
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +18,9 @@ const (
 	markFullDiscovery = "discovery_full"
 	markAttrs         = "attributes"
 	markFacets        = "facets"
+	// markEnvironments is followed by the environment attribute the
+	// service environments were read with ("" for the standard ones).
+	markEnvironments = "environments:"
 	// "facets_full" was the six-hourly full facet pass's mark; a row left
 	// by an older version is read by nothing.
 )
@@ -79,12 +83,25 @@ func (r *Reconciler) loadMarks(ctx context.Context) {
 		}
 		r.mu.Lock()
 		r.lastDiscovery, r.lastFullDiscovery = m[markDiscovery], m[markFullDiscovery]
+		var latest time.Time
+		for pass, at := range m {
+			if key, ok := strings.CutPrefix(pass, markEnvironments); ok && at.After(latest) {
+				r.environmentKey, latest = &key, at
+			}
+		}
 		r.mu.Unlock()
 		r.slowMu.Lock()
 		r.lastAttrPass = m[markAttrs]
 		r.lastFacetPass = m[markFacets]
 		r.slowMu.Unlock()
 	})
+}
+
+// saveEnvironmentKey records which environment attribute the service
+// environments were read with. The newest mark is the current one, so going
+// back to an earlier attribute counts as a change too.
+func (r *Reconciler) saveEnvironmentKey(ctx context.Context, key string, at time.Time) {
+	r.saveMark(ctx, markEnvironments+key, at)
 }
 
 // saveMark records a pass's watermark. Best-effort: a failure costs one

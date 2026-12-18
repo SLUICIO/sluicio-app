@@ -17,6 +17,7 @@ import (
 	"github.com/sluicio/sluicio-app/pkg/httpserver"
 	"github.com/sluicio/sluicio-app/pkg/license"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/api/middleware"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/envctx"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/identity"
 )
 
@@ -43,13 +44,16 @@ type newServiceDigest struct {
 }
 
 type failureDigest struct {
-	ServiceName     string    `json:"service_name,omitempty"`
-	IntegrationID   string    `json:"integration_id,omitempty"`
-	IntegrationName string    `json:"integration_name,omitempty"`
-	RuleName        string    `json:"rule_name"`
-	Severity        string    `json:"severity"`
-	State           string    `json:"state"`
-	StartedAt       time.Time `json:"started_at"`
+	ServiceName     string `json:"service_name,omitempty"`
+	IntegrationID   string `json:"integration_id,omitempty"`
+	IntegrationName string `json:"integration_name,omitempty"`
+	RuleName        string `json:"rule_name"`
+	Severity        string `json:"severity"`
+	State           string `json:"state"`
+	// Environment is the one it is about; absent when it is about none in
+	// particular.
+	Environment *string   `json:"environment,omitempty"`
+	StartedAt   time.Time `json:"started_at"`
 }
 
 // newServiceScanCap bounds how many new services we run detection on, so a
@@ -57,6 +61,10 @@ type failureDigest struct {
 const newServiceScanCap = 50
 
 // getDigest: GET /api/v1/digest
+//
+// Read in some environments (#49), it holds what is new there, and counts
+// what is new in the others, so a reader of production is not told all is
+// quiet while test is failing.
 func (h *Handlers) getDigest(w http.ResponseWriter, r *http.Request) {
 	p := middleware.Principal(r)
 	if p.UserID == nil {
@@ -87,6 +95,9 @@ func (h *Handlers) getDigest(w http.ResponseWriter, r *http.Request) {
 		return ok
 	}
 
+	envs := h.environmentScope(r, since)
+	elsewhere := 0
+
 	// New services since the watermark, visible to the caller, with detection.
 	newServices := []newServiceDigest{}
 	if all, err := h.Catalog.AllServices(ctx, orgID); err == nil {
@@ -95,6 +106,10 @@ func (h *Handlers) getDigest(w http.ResponseWriter, r *http.Request) {
 		scanned := 0
 		for _, s := range all {
 			if !s.FirstSeenAt.After(since) || !canSeeSvc(s.ServiceName) {
+				continue
+			}
+			if !envs.Service(s.ServiceName) {
+				elsewhere++
 				continue
 			}
 			d := newServiceDigest{ServiceName: s.ServiceName, Namespace: s.ServiceNamespace, FirstSeenAt: s.FirstSeenAt}
@@ -114,7 +129,7 @@ func (h *Handlers) getDigest(w http.ResponseWriter, r *http.Request) {
 	// Failures since the watermark, visibility-gated. Resolve integration
 	// names once for the rows that need them.
 	failures := []failureDigest{}
-	if instances, err := h.Alerts.RecentInstances(ctx, orgID, 500); err == nil {
+	if instances, err := h.Alerts.RecentInstances(ctx, orgID, 500, nil); err == nil {
 		intgNames := h.integrationNameMap(ctx, orgID)
 		for _, inst := range instances {
 			if !inst.StartedAt.After(since) {
@@ -123,7 +138,12 @@ func (h *Handlers) getDigest(w http.ResponseWriter, r *http.Request) {
 			if !h.canSeeAlertTarget(r, inst.ServiceName, inst.IntegrationID, inst.SystemID) {
 				continue
 			}
+			if inst.Environment != nil && !envctx.In(ctx, *inst.Environment) {
+				elsewhere++
+				continue
+			}
 			f := failureDigest{
+				Environment: inst.Environment,
 				ServiceName: inst.ServiceName,
 				RuleName:    inst.RuleName,
 				Severity:    string(inst.Severity),
@@ -188,6 +208,8 @@ func (h *Handlers) getDigest(w http.ResponseWriter, r *http.Request) {
 			"failures":            len(failures),
 			"shared":              len(shared),
 			"advisor_suggestions": advisorNew,
+			// What the chosen environments leave out.
+			"other_environments": elsewhere,
 		},
 	})
 }

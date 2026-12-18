@@ -257,7 +257,7 @@ func TestGlobalSearchFollowsTheGrants(t *testing.T) {
 		want(t, found(newcomer, "payslip"), "schema:payslip by hand")
 
 		var hidden uuid.UUID
-		all, err := h.Schemas.List(ctx, org)
+		all, err := h.Schemas.List(ctx, org, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

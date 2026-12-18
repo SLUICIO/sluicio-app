@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"text/template"
@@ -434,6 +435,11 @@ func alertLinkPath(job DeliveryJob) string {
 	// (frontend lib/useInstanceHighlight) — so the recipient lands on the
 	// exact alert that paged them, not just the right page.
 	instance := "instance=" + job.AlertInstanceID.String()
+	// And the environment the alert is about, which a reader whose app
+	// shows another one would otherwise not find it in (#49).
+	if env, ok := job.Labels[EnvironmentLabel]; ok {
+		instance += "&env=" + url.QueryEscape(envctx.ToParam(env))
+	}
 	if job.RuleSignal == SignalTraceError && job.RuleKind == TraceErrorSpecKind {
 		if job.IntegrationID != nil {
 			return "/integrations/" + job.IntegrationID.String() + "/errors?" + instance

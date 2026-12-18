@@ -118,7 +118,7 @@ func (e *env) seen(value, service, kind, environment string, ago time.Duration) 
 // catalogue renders the list as "name[origin]: direction service(how)".
 func (e *env) catalogue() string {
 	e.t.Helper()
-	rows, err := e.s.List(e.ctx, e.org)
+	rows, err := e.s.List(e.ctx, e.org, nil)
 	e.must(err)
 	var lines []string
 	for _, s := range rows {
@@ -147,7 +147,7 @@ func (e *env) want(what, want string) {
 
 func (e *env) id(name string) uuid.UUID {
 	e.t.Helper()
-	rows, err := e.s.List(e.ctx, e.org)
+	rows, err := e.s.List(e.ctx, e.org, nil)
 	e.must(err)
 	for _, s := range rows {
 		if s.Name == name {
@@ -270,7 +270,7 @@ func TestSeveralSchemasByHand(t *testing.T) {
 	e.must(e.s.SetServiceSchemas(e.ctx, e.org, "erp", ids[:2], ids[2:]))
 	e.want("two in, one out", "a[manual]: in erp(m)\nb[manual]: in erp(m)\nc[manual]: out erp(m)")
 	e.must(e.s.SetServiceSchemas(e.ctx, e.org, "erp", ids[1:], nil))
-	got, err := e.s.ForService(e.ctx, e.org, "erp")
+	got, err := e.s.ForService(e.ctx, e.org, "erp", nil)
 	e.must(err)
 	if len(got.Schemas) != 2 || got.In == nil || got.In.Name != "b" || got.Out != nil {
 		t.Errorf("a save replaces the links set before: %+v", got)

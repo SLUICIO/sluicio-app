@@ -43,7 +43,7 @@ func (h *Handlers) getServiceMetadata(w http.ResponseWriter, r *http.Request) {
 	// with the rest of the service metadata so the detail page can render
 	// them in one request. in_schema and out_schema are the first one set
 	// in each direction, from when there could be only one.
-	links, psErr := h.Schemas.ForService(r.Context(), middleware.OrgID(r), name)
+	links, psErr := h.Schemas.ForService(r.Context(), middleware.OrgID(r), name, environmentFilter(r))
 	if psErr != nil {
 		h.Logger.Warn("service schemas read failed", "err", psErr)
 	}

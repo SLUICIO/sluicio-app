@@ -157,19 +157,25 @@ func (s *Store) listServicesIn(ctx context.Context, from, to time.Time, envs []s
 	return out, rows.Err()
 }
 
-// ServiceDiscovery is one row returned by DiscoverServices — the
-// minimum info the catalog reconciler needs to keep the Postgres
-// services table in sync.
+// ServiceDiscovery is one row returned by DiscoverServices: a service in
+// one environment, the minimum the catalog reconciler needs to keep the
+// Postgres services and service_environments tables in sync.
 type ServiceDiscovery struct {
 	ServiceName      string
 	ServiceNamespace string
+	// Environment is as sent, before the aliases; "" for none.
+	Environment string
 	FirstSeen        time.Time
 	LastSeen         time.Time
 }
 
+// maxDiscoveredEnvironments bounds the environments one service is kept
+// with, for an attribute that turns out to hold something unique per run.
+const maxDiscoveredEnvironments = 100
+
 // DiscoverServices returns the distinct services seen across `traces`,
-// `logs`, and `metrics` over the given window, with their first / last
-// telemetry times in that window. A service that only ever emits metrics
+// `logs`, and `metrics` over the given window, one row per environment they
+// ran in, with their first / last telemetry times in that window. A service that only ever emits metrics
 // (e.g. a RabbitMQ exporter) or only logs is registered in the catalog
 // just like one that emits traces. This is what the catalog reconciler
 // uses to upsert the persisted services list — it's intentionally
@@ -177,22 +183,25 @@ type ServiceDiscovery struct {
 // frequently. All three tables lead their sorting key with ServiceName,
 // so the GROUP BY is index-friendly. Empty service names are skipped.
 func (s *Store) DiscoverServices(ctx context.Context, from, to time.Time) ([]ServiceDiscovery, error) {
-	const q = `
-		SELECT ServiceName,
+	part := func(table string) string {
+		return `SELECT ServiceName, ServiceNamespace, ` + environmentRawExprIn(PrimaryMapOf(table)) + ` AS Env, Timestamp FROM ` + table + `
+		        WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName != ''`
+	}
+	q := fmt.Sprintf(`
+		SELECT ServiceName, Env,
 		       any(ServiceNamespace) AS ServiceNamespace,
 		       min(Timestamp)         AS FirstSeen,
 		       max(Timestamp)         AS LastSeen
 		FROM (
-		    SELECT ServiceName, ServiceNamespace, Timestamp FROM traces
-		        WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName != ''
+		    %s
 		    UNION ALL
-		    SELECT ServiceName, ServiceNamespace, Timestamp FROM logs
-		        WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName != ''
+		    %s
 		    UNION ALL
-		    SELECT ServiceName, ServiceNamespace, Timestamp FROM metrics
-		        WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName != ''
+		    %s
 		)
-		GROUP BY ServiceName`
+		GROUP BY ServiceName, Env
+		ORDER BY ServiceName, LastSeen DESC
+		LIMIT %d BY ServiceName`, part("traces"), part("logs"), part("metrics"), maxDiscoveredEnvironments)
 	rows, err := s.conn.Query(ctx, q, from, to, from, to, from, to)
 	if err != nil {
 		return nil, fmt.Errorf("discover services: %w", err)
@@ -201,7 +210,7 @@ func (s *Store) DiscoverServices(ctx context.Context, from, to time.Time) ([]Ser
 	out := make([]ServiceDiscovery, 0)
 	for rows.Next() {
 		var r ServiceDiscovery
-		if err := rows.Scan(&r.ServiceName, &r.ServiceNamespace, &r.FirstSeen, &r.LastSeen); err != nil {
+		if err := rows.Scan(&r.ServiceName, &r.Environment, &r.ServiceNamespace, &r.FirstSeen, &r.LastSeen); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

@@ -86,6 +86,16 @@ func TestAlertLinkPath(t *testing.T) {
 			job:  DeliveryJob{AlertInstanceID: inst, RuleSignal: SignalMetric},
 			want: "/alerts?instance=" + inst.String(),
 		},
+		{
+			name: "an alert about one environment → the page in that environment",
+			job:  DeliveryJob{AlertInstanceID: inst, RuleSignal: SignalMetric, Labels: map[string]string{EnvironmentLabel: "prod eu"}},
+			want: "/alerts?instance=" + inst.String() + "&env=prod+eu",
+		},
+		{
+			name: "an alert about telemetry without an environment",
+			job:  DeliveryJob{AlertInstanceID: inst, RuleSignal: SignalMetric, Labels: map[string]string{EnvironmentLabel: ""}},
+			want: "/alerts?instance=" + inst.String() + "&env=%28none%29",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

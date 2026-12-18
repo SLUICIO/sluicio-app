@@ -359,8 +359,8 @@ type TelemetryEnvironment struct {
 	// "production" or "non-production" (envrole). An environment not in
 	// it has the role its name suggests.
 	Roles map[string]string `json:"roles,omitempty"`
-	// OpenOn is what an integration's page opens on: "production" (its
-	// production environments, the default) or "all".
+	// OpenOn is what every page starts on until the reader chooses: "all"
+	// (the default) or "production" (the production environments).
 	OpenOn string `json:"open_on,omitempty"`
 	// Default is v0.11.180's single default environment, read only to
 	// carry it over (Normalized): a name became a confirmed production
@@ -377,21 +377,23 @@ const (
 // Normalized carries v0.11.180's Default over and fills OpenOn.
 func (t TelemetryEnvironment) Normalized() TelemetryEnvironment {
 	if t.Default != nil {
-		if d := strings.TrimSpace(*t.Default); d == "" {
+		if d := strings.TrimSpace(*t.Default); d != "" {
+			// A default an operator named is a choice of production.
 			if t.OpenOn == "" {
-				t.OpenOn = OpenOnAll
+				t.OpenOn = OpenOnProduction
 			}
-		} else if _, set := t.Roles[d]; !set {
-			roles := map[string]string{d: "production"}
-			for k, v := range t.Roles {
-				roles[k] = v
+			if _, set := t.Roles[d]; !set {
+				roles := map[string]string{d: "production"}
+				for k, v := range t.Roles {
+					roles[k] = v
+				}
+				t.Roles = roles
 			}
-			t.Roles = roles
 		}
 		t.Default = nil
 	}
-	if t.OpenOn != OpenOnAll {
-		t.OpenOn = OpenOnProduction
+	if t.OpenOn != OpenOnProduction {
+		t.OpenOn = OpenOnAll
 	}
 	return t
 }

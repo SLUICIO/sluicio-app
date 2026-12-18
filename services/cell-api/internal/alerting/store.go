@@ -12,6 +12,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/envctx"
 )
 
 // ErrNotFound is returned when a rule or channel reference is missing.
@@ -1201,6 +1203,8 @@ type RuleState struct {
 
 // RuleStates returns every rule's state in the org, keyed by rule id.
 func (s *Store) RuleStates(ctx context.Context, orgID uuid.UUID) (map[uuid.UUID]RuleState, error) {
+	// A read in some environments asks whether the check fires there.
+	envs, _ := envctx.Set(ctx)
 	rows, err := s.pool.Query(ctx, `
 		SELECT r.id, r.enabled,
 		       COALESCE(f.n, 0), f.since, f.evaluated,
@@ -1208,12 +1212,12 @@ func (s *Store) RuleStates(ctx context.Context, orgID uuid.UUID) (map[uuid.UUID]
 		FROM alert_rules r
 		LEFT JOIN (
 			SELECT alert_rule_id, count(*) AS n, min(started_at) AS since, max(last_evaluated_at) AS evaluated
-			FROM alert_instances WHERE state = 'firing'
+			FROM alert_instances i WHERE state = 'firing' AND `+instanceInEnvironments(2)+`
 			GROUP BY alert_rule_id
 		) f ON f.alert_rule_id = r.id
 		LEFT JOIN alert_rule_readings ar ON ar.alert_rule_id = r.id
 		LEFT JOIN alert_rule_evaluations ev ON ev.alert_rule_id = r.id
-		WHERE r.organization_id = $1`, orgID)
+		WHERE r.organization_id = $1`, orgID, envs)
 	if err != nil {
 		return nil, fmt.Errorf("rule states: %w", err)
 	}

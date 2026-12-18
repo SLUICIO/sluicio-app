@@ -394,7 +394,7 @@ func rangeArg(args map[string]any, def string) url.Values {
 
 // envProp is the optional environment argument (#40) of the tools that
 // read an integration.
-var envProp = strProp(`Read one environment only, e.g. "production". "(none)" reads telemetry with no environment. Omit for all environments. For logs, applies when scoped to an integration.`)
+var envProp = strProp(`Read one environment only, e.g. "production". "@production" reads every environment with the production role, "(none)" telemetry with no environment. Omit for all environments. For logs, applies when scoped to an integration.`)
 
 // envArg passes the environment argument through as ?env=.
 func envArg(q url.Values, args map[string]any) {
@@ -445,8 +445,12 @@ func buildTools(s *Server) []tool {
 				envArg(q, a)
 				return s.get("/api/v1/integrations", q)
 			}},
-		{Name: "sluicio_list_services", Output: listServicesOut, Description: "List discovered services with their TRAFFIC (trace + error counts), last-seen, and health over a time window (default 24h). This is the source of truth for whether a service has traffic — if a service shows zero, widen `window` (e.g. 7d) before concluding it has none, since low-frequency integrations may be quiet within a short window.", Schema: objSchema(map[string]any{"window": strProp("Time window, e.g. 1h, 24h, 7d. Default 24h.")}),
-			Call: func(a map[string]any) (string, error) { return s.get("/api/v1/services", rangeArg(a, "24h")) }},
+		{Name: "sluicio_list_services", Output: listServicesOut, Description: "List discovered services with their TRAFFIC (trace + error counts), last-seen, and health over a time window (default 24h). This is the source of truth for whether a service has traffic — if a service shows zero, widen `window` (e.g. 7d) before concluding it has none, since low-frequency integrations may be quiet within a short window.", Schema: objSchema(map[string]any{"window": strProp("Time window, e.g. 1h, 24h, 7d. Default 24h."), "environment": envProp}),
+			Call: func(a map[string]any) (string, error) {
+				q := rangeArg(a, "24h")
+				envArg(q, a)
+				return s.get("/api/v1/services", q)
+			}},
 		// An agent could file proposals but never see its own queue, so
 		// "check what is already filed before filing" was impossible and
 		// the inbox filled with the same suggestion every run (issue
@@ -468,21 +472,28 @@ func buildTools(s *Server) []tool {
 			Call: func(a map[string]any) (string, error) {
 				return s.get("/api/v1/integration-candidates", rangeArg(a, "7d"))
 			}},
-		{Name: "sluicio_list_systems", Output: listSystemsOut, Description: "List systems (RabbitMQ, Kafka, etc.) — entities spanning member services — with rolled-up health.", Schema: objSchema(nil),
-			Call: func(a map[string]any) (string, error) { return s.get("/api/v1/systems", nil) }},
-		{Name: "sluicio_get_system", Output: getSystemOut, Description: "Get one system by id, including its member services and their health, and its external links and those of its members.", Schema: objSchema(map[string]any{"id": strProp("The system id (uuid) from sluicio_list_systems.")}, "id"),
+		{Name: "sluicio_list_systems", Output: listSystemsOut, Description: "List systems (RabbitMQ, Kafka, etc.) — entities spanning member services — with rolled-up health.", Schema: objSchema(map[string]any{"environment": envProp}),
+			Call: func(a map[string]any) (string, error) {
+				q := url.Values{}
+				envArg(q, a)
+				return s.get("/api/v1/systems", q)
+			}},
+		{Name: "sluicio_get_system", Output: getSystemOut, Description: "Get one system by id, including its member services and their health, and its external links and those of its members.", Schema: objSchema(map[string]any{"id": strProp("The system id (uuid) from sluicio_list_systems."), "environment": envProp}, "id"),
 			Call: func(a map[string]any) (string, error) {
 				id := argStr(a, "id")
 				if id == "" {
 					return "", fmt.Errorf("id is required")
 				}
-				return s.get("/api/v1/systems/"+url.PathEscape(id), nil)
+				q := url.Values{}
+				envArg(q, a)
+				return s.get("/api/v1/systems/"+url.PathEscape(id), q)
 			}},
 		{Name: "sluicio_system_types", Output: systemTypesOut, Description: "List the system-types catalog (built-in + custom): detection prefixes and starter health checks per type.", Schema: objSchema(nil),
 			Call: func(a map[string]any) (string, error) { return s.get("/api/v1/system-types", nil) }},
 		{Name: "sluicio_list_schemas", Output: listSchemasOut, Description: "List the schema catalogue: the types of message the organization's services send and receive, each with the services that use it and in which direction. A schema is made by a person or discovered from a span attribute that names the message type (origin), in which case it says when it was last seen. Links say whether a person set them, the telemetry shows them, or both. The bodies are left out; use sluicio_get_schema for one. `query` filters on the name. Use it to find who produces and who consumes a message type.", Schema: objSchema(map[string]any{
-			"query":   strProp("Only schemas whose name contains this, ignoring case."),
-			"service": strProp("Only schemas this service sends, receives or handles."),
+			"query":       strProp("Only schemas whose name contains this, ignoring case."),
+			"environment": strProp(`Only what was seen in this environment, e.g. "production". Schemas and links a person made have none and stay. Omit for all.`),
+			"service":     strProp("Only schemas this service sends, receives or handles."),
 		}),
 			Call: func(a map[string]any) (string, error) {
 				q := url.Values{"content": {"0"}}
@@ -492,15 +503,18 @@ func buildTools(s *Server) []tool {
 				if v := argStr(a, "service"); v != "" {
 					q.Set("service", v)
 				}
+				envArg(q, a)
 				return s.get("/api/v1/schemas", q)
 			}},
-		{Name: "sluicio_get_schema", Output: getSchemaOut, Description: "Get one schema by id, with its body (empty for a discovered one nobody has described yet) and the services that use it.", Schema: objSchema(map[string]any{"id": strProp("The schema id (uuid) from sluicio_list_schemas.")}, "id"),
+		{Name: "sluicio_get_schema", Output: getSchemaOut, Description: "Get one schema by id, with its body (empty for a discovered one nobody has described yet) and the services that use it.", Schema: objSchema(map[string]any{"id": strProp("The schema id (uuid) from sluicio_list_schemas."), "environment": envProp}, "id"),
 			Call: func(a map[string]any) (string, error) {
 				id := argStr(a, "id")
 				if id == "" {
 					return "", fmt.Errorf("id is required")
 				}
-				return s.get("/api/v1/schemas/"+url.PathEscape(id), nil)
+				q := url.Values{}
+				envArg(q, a)
+				return s.get("/api/v1/schemas/"+url.PathEscape(id), q)
 			}},
 		{Name: "sluicio_schema_topology", Output: schemaTopologyOut, Description: "How messages move from schema to schema across services, also where the trace stops. steps: a service sent one schema while handling another, shown by the spans. dependencies: a service receives what another sends, each with a state and a reason. observed means a trace joins the two. assumed means no trace does and the evidence suggests it (same schema, same environment, received after it was sent, often the same queue or message id): present it as an assumption, never as a fact. confirmed means a person agreed. schemas marked unresolved have several senders and receivers and nothing to tell them apart. Use it when sluicio_get_trace ends at a service and you need to know where the message went next.", Schema: objSchema(map[string]any{
 			"window":      strProp("Time window, e.g. 24h, 7d, 30d. Default 7d; the figures are kept for 31 days."),
@@ -520,11 +534,19 @@ func buildTools(s *Server) []tool {
 				}
 				return s.get("/api/v1/schema-topology", q)
 			}},
-		{Name: "sluicio_errors", Output: errorsOut, Description: "The 'in trouble' feed — integrations and systems with failing health checks + open errors, for triage.", Schema: objSchema(map[string]any{"window": strProp("Time window, e.g. 1h, 24h, 7d. Default 24h.")}),
-			Call: func(a map[string]any) (string, error) { return s.get("/api/v1/errors", rangeArg(a, "24h")) }},
-		{Name: "sluicio_health", Output: unhealthyOut, Description: "What's unhealthy and WHY. Integrations and systems that are unhealthy or in error right now, each GROUPED with the failing health checks (rule, severity, since when) and error services that explain it — e.g. 'INT002 is unhealthy because HTTP 5xx rate is critical on order-api'. Use this over sluicio_errors when you want the reason per entity, not a flat list. Current-state: firing checks aren't windowed; the window scopes only the error/traffic portion.", Schema: objSchema(map[string]any{"window": strProp("Time window for the error/traffic portion, e.g. 1h, 24h, 7d. Default 24h.")}),
-			Call: func(a map[string]any) (string, error) { return s.get("/api/v1/unhealthy", rangeArg(a, "24h")) }},
-		{Name: "sluicio_error_report", Output: unhealthyOut, Description: "Errors-since-<time> triage. Everything YOU'RE ALLOWED TO SEE (access-scoped to your token) that is erroring or unhealthy since a given time — default the last 24h, i.e. 'since yesterday' — each grouped with the failing health check(s) (rule, severity, since when) that make it unhealthy, plus the error services. This is the tool for questions like 'give me all errors since yesterday and the health check causing the unhealthy state'. Same current-state semantics as sluicio_health: firing checks reflect NOW; `since` scopes the error/traffic portion.", Schema: objSchema(map[string]any{"since": strProp("How far back to look — e.g. '24h' (since yesterday, the default), '2d', '7d', or an absolute 'from/to' ISO range like '2026-07-01T00:00:00Z/2026-07-02T00:00:00Z'.")}),
+		{Name: "sluicio_errors", Output: errorsOut, Description: "The 'in trouble' feed — integrations and systems with failing health checks + open errors, for triage.", Schema: objSchema(map[string]any{"window": strProp("Time window, e.g. 1h, 24h, 7d. Default 24h."), "environment": envProp}),
+			Call: func(a map[string]any) (string, error) {
+				q := rangeArg(a, "24h")
+				envArg(q, a)
+				return s.get("/api/v1/errors", q)
+			}},
+		{Name: "sluicio_health", Output: unhealthyOut, Description: "What's unhealthy and WHY. Integrations and systems that are unhealthy or in error right now, each GROUPED with the failing health checks (rule, severity, since when) and error services that explain it — e.g. 'INT002 is unhealthy because HTTP 5xx rate is critical on order-api'. Use this over sluicio_errors when you want the reason per entity, not a flat list. Current-state: firing checks aren't windowed; the window scopes only the error/traffic portion.", Schema: objSchema(map[string]any{"window": strProp("Time window for the error/traffic portion, e.g. 1h, 24h, 7d. Default 24h."), "environment": envProp}),
+			Call: func(a map[string]any) (string, error) {
+				q := rangeArg(a, "24h")
+				envArg(q, a)
+				return s.get("/api/v1/unhealthy", q)
+			}},
+		{Name: "sluicio_error_report", Output: unhealthyOut, Description: "Errors-since-<time> triage. Everything YOU'RE ALLOWED TO SEE (access-scoped to your token) that is erroring or unhealthy since a given time — default the last 24h, i.e. 'since yesterday' — each grouped with the failing health check(s) (rule, severity, since when) that make it unhealthy, plus the error services. This is the tool for questions like 'give me all errors since yesterday and the health check causing the unhealthy state'. Same current-state semantics as sluicio_health: firing checks reflect NOW; `since` scopes the error/traffic portion.", Schema: objSchema(map[string]any{"since": strProp("How far back to look — e.g. '24h' (since yesterday, the default), '2d', '7d', or an absolute 'from/to' ISO range like '2026-07-01T00:00:00Z/2026-07-02T00:00:00Z'."), "environment": envProp}),
 			Call: func(a map[string]any) (string, error) {
 				since := argStr(a, "since")
 				if since == "" {
@@ -533,12 +555,19 @@ func buildTools(s *Server) []tool {
 				if since == "" {
 					since = "24h"
 				}
-				return s.get("/api/v1/unhealthy", url.Values{"range": {since}})
+				q := url.Values{"range": {since}}
+				envArg(q, a)
+				return s.get("/api/v1/unhealthy", q)
 			}},
-		{Name: "sluicio_digest", Output: digestOut, Description: "The since-last-visit digest: new services, detected collectors to set up, and integrations that started failing (RBAC-filtered).", Schema: objSchema(nil),
-			Call: func(a map[string]any) (string, error) { return s.get("/api/v1/digest", nil) }},
+		{Name: "sluicio_digest", Output: digestOut, Description: "The since-last-visit digest: new services, detected collectors to set up, and integrations that started failing (RBAC-filtered).", Schema: objSchema(map[string]any{"environment": envProp}),
+			Call: func(a map[string]any) (string, error) {
+				q := url.Values{}
+				envArg(q, a)
+				return s.get("/api/v1/digest", q)
+			}},
 		{Name: "sluicio_metric_catalog", Output: metricCatalogOut, Description: "Search the metric catalog: each metric's current value, series count, and type. Optionally filter by a name query, scope to one service, or scope to one integration (its members' metrics plus its metric sources, such as its queue on a shared broker).", Schema: objSchema(map[string]any{
 			"window": strProp("Time window, e.g. 1h, 24h. Default 1h."), "query": strProp("Substring to filter metric names by."), "service": strProp("Scope to a single service name."),
+			"environment": envProp,
 			"integration": strProp("Scope to an integration name: its members' metrics and its metric sources."),
 		}),
 			Call: func(a map[string]any) (string, error) {
@@ -552,6 +581,7 @@ func buildTools(s *Server) []tool {
 				if v := argStr(a, "integration"); v != "" {
 					q.Set("integration", v)
 				}
+				envArg(q, a)
 				return s.get("/api/v1/metric-catalog", q)
 			}},
 		{Name: "sluicio_search_traces", Output: searchTracesOut, Description: "Search messages (traces) within a time window: by integration, by span attribute (an invoice id, an order number), by service, errors-only, and/or an error-message substring. Attribute keys can be given as the telemetry names them (iId) or, with an integration, as its Messages view labels them (Invoice Id); sluicio_get_integration lists its message_columns. Each result carries the integration's column values under their labels (columns). With include_spans, the first 10 results also carry every span, so 'explain everything that happened to invoice 123' is one call. With an integration, each result also says whether the message is complete or waiting / delayed at which stage of the integration's trace-completion rules (completion). Each result carries payload_links: addresses of the message's payload (the file picked up, the invoice posted) from the organization's link attributes. Drill in further with sluicio_get_trace. NOTE: returns up to `limit` traces (default 100); a non-null next_cursor in the response means more match beyond the limit, so treat the count as a lower bound.", Schema: objSchema(map[string]any{
@@ -653,9 +683,10 @@ func buildTools(s *Server) []tool {
 				return s.get("/api/v1/logs", q)
 			}},
 		{Name: "sluicio_metric_series", Output: metricSeriesOut, Description: "Fetch one metric's time series (per service) over a window — the values behind the catalog. Use a metric name from sluicio_metric_catalog.", Schema: objSchema(map[string]any{
-			"metric":  strProp("The exact metric name (e.g. servicebus.queue.deadletter_messages)."),
-			"service": strProp("Scope to one service name (optional; omit for all emitting services)."),
-			"window":  strProp("Time window, e.g. 1h, 24h. Default 1h."),
+			"metric":      strProp("The exact metric name (e.g. servicebus.queue.deadletter_messages)."),
+			"service":     strProp("Scope to one service name (optional; omit for all emitting services)."),
+			"window":      strProp("Time window, e.g. 1h, 24h. Default 1h."),
+			"environment": envProp,
 		}, "metric"),
 			Call: func(a map[string]any) (string, error) {
 				m := argStr(a, "metric")
@@ -667,17 +698,21 @@ func buildTools(s *Server) []tool {
 				if v := argStr(a, "service"); v != "" {
 					q.Add("service", v)
 				}
+				envArg(q, a)
 				return s.get("/api/v1/metric-series", q)
 			}},
 		{Name: "sluicio_alert_instances", Output: alertInstancesOut, Description: "Recent alert instances (rule firings) — each with its rule, severity, state (firing/resolved), summary, and timestamps. RBAC-filtered. The 'alerts' complement to sluicio_errors: this is rule-firing history, not the open-error feed.", Schema: objSchema(map[string]any{
-			"limit": map[string]any{"type": "integer", "description": "Max instances (1-500). Default 100."},
+			"limit":       map[string]any{"type": "integer", "description": "Max instances (1-500). Default 100."},
+			"environment": strProp(`Only alerts about this environment, e.g. "production" or "@production" for every environment with that role, with those about no environment in particular. Omit for all.`),
 		}),
 			Call: func(a map[string]any) (string, error) {
 				limit := argInt(a, "limit", 100)
 				if limit <= 0 || limit > 500 {
 					limit = 100
 				}
-				return s.get("/api/v1/alert-instances", url.Values{"limit": {fmt.Sprintf("%d", limit)}})
+				q := url.Values{"limit": {fmt.Sprintf("%d", limit)}}
+				envArg(q, a)
+				return s.get("/api/v1/alert-instances", q)
 			}},
 		{Name: "sluicio_usage_report", Output: usageReportOut, Description: "The admin usage report (the Usage page): per signal — metrics, logs, traces — how much of what's ingested is NOT watched by any alert rule, with storage estimates (bytes per day / per 30 days) and a per-service breakdown for every signal (services without alert coverage first, each with row count — spans, log records or metric data points — and estimated compressed size). Answers 'what are we storing that nobody alerts on?' and 'what would trimming save?'. To see WHICH metrics are unused, combine with sluicio_metric_catalog and filter rule_count == 0. Requires an admin token — others get a permission error.", Schema: objSchema(map[string]any{
 			"window": strProp("Time window the report is computed over, e.g. 24h, 7d, 30d. Default 24h."),

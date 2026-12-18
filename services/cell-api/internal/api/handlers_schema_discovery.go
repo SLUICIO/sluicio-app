@@ -163,7 +163,7 @@ func (h *Handlers) restoreIgnoredSchema(w http.ResponseWriter, r *http.Request) 
 // its name is part of that telemetry. What a person put in the catalogue is
 // the organization's and stays.
 func (h *Handlers) visibleSchemas(r *http.Request) ([]schemas.Schema, error) {
-	rows, err := h.Schemas.List(r.Context(), middleware.OrgID(r))
+	rows, err := h.Schemas.List(r.Context(), middleware.OrgID(r), environmentFilter(r))
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +171,9 @@ func (h *Handlers) visibleSchemas(r *http.Request) ([]schemas.Schema, error) {
 	if err != nil {
 		return nil, err
 	}
-	if all {
+	// A read in some environments drops what telemetry named in others the
+	// same way: nobody uses it there.
+	if all && environmentFilter(r) == nil {
 		return rows, nil
 	}
 	out := rows[:0]

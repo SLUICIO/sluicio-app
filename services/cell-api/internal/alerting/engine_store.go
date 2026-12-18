@@ -670,24 +670,33 @@ func (s *Store) MarkJobFailed(ctx context.Context, jobID uuid.UUID, attempts int
 	return err
 }
 
+// instanceInEnvironments is the SQL for "instance i is about one of the
+// environments in $n, or about none in particular"; a NULL parameter takes
+// every instance. In SQL rather than after the read, where a LIMIT would
+// already have dropped rows.
+func instanceInEnvironments(n int) string {
+	return fmt.Sprintf(`($%d::text[] IS NULL OR i.labels->>'environment' IS NULL OR i.labels->>'environment' = ANY($%d))`, n, n)
+}
+
 // RecentInstances returns the most recent alert instances in the org
 // (firing first), joined to their rule name + severity — backs the
-// Alerts page.
-func (s *Store) RecentInstances(ctx context.Context, orgID uuid.UUID, limit int) ([]InstanceView, error) {
+// Alerts page. envs keeps those about these environments, with the ones
+// about none in particular; nil takes all.
+func (s *Store) RecentInstances(ctx context.Context, orgID uuid.UUID, limit int, envs []string) ([]InstanceView, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	const q = `
+	q := `
 		SELECT i.id, i.alert_rule_id, r.name, r.severity, i.state,
 		       i.started_at, i.ended_at, COALESCE(i.summary, ''), i.handled_at, r.group_id,
 		       COALESCE(r.service_name, ''), r.integration_id, r.system_id, i.labels->>'environment',
 		       CASE WHEN i.labels->>'rule_kind' = 'trace_completion' THEN COALESCE(i.labels->>'trace_id', '') ELSE '' END
 		FROM alert_instances i
 		JOIN alert_rules r ON r.id = i.alert_rule_id
-		WHERE r.organization_id = $1
+		WHERE r.organization_id = $1 AND ` + instanceInEnvironments(3) + `
 		ORDER BY (i.state = 'firing') DESC, i.started_at DESC
 		LIMIT $2`
-	rows, err := s.pool.Query(ctx, q, orgID, limit)
+	rows, err := s.pool.Query(ctx, q, orgID, limit, envs)
 	if err != nil {
 		return nil, fmt.Errorf("recent instances: %w", err)
 	}
@@ -878,6 +887,9 @@ type DeliveryFilter struct {
 	IntegrationID uuid.UUID // rule bound to this integration
 	SystemID      uuid.UUID // rule's service is a member of this system
 	Name          string    // rule name contains (case-insensitive)
+	// Environments keeps deliveries for alerts about these environments,
+	// with those about none in particular.
+	Environments []string
 }
 
 func (s *Store) ListDeliveries(ctx context.Context, orgID uuid.UUID, f DeliveryFilter) ([]DeliveryView, error) {
@@ -910,6 +922,10 @@ func (s *Store) ListDeliveries(ctx context.Context, orgID uuid.UUID, f DeliveryF
 	}
 	if f.Name != "" {
 		add("r.name ILIKE '%%' || $%d || '%%'", f.Name)
+	}
+	if len(f.Environments) > 0 {
+		args = append(args, f.Environments)
+		where = append(where, instanceInEnvironments(len(args)))
 	}
 	args = append(args, limit)
 	q := `

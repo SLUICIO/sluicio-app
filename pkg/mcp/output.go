@@ -382,9 +382,10 @@ var (
 		"failures": arrOf("Checks that started failing since the last visit.", map[string]any{
 			"rule_name": strOut("The rule."), "severity": strOut("info | warning | critical."),
 			"state": strOut("firing | resolved."), "started_at": strOut("When it started (RFC3339)."),
+			"environment": strOut("The environment it is about; \"\" is (no environment). Absent when it is about every environment."),
 		}),
 		"shared": arrOf("Newly shared resources.", nil),
-		"counts": objOf("Totals per category.", nil),
+		"counts": objOf("Totals per category. other_environments is what is new outside the environment asked for.", nil),
 		"since":  strOut("The digest's starting point (RFC3339)."),
 	}, "new_services", "failures")
 

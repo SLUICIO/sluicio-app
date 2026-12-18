@@ -12,6 +12,7 @@ package api
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sluicio/sluicio-app/pkg/httpserver"
@@ -82,6 +83,8 @@ func (h *Handlers) metadataGraph(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	envs := h.environmentScope(r, time.Time{})
+
 	nodes := make([]metaGraphNode, 0)
 	edges := make([]metaGraphEdge, 0)
 	seen := make(map[string]bool)
@@ -106,6 +109,9 @@ func (h *Handlers) metadataGraph(w http.ResponseWriter, r *http.Request) {
 			if !ok {
 				continue
 			}
+		}
+		if !envs.Integration(ig.DeclaredEnvironments, membersByIntegration[ig.ID]) {
+			continue
 		}
 		intID := "int:" + ig.ID.String()
 		addNode(metaGraphNode{ID: intID, Kind: "integration", Label: ig.Name, IntegrationID: ig.ID.String()})

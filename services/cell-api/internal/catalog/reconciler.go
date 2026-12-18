@@ -176,6 +176,10 @@ type Reconciler struct {
 	// incremental and full discovery passes.
 	lastDiscovery     time.Time
 	lastFullDiscovery time.Time
+	// environmentKey is the configured environment attribute the stored
+	// service environments were read with; nil before the first read. A
+	// changed one makes them wrong, so the next pass replaces them.
+	environmentKey *string
 
 	// lateDays are the days found to have received telemetry late for its
 	// timestamp and not yet read by a pass (see reconcileMembership).
@@ -199,6 +203,11 @@ type Reconciler struct {
 // discoveryOverlap is how far an incremental pass reads back past the
 // previous one, for spans that land a little after their timestamp.
 const discoveryOverlap = 10 * time.Minute
+
+// environmentRebuildWindow is how far back the pass reads that fills the
+// service environments for the first time, or again after the environment
+// attribute changed. The next full pass adds what is older.
+const environmentRebuildWindow = 14 * 24 * time.Hour
 
 // lateDaysSource finds the days that received telemetry late for its
 // timestamp since a time (store.Store.LateDays).
@@ -331,6 +340,11 @@ func (r *Reconciler) reconcileMembership(ctx context.Context, now time.Time) ([]
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	from, full := r.discoveryFrom(now)
+	envKey := store.CurrentEnvironmentConfig().Key
+	rebuildEnvs := r.environmentKey == nil || *r.environmentKey != envKey
+	if back := now.Add(-min(environmentRebuildWindow, r.window)); rebuildEnvs && from.After(back) {
+		from = back
+	}
 
 	// 1) Discover services seen since the last pass (or in the whole
 	//    window, on a full pass).
@@ -351,18 +365,24 @@ func (r *Reconciler) reconcileMembership(ctx context.Context, now time.Time) ([]
 		rows = append(rows, late...)
 	}
 
-	discoveries := make([]Discovery, 0, len(rows))
-	for _, row := range rows {
-		discoveries = append(discoveries, Discovery{
-			ServiceName:      row.ServiceName,
-			ServiceNamespace: row.ServiceNamespace,
-			FirstSeen:        row.FirstSeen,
-			LastSeen:         row.LastSeen,
-		})
-	}
+	discoveries, environments := splitDiscoveries(rows)
 	created, err := r.catalog.UpsertServices(ctx, r.orgID, discoveries)
 	if err != nil {
 		return nil, 0, err
+	}
+	// The marks only move past what both tables took, so a failure here is
+	// read again by the next pass.
+	if err := r.catalog.UpsertServiceEnvironments(ctx, r.orgID, environments, rebuildEnvs); err != nil {
+		return nil, 0, err
+	}
+	if rebuildEnvs {
+		r.environmentKey = &envKey
+		r.saveEnvironmentKey(ctx, envKey, now)
+	}
+	if full {
+		if err := r.catalog.PruneServiceEnvironments(ctx, r.orgID, now.Add(-r.window)); err != nil {
+			r.logger.Warn("prune service environments failed", "err", err)
+		}
 	}
 	r.lastDiscovery = now
 	r.saveMark(ctx, markDiscovery, now)
@@ -410,6 +430,34 @@ func (r *Reconciler) reconcileMembership(ctx context.Context, now time.Time) ([]
 		}
 	}
 	return serviceNames, len(byInteg), nil
+}
+
+// splitDiscoveries turns one row per service and environment into the
+// services, each once, and the environments they ran in.
+func splitDiscoveries(rows []store.ServiceDiscovery) ([]Discovery, []EnvironmentSeen) {
+	services := make([]Discovery, 0, len(rows))
+	at := map[string]int{}
+	envs := make([]EnvironmentSeen, 0, len(rows))
+	for _, row := range rows {
+		envs = append(envs, EnvironmentSeen{ServiceName: row.ServiceName, Environment: row.Environment, FirstSeen: row.FirstSeen, LastSeen: row.LastSeen})
+		i, ok := at[row.ServiceName]
+		if !ok {
+			at[row.ServiceName] = len(services)
+			services = append(services, Discovery{ServiceName: row.ServiceName, ServiceNamespace: row.ServiceNamespace, FirstSeen: row.FirstSeen, LastSeen: row.LastSeen})
+			continue
+		}
+		d := &services[i]
+		if d.ServiceNamespace == "" {
+			d.ServiceNamespace = row.ServiceNamespace
+		}
+		if row.FirstSeen.Before(d.FirstSeen) {
+			d.FirstSeen = row.FirstSeen
+		}
+		if row.LastSeen.After(d.LastSeen) {
+			d.LastSeen = row.LastSeen
+		}
+	}
+	return services, envs
 }
 
 // readLateDays reads the services of the days that took telemetry late

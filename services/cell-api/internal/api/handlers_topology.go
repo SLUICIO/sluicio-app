@@ -56,11 +56,14 @@ func (h *Handlers) topologyGraph(w http.ResponseWriter, r *http.Request) {
 		firing = map[string]bool{}
 	}
 
+	// Read in some environments, the map is of what runs there.
+	envs := h.environmentScope(r, tr.From)
+
 	// Visible service set + per-service health.
 	names := make([]string, 0, len(catalogRows))
 	statusOf := make(map[string]string, len(catalogRows))
 	for _, c := range catalogRows {
-		if !canSee(c.ServiceName) {
+		if !canSee(c.ServiceName) || !envs.Service(c.ServiceName) {
 			continue
 		}
 		names = append(names, c.ServiceName)

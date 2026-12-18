@@ -16,6 +16,7 @@ import (
 	"github.com/sluicio/sluicio-app/pkg/httpserver"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/alerting"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/api/middleware"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/envctx"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/identity"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/store"
 )
@@ -974,7 +975,10 @@ func (h *Handlers) listAlertInstances(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	instances, err := h.Alerts.RecentInstances(r.Context(), middleware.OrgID(r), limit)
+	// Alerts of the environments the request reads, and those about none in
+	// particular.
+	envs, _ := envctx.Set(r.Context())
+	instances, err := h.Alerts.RecentInstances(r.Context(), middleware.OrgID(r), limit, envs)
 	if err != nil {
 		h.Logger.Error("list alert instances failed", "err", err)
 		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
@@ -1025,6 +1029,7 @@ func (h *Handlers) listAlertDeliveries(w http.ResponseWriter, r *http.Request) {
 			f.Limit = n
 		}
 	}
+	f.Environments, _ = envctx.Set(r.Context())
 	deliveries, err := h.Alerts.ListDeliveries(r.Context(), middleware.OrgID(r), f)
 	if err != nil {
 		h.Logger.Error("list alert deliveries failed", "err", err)

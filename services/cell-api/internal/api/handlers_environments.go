@@ -134,8 +134,8 @@ func (h *Handlers) integrationEnvironments(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-// openOn is what an integration's page opens on: "production" (its
-// production environments) or "all".
+// openOn is what every page starts on until the reader chooses: "production"
+// (the production environments) or "all".
 func (h *Handlers) openOn(ctx context.Context) string {
 	v, err := h.Settings.GetTelemetryEnvironment(ctx)
 	if err != nil {
@@ -237,34 +237,27 @@ func (h *Handlers) putErrorNotifications(w http.ResponseWriter, r *http.Request)
 // listEnvironments: GET /api/v1/environments
 //
 // The environments the caller's visible services sent telemetry from in
-// the window, for the list-wide picker. Declared environments of any
-// integration are included, so a picker can select a silent one.
+// the window, for the app's picker. Declared environments of any
+// integration are included, so a picker can select a silent one. Read from
+// what the catalog keeps, since the picker is on every page.
 func (h *Handlers) listEnvironments(w http.ResponseWriter, r *http.Request) {
 	tr := ParseRange(r, 24*time.Hour)
 	ctx := r.Context()
-	all, err := h.Store.ListServices(ctx, tr.From, tr.To)
+	byService, err := h.Catalog.ServiceEnvironments(ctx, middleware.OrgID(r), tr.From, tr.To)
 	if err != nil {
 		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
 		return
 	}
-	names := make([]string, 0, len(all))
-	for _, s := range all {
-		names = append(names, s.ServiceName)
-	}
-	visible, ok := h.filterVisibleMembers(r, names)
-	if !ok {
-		visible = nil
-	}
+	canSee := h.serviceVisibility(r)
 	seen := map[string]bool{}
 	sent := map[string]bool{}
-	if len(visible) > 0 {
-		vols, err := h.Store.EnvironmentsIn(ctx, visible, nil, tr.From, tr.To)
-		if err != nil {
-			h.Logger.Warn("list environments failed", "err", err)
+	for service, envs := range byService {
+		if !canSee(service) {
+			continue
 		}
-		for _, v := range vols {
-			seen[v.Environment] = true
-			sent[v.Environment] = true
+		for _, e := range envs {
+			seen[e] = true
+			sent[e] = true
 		}
 	}
 	if integs, err := h.Integrations.List(ctx, middleware.OrgID(r)); err == nil {

@@ -293,6 +293,25 @@ func TestGetIntegrationAndAlertInstances(t *testing.T) {
 	}
 }
 
+// Every tool that reads something the environment choice narrows passes it on
+// (#49).
+func TestEnvironmentArgument(t *testing.T) {
+	for tool, args := range map[string]map[string]any{
+		"sluicio_list_integrations": {}, "sluicio_list_services": {}, "sluicio_list_systems": {}, "sluicio_get_system": {"id": "s"},
+		"sluicio_list_schemas": {}, "sluicio_get_schema": {"id": "s"}, "sluicio_schema_topology": {},
+		"sluicio_errors": {}, "sluicio_health": {}, "sluicio_error_report": {}, "sluicio_digest": {}, "sluicio_alert_instances": {},
+		"sluicio_metric_catalog": {}, "sluicio_metric_series": {"metric": "m"}, "sluicio_search_logs": {},
+	} {
+		if r := callTool(t, tool, args); r.URL.Query().Has("env") {
+			t.Errorf("%s reads %s without being asked for an environment", tool, r.URL.RawQuery)
+		}
+		args["environment"] = "@production"
+		if r := callTool(t, tool, args); r.URL.Query().Get("env") != "@production" {
+			t.Errorf("%s drops the environment: %s", tool, r.URL.RawQuery)
+		}
+	}
+}
+
 func TestUsageReportRequestShape(t *testing.T) {
 	r := callTool(t, "sluicio_usage_report", map[string]any{"window": "7d"})
 	if r.URL.Path != "/api/v1/reports/usage" {

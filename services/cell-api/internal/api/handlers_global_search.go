@@ -68,11 +68,14 @@ type GlobalSearchHit struct {
 
 // GlobalSearchGroup is the set of hits for one source.
 type GlobalSearchGroup struct {
-	Type       string            `json:"type"`
-	Label      string            `json:"label"` // human group title
-	Hits       []GlobalSearchHit `json:"hits"`
-	HasMore    bool              `json:"has_more"`
-	SeeAllHref string            `json:"see_all_href,omitempty"`
+	Type    string            `json:"type"`
+	Label   string            `json:"label"` // human group title
+	Hits    []GlobalSearchHit `json:"hits"`
+	HasMore bool              `json:"has_more"`
+	// InOtherEnvironments counts the names that match and do not run in the
+	// environments the search is read in (#49).
+	InOtherEnvironments int    `json:"in_other_environments,omitempty"`
+	SeeAllHref          string `json:"see_all_href,omitempty"`
 }
 
 // GlobalSearchResponse is the /api/v1/global-search payload.
@@ -177,7 +180,7 @@ func (h *Handlers) globalSearch(w http.ResponseWriter, r *http.Request) {
 		resp.Unavailable = append(resp.Unavailable, failed...)
 	}
 	for _, g := range groups {
-		if len(g.Hits) > 0 {
+		if len(g.Hits) > 0 || g.InOtherEnvironments > 0 {
 			resp.Groups = append(resp.Groups, g)
 		}
 	}
@@ -213,28 +216,49 @@ func (h *Handlers) searchNames(r *http.Request, q string) (groups []GlobalSearch
 		unavailable = append(unavailable, source)
 	}
 
-	if rows, err := h.Integrations.List(ctx, orgID); err == nil {
-		canSee := h.integrationVisibility(r)
-		var cands []GlobalSearchHit
-		for _, in := range rows {
-			if canSee(in.ID) {
-				cands = append(cands, GlobalSearchHit{Type: "integration", Label: in.Name, Sublabel: in.Slug, Href: "/integrations/" + url.PathEscape(in.ID.String())})
+	// Read in some environments, a name found is one that runs there; those
+	// that only run elsewhere are counted, not named.
+	envs := h.environmentScope(r, time.Time{})
+	members := h.membersWhenNarrowed(r, envs)
+	var cands, elsewhere []GlobalSearchHit
+	found := func(here bool, hit GlobalSearchHit) {
+		if here {
+			cands = append(cands, hit)
+		} else {
+			elsewhere = append(elsewhere, hit)
+		}
+	}
+	group := func(typ, label, seeAll string) {
+		g := nameGroup(typ, label, seeAll, nq, cands)
+		for _, hit := range elsewhere {
+			if _, ok := matchRank(hit.Label, nq); ok {
+				g.InOtherEnvironments++
 			}
 		}
-		groups = append(groups, nameGroup("integration", "Integrations", "/integrations", nq, cands))
+		groups = append(groups, g)
+		cands, elsewhere = nil, nil
+	}
+
+	if rows, err := h.Integrations.List(ctx, orgID); err == nil {
+		canSee := h.integrationVisibility(r)
+		for _, in := range rows {
+			if canSee(in.ID) {
+				found(envs.Integration(in.DeclaredEnvironments, members[in.ID]), GlobalSearchHit{Type: "integration", Label: in.Name, Sublabel: in.Slug, Href: "/integrations/" + url.PathEscape(in.ID.String())})
+			}
+		}
+		group("integration", "Integrations", "/integrations")
 	} else {
 		failed("integration", err)
 	}
 
 	canSeeService := h.serviceVisibility(r)
 	if rows, err := h.Catalog.AllServices(ctx, orgID); err == nil {
-		var cands []GlobalSearchHit
 		for _, s := range rows {
 			if canSeeService(s.ServiceName) {
-				cands = append(cands, GlobalSearchHit{Type: "service", Label: s.ServiceName, Href: "/services/" + url.PathEscape(s.ServiceName)})
+				found(envs.Service(s.ServiceName), GlobalSearchHit{Type: "service", Label: s.ServiceName, Href: "/services/" + url.PathEscape(s.ServiceName)})
 			}
 		}
-		groups = append(groups, nameGroup("service", "Services", "/services", nq, cands))
+		group("service", "Services", "/services")
 	} else {
 		failed("service", err)
 	}
@@ -247,13 +271,12 @@ func (h *Handlers) searchNames(r *http.Request, q string) (groups []GlobalSearch
 			failed("system", verr)
 			rows = nil
 		}
-		var cands []GlobalSearchHit
 		for _, sy := range rows {
 			if all || slices.ContainsFunc(sy.Members, canSeeMember) {
-				cands = append(cands, GlobalSearchHit{Type: "system", Label: sy.Name, Sublabel: sy.TypeKey, Href: "/systems/" + url.PathEscape(sy.ID.String())})
+				found(envs.AnyOf(sy.Members), GlobalSearchHit{Type: "system", Label: sy.Name, Sublabel: sy.TypeKey, Href: "/systems/" + url.PathEscape(sy.ID.String())})
 			}
 		}
-		groups = append(groups, nameGroup("system", "Systems", "/systems", nq, cands))
+		group("system", "Systems", "/systems")
 	} else {
 		failed("system", err)
 	}

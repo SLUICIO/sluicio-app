@@ -236,6 +236,10 @@ func (h *Handlers) me(w http.ResponseWriter, r *http.Request) {
 		// The org's name and slug are fixed for the instance: the UI shows
 		// them read-only. A hint; the server refuses the change.
 		"org_management_disabled": h.OrgManagementDisabled,
+		// What every page starts on until the reader chooses environments
+		// (#49): "all" or "production". Here because the app asks before
+		// its first read.
+		"environments_open_on": h.openOn(r.Context()),
 	})
 }
 

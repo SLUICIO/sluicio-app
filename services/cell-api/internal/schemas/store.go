@@ -147,8 +147,9 @@ func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 // ── schemas CRUD ────────────────────────────────────────────────────────
 
 // List returns all schemas for the org, ordered by name, each
-// decorated with its usage count.
-func (s *Store) List(ctx context.Context, orgID uuid.UUID) ([]Schema, error) {
+// decorated with its usage count. inEnvironment narrows the usage that was
+// seen to some environments; nil takes them all.
+func (s *Store) List(ctx context.Context, orgID uuid.UUID, inEnvironment func(env string) bool) ([]Schema, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT `+schemaColumns+`
 		FROM schemas s
@@ -173,7 +174,7 @@ func (s *Store) List(ctx context.Context, orgID uuid.UUID) ([]Schema, error) {
 	// Every link of the org in one round-trip, fanned out onto the schemas,
 	// so each row carries its clickable service chips without a per-row
 	// request.
-	links, err := s.links(ctx, linkFilter{org: orgID})
+	links, err := s.links(ctx, linkFilter{org: orgID, inEnvironment: inEnvironment})
 	if err != nil {
 		return nil, err
 	}
@@ -184,8 +185,26 @@ func (s *Store) List(ctx context.Context, orgID uuid.UUID) ([]Schema, error) {
 	for i := range out {
 		out[i].Usage = usage[out[i].ID]
 		out[i].UsageCount = len(out[i].Usage)
+		if inEnvironment != nil {
+			// When it was seen there, not when it was seen anywhere.
+			out[i].FirstSeenAt, out[i].LastSeenAt = seenBetween(out[i].Usage)
+		}
 	}
 	return out, nil
+}
+
+// seenBetween is the first and the last time any of the links was seen; nil
+// when none was.
+func seenBetween(usage []Usage) (first, last *time.Time) {
+	for _, u := range usage {
+		if u.FirstSeenAt != nil && (first == nil || u.FirstSeenAt.Before(*first)) {
+			first = u.FirstSeenAt
+		}
+		if u.LastSeenAt != nil && (last == nil || u.LastSeenAt.After(*last)) {
+			last = u.LastSeenAt
+		}
+	}
+	return first, last
 }
 
 // Get returns one schema by id.
@@ -314,9 +333,11 @@ func (s *Store) Delete(ctx context.Context, orgID, id uuid.UUID) (ignored string
 	return ignored, err
 }
 
-// UsageFor returns every service linked to the given schema.
-func (s *Store) UsageFor(ctx context.Context, orgID, schemaID uuid.UUID) ([]Usage, error) {
-	links, err := s.links(ctx, linkFilter{org: orgID, schema: schemaID})
+// UsageFor returns every service linked to the given schema, or only those
+// seen using it where inEnvironment says; links people set have no
+// environment and stay.
+func (s *Store) UsageFor(ctx context.Context, orgID, schemaID uuid.UUID, inEnvironment func(env string) bool) ([]Usage, error) {
+	links, err := s.links(ctx, linkFilter{org: orgID, schema: schemaID, inEnvironment: inEnvironment})
 	if err != nil {
 		return nil, err
 	}
@@ -520,10 +541,10 @@ type ServiceSchemas struct {
 	Schemas []SchemaLink `json:"schemas"`
 }
 
-// ForService returns one service's schemas.
-func (s *Store) ForService(ctx context.Context, orgID uuid.UUID, service string) (ServiceSchemas, error) {
+// ForService returns one service's schemas, inEnvironment as in LinksFor.
+func (s *Store) ForService(ctx context.Context, orgID uuid.UUID, service string, inEnvironment func(env string) bool) (ServiceSchemas, error) {
 	out := ServiceSchemas{Schemas: []SchemaLink{}}
-	byService, err := s.LinksFor(ctx, orgID, []string{service}, uuid.Nil, nil)
+	byService, err := s.LinksFor(ctx, orgID, []string{service}, uuid.Nil, inEnvironment)
 	if err != nil {
 		return out, err
 	}

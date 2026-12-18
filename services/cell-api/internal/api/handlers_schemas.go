@@ -58,7 +58,7 @@ func (h *Handlers) schemaForCaller(w http.ResponseWriter, r *http.Request, id uu
 	}
 	var canSee func(string) bool
 	if err == nil {
-		usage, err = h.Schemas.UsageFor(r.Context(), middleware.OrgID(r), id)
+		usage, err = h.Schemas.UsageFor(r.Context(), middleware.OrgID(r), id, nil)
 	}
 	if err == nil {
 		canSee, _, err = h.visibleServiceChecker(r)
@@ -73,6 +73,16 @@ func (h *Handlers) schemaForCaller(w http.ResponseWriter, r *http.Request, id uu
 		// The same answer as for one that does not exist.
 		httpserver.WriteError(w, http.StatusNotFound, "schema not found")
 		return sch, nil, false
+	}
+	// Narrowed after that answer: a schema nobody uses in these
+	// environments exists, with nobody using it.
+	if in := environmentFilter(r); in != nil {
+		if usage, err = h.Schemas.UsageFor(r.Context(), middleware.OrgID(r), id, in); err != nil {
+			h.Logger.Error("get schema failed", "err", err)
+			httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
+			return sch, nil, false
+		}
+		usage = visibleUsage(usage, canSee)
 	}
 	return sch, usage, true
 }
@@ -233,7 +243,7 @@ func (h *Handlers) putServiceSchemas(w http.ResponseWriter, r *http.Request) {
 	}
 	h.recordAudit(r, "service_schemas.updated", "service", name, map[string]any{"in": len(in), "out": len(out)})
 	// Echo the now-saved links back to the caller.
-	links, err := h.Schemas.ForService(r.Context(), middleware.OrgID(r), name)
+	links, err := h.Schemas.ForService(r.Context(), middleware.OrgID(r), name, nil)
 	if err != nil {
 		h.Logger.Warn("re-read service schemas failed", "err", err)
 		w.WriteHeader(http.StatusNoContent)

@@ -59,6 +59,19 @@ func In(ctx context.Context, env string) bool {
 	return false
 }
 
+// NoneParam is how ?env= asks for telemetry with no environment.
+// Parenthesised so it cannot be mistaken for an environment someone
+// actually named "none".
+const NoneParam = "(none)"
+
+// ToParam is an environment as ?env= takes it.
+func ToParam(env string) string {
+	if env == "" {
+		return NoneParam
+	}
+	return env
+}
+
 // Display names an environment for people: "(no environment)" for the
 // empty one.
 func Display(env string) string {

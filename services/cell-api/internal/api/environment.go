@@ -10,6 +10,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -28,9 +29,7 @@ import (
 )
 
 // NoEnvironmentParam is how ?env= asks for telemetry with no environment.
-// Parenthesised so it cannot be mistaken for an environment someone
-// actually named "none".
-const NoEnvironmentParam = "(none)"
+const NoEnvironmentParam = envctx.NoneParam
 
 // AllEnvironmentsParam is how ?env= says "all environments" explicitly,
 // where its absence would mean the default environment to a page.
@@ -61,7 +60,8 @@ func firingInRequest(ctx context.Context, byEnv map[uuid.UUID]map[string]bool, i
 
 // parseEnvironmentParam reads ?env=, repeated for several environments
 // (a dashboard reading production and test). Absent, empty or * means
-// all environments.
+// all environments. envrole.ProductionToken comes back as it is; see
+// expandProduction.
 func parseEnvironmentParam(r *http.Request) ([]string, bool) {
 	var envs []string
 	for _, raw := range r.URL.Query()["env"] {
@@ -79,6 +79,42 @@ func parseEnvironmentParam(r *http.Request) ([]string, bool) {
 	return envs, len(envs) > 0
 }
 
+// expandProduction replaces envrole.ProductionToken with the organization's
+// production environments, so a link to production stays right when prod-us
+// is added. With none, the token stays, which names no environment: asked
+// for production, a cell without any shows nothing rather than everything.
+func (h *Handlers) expandProduction(r *http.Request, envs []string) []string {
+	if !envrole.HasToken(envs) {
+		return envs
+	}
+	known, err := h.Catalog.Environments(r.Context(), middleware.OrgID(r))
+	if err != nil {
+		h.Logger.Warn("production environments failed", "err", err)
+		return envs
+	}
+	var out []string
+	add := func(e string) {
+		if !slices.Contains(out, e) {
+			out = append(out, e)
+		}
+	}
+	for _, e := range envs {
+		if e != envrole.ProductionToken {
+			add(e)
+			continue
+		}
+		for _, k := range known {
+			if envrole.IsProduction(k) {
+				add(k)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return envs
+	}
+	return out
+}
+
 // WithEnvironmentParam puts ?env= into the request context. Wraps the
 // whole API, inside authentication.
 //
@@ -89,9 +125,10 @@ func parseEnvironmentParam(r *http.Request) ([]string, bool) {
 // integration's, without each reader being taught about it. A read that
 // must see every environment (an environment picker listing them) sends
 // an explicit empty env=, which narrows nothing.
-func WithEnvironmentParam(next http.Handler) http.Handler {
+func (h *Handlers) WithEnvironmentParam(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if envs, ok := parseEnvironmentParam(r); ok {
+			envs = h.expandProduction(r, envs)
 			ctx := envctx.WithSet(r.Context(), envs)
 			org := ""
 			if p, ok := middleware.PrincipalFromContext(ctx); ok && p.OrgID != uuid.Nil {
