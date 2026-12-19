@@ -44,6 +44,7 @@ interface NData {
   status?: ServiceStatus;
   expandable: boolean;
   expanded: boolean;
+  selected: boolean;
   onToggle?: () => void;
   onOpen?: () => void;
 }
@@ -76,7 +77,8 @@ function TreeNodeView({ data }: NodeProps<NData>) {
         gap: 8,
         borderRadius: 8,
         background: "var(--surface-2)",
-        border: `1px solid ${accentFor(data.kind, data.status)}`,
+        border: `1px solid ${data.selected ? "var(--primary)" : accentFor(data.kind, data.status)}`,
+        boxShadow: data.selected ? "0 0 0 3px color-mix(in srgb, var(--primary) 22%, transparent)" : undefined,
         padding: "6px 10px",
         color: "var(--ink-2)",
         fontFamily: "inherit",
@@ -108,7 +110,14 @@ function TreeNodeView({ data }: NodeProps<NData>) {
 
 const nodeTypes = { tree: TreeNodeView };
 
-function Inner({ roots, onOpen }: { roots: TreeNode[]; onOpen?: (n: TreeNode) => void }) {
+interface Props {
+  roots: TreeNode[];
+  onOpen?: (n: TreeNode) => void;
+  // A service's name: it is marked wherever it stands in the tree.
+  selectedService?: string | null;
+}
+
+function Inner({ roots, onOpen, selectedService }: Props) {
   const rf = useReactFlow();
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const toggle = (id: string) =>
@@ -139,6 +148,7 @@ function Inner({ roots, onOpen }: { roots: TreeNode[]; onOpen?: (n: TreeNode) =>
           status: node.status,
           expandable: hasChildren,
           expanded: isExp,
+          selected: node.kind === "service" && node.label === selectedService,
           onToggle: hasChildren ? () => toggle(node.id) : undefined,
           onOpen: onOpen ? () => onOpen(node) : undefined,
         },
@@ -157,7 +167,7 @@ function Inner({ roots, onOpen }: { roots: TreeNode[]; onOpen?: (n: TreeNode) =>
     };
     roots.forEach((r) => walk(r, 0));
     return { nodes: rfNodes, edges: rfEdges };
-  }, [roots, expanded, onOpen]);
+  }, [roots, expanded, onOpen, selectedService]);
 
   useEffect(() => {
     const t = window.setTimeout(() => rf.fitView({ padding: 0.15, maxZoom: 1.1 }), 0);
@@ -185,10 +195,10 @@ function Inner({ roots, onOpen }: { roots: TreeNode[]; onOpen?: (n: TreeNode) =>
   );
 }
 
-export default function ExpandableTree({ roots, onOpen }: { roots: TreeNode[]; onOpen?: (n: TreeNode) => void }) {
+export default function ExpandableTree(props: Props) {
   return (
     <ReactFlowProvider>
-      <Inner roots={roots} onOpen={onOpen} />
+      <Inner {...props} />
     </ReactFlowProvider>
   );
 }

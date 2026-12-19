@@ -17,17 +17,20 @@ interface Props {
   onSelect: (service: string) => void;
   statusByService: Record<string, ServiceStatus>;
   traceStates?: ReturnType<typeof traceStatesByService>;
+  // Shown over the whole window, and how to get in and out of that.
+  full: boolean;
+  onFull: (full: boolean) => void;
   // Said between the header and the graph: where one message got to.
   children?: ReactNode;
 }
 
-export default function ServiceFlowCard({ flow, onShowHistorical, selected, onSelect, statusByService, traceStates, children }: Props) {
+export default function ServiceFlowCard({ flow, onShowHistorical, selected, onSelect, statusByService, traceStates, full, onFull, children }: Props) {
   return (
     <section
-      className="overflow-hidden rounded-lg border bg-surface-2"
+      className={`overflow-hidden rounded-lg border bg-surface-2 ${full ? "flex min-h-0 flex-1 flex-col" : ""}`}
       style={{ borderColor: "var(--border)" }}
     >
-      <div className="flex items-baseline justify-between border-b border-border px-4 py-3">
+      <div className="flex items-start justify-between gap-4 border-b border-border px-4 py-3">
         <div>
           <h2 className="text-base font-semibold flex items-center gap-2">
             Service flow
@@ -69,12 +72,20 @@ export default function ServiceFlowCard({ flow, onShowHistorical, selected, onSe
             </p>
           )}
         </div>
-        <div className="text-xs text-muted">
+        <div className="flex flex-none items-center gap-3 text-xs text-muted">
           {flow ? flowSummary(flow) : ""}
+          <button
+            type="button"
+            className="btn btn--sm"
+            title={full ? "Back to the page (Esc)" : "Show the flow and the service details over the whole window"}
+            onClick={() => onFull(!full)}
+          >
+            {full ? "Exit full screen" : "Full screen"}
+          </button>
         </div>
       </div>
       {children}
-      <div style={{ height: 360 }}>
+      <div style={full ? { flex: 1, minHeight: 0 } : { height: 360 }}>
         {flow ? (
           <IntegrationFlow
             nodes={flow.nodes}
@@ -85,6 +96,7 @@ export default function ServiceFlowCard({ flow, onShowHistorical, selected, onSe
             maps={flow.maps}
             statusByService={statusByService}
             traceStates={traceStates}
+            fitKey={full}
           />
         ) : (
           <div className="p-6 text-sm text-muted">

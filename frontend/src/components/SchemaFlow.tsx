@@ -121,7 +121,8 @@ const nodeTypes = { box: FlowBox };
 
 interface Props {
   graph: SchemaGraph;
-  selected: string | null;
+  // Node ids. A service can have a box for each thing it does with a message.
+  selected: string[];
   // The node clicked, or null for the empty canvas.
   onSelect: (node: SchemaGraphNode | null) => void;
 }
@@ -168,7 +169,7 @@ function Inner({ graph, selected, onSelect }: Props) {
   }, [graph, height]);
 
   const about = useMemo(
-    () => (selected && graph.nodes.some((n) => n.id === selected) ? related(graph, selected) : null),
+    () => (selected.length > 0 ? new Set(selected.flatMap((id) => [...related(graph, id)])) : null),
     [graph, selected],
   );
 
@@ -176,7 +177,7 @@ function Inner({ graph, selected, onSelect }: Props) {
     id: n.id,
     type: "box",
     position: positions.get(n.id) ?? { x: 0, y: 0 },
-    data: { ...n, shortLabel: names.get(n.label) ?? n.label, height, lines, selected: n.id === selected, dimmed: about !== null && !about.has(n.id) },
+    data: { ...n, shortLabel: names.get(n.label) ?? n.label, height, lines, selected: selected.includes(n.id), dimmed: about !== null && !about.has(n.id) },
     draggable: false,
   }));
   const dimmedEdge = (e: { source: string; target: string }) => about !== null && !(about.has(e.source) && about.has(e.target));

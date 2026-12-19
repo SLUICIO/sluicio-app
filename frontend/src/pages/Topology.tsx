@@ -8,6 +8,8 @@
 //                   filtered by attribute.
 //   - Schemas:      how messages move from schema to schema across services,
 //                   also where the trace stops (SchemaTopologyView).
+// A click on a service opens the quick look at it beside the graph, which
+// leads on to its page; an integration or a system opens its own page.
 // Services uses IntegrationFlow + the time window; the others use ExpandableTree
 // (expand/collapse). Backends: GET /api/v1/topology, /integrations, /systems,
 // /metadata-graph.
@@ -20,6 +22,7 @@ import ExpandableTree, { type TreeNode } from "../components/ExpandableTree";
 import IntegrationFlow from "../components/IntegrationFlow";
 import SchemaTopologyView from "../components/SchemaTopologyView";
 import SearchableSelect from "../components/SearchableSelect";
+import ServiceInspector from "../components/ServiceInspector";
 import TimeWindowPicker from "../components/TimeWindowPicker";
 import { usePageTitle } from "../lib/usePageTitle";
 import { useTimeWindow } from "../lib/useTimeWindow";
@@ -39,7 +42,6 @@ const svcChild = (prefix: string, name: string): TreeNode => ({
   id: `${prefix}:${name}`,
   label: name,
   kind: "service",
-  href: `/services/${encodeURIComponent(name)}`,
 });
 
 function buildMetadataTree(meta: MetaGraphResponse | null, integrations: Integration[] | null, field: string): TreeNode[] {
@@ -127,6 +129,20 @@ export default function Topology() {
         if (p === "services") next.delete("view");
         else next.set("view", p);
         next.delete("schema");
+        next.delete("service");
+        return next;
+      },
+      { replace: true },
+    );
+
+  // In the address too, so Back from its page returns to the same picture.
+  const service = params.get("service");
+  const selectService = (name: string) =>
+    setParams(
+      (cur) => {
+        const next = new URLSearchParams(cur);
+        if (name) next.set("service", name);
+        else next.delete("service");
         return next;
       },
       { replace: true },
@@ -220,7 +236,8 @@ export default function Topology() {
     v === "all" ? "All attributes" : v === "__tags__" ? "Tags" : meta?.fields.find((f) => f.key === v)?.label ?? v;
 
   const openNode = (n: TreeNode) => {
-    if (n.href) navigate(n.href);
+    if (n.kind === "service") selectService(n.label);
+    else if (n.href) navigate(n.href);
   };
 
   return (
@@ -295,27 +312,33 @@ export default function Topology() {
       {perspective === "schemas" ? (
         <SchemaTopologyView />
       ) : (
-      <div style={{ flex: 1, minHeight: 480, border: "1px solid var(--border)", borderRadius: 8, overflow: "hidden" }}>
-        {loading && !flow && !integrations && !systems && !meta ? (
-          <div className="muted" style={{ padding: 24 }}>Loading…</div>
-        ) : perspective === "services" ? (
-          flow ? (
-            <IntegrationFlow
-              nodes={flow.nodes}
-              edges={flow.edges}
-              statusByService={statusByService}
-              onSelect={(name) => name && navigate(`/services/${encodeURIComponent(name)}`)}
-            />
+      <div style={{ display: "flex", gap: 12, flex: 1, minHeight: 480 }}>
+        <div style={{ flex: 1, minWidth: 0, border: "1px solid var(--border)", borderRadius: 8, overflow: "hidden" }}>
+          {loading && !flow && !integrations && !systems && !meta ? (
+            <div className="muted" style={{ padding: 24 }}>Loading…</div>
+          ) : perspective === "services" ? (
+            flow ? (
+              <IntegrationFlow
+                nodes={flow.nodes}
+                edges={flow.edges}
+                statusByService={statusByService}
+                selected={service}
+                onSelect={selectService}
+              />
+            ) : (
+              <div className="muted" style={{ padding: 24 }}>Nothing to show{where || " yet"}.</div>
+            )
+          ) : perspective === "integrations" ? (
+            <ExpandableTree roots={integrationRoots} onOpen={openNode} selectedService={service} />
+          ) : perspective === "systems" ? (
+            <ExpandableTree roots={systemRoots} onOpen={openNode} selectedService={service} />
           ) : (
-            <div className="muted" style={{ padding: 24 }}>Nothing to show{where || " yet"}.</div>
-          )
-        ) : perspective === "integrations" ? (
-          <ExpandableTree roots={integrationRoots} onOpen={openNode} />
-        ) : perspective === "systems" ? (
-          <ExpandableTree roots={systemRoots} onOpen={openNode} />
-        ) : (
-          <ExpandableTree roots={metadataRoots} onOpen={openNode} />
-        )}
+            <ExpandableTree roots={metadataRoots} onOpen={openNode} selectedService={service} />
+          )}
+        </div>
+        <aside style={{ width: 340, flexShrink: 0 }} aria-label={service ?? "Service"}>
+          <ServiceInspector serviceName={service} window={range} />
+        </aside>
       </div>
       )}
     </div>

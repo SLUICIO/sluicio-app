@@ -3,11 +3,11 @@
 // The Schemas view of the topology (issue #53): how messages move from
 // schema to schema across services, also where the trace stops. An assumed
 // dependency is dashed, says why it is there, and is confirmed or dismissed
-// by a person. The panel beside the graph is about the selected schema, or
-// lists what is waiting for an answer.
+// by a person. The panel beside the graph is about the selected schema or
+// service, or lists what is waiting for an answer.
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import type { SchemaDependency, SchemaTopology, TopologySchema } from "../api/types";
 import { environmentLabel } from "../lib/activeEnvironment";
@@ -18,6 +18,7 @@ import { useCurrentUser } from "../lib/useCurrentUser";
 import SchemaFlow, { EDGE_COLOR, EDGE_DASH } from "./SchemaFlow";
 import SchemaLink from "./SchemaLink";
 import SearchableSelect from "./SearchableSelect";
+import ServiceInspector from "./ServiceInspector";
 
 const PERIODS = [
   { value: "24h", label: "Last 24 hours" },
@@ -28,20 +29,22 @@ const PERIODS = [
 type Decision = "confirmed" | "dismissed" | "";
 
 export default function SchemaTopologyView() {
-  const navigate = useNavigate();
   const { can, isOperator, managed } = useCurrentUser();
   const canWrite = can("integration.write");
   const canConfigure = can("org.manage") && canSeeSettingsTab("system", { isOperator, managed, isAdmin: can("org.manage") });
 
-  // The selected schema is in the address, so the catalogue can link here.
+  // What is selected is in the address, so the catalogue can link here and
+  // Back from a service's page returns to it. A schema or a service, not both.
   const [params, setParams] = useSearchParams();
   const selected = params.get("schema") ?? "";
-  const select = (id: string) =>
+  const service = params.get("service");
+  const select = (id: string, kind: "schema" | "service" = "schema") =>
     setParams(
       (cur) => {
         const next = new URLSearchParams(cur);
-        if (id) next.set("schema", id);
-        else next.delete("schema");
+        next.delete("schema");
+        next.delete("service");
+        if (id) next.set(kind, id);
         return next;
       },
       { replace: true },
@@ -70,6 +73,13 @@ export default function SchemaTopologyView() {
   }, [period, reads]);
 
   const graph = useMemo(() => (topo ? buildSchemaGraph(topo, showAssumed) : null), [topo, showAssumed]);
+  const selectedNodes = useMemo(
+    () =>
+      (graph?.nodes ?? [])
+        .filter((n) => (n.kind === "service" ? n.label === service : n.id === schemaNodeId(selected)))
+        .map((n) => n.id),
+    [graph, selected, service],
+  );
   const byId = useMemo(() => new Map((topo?.schemas ?? []).map((s) => [s.id, s])), [topo]);
   const name = (id: string) => byId.get(id)?.name ?? "a schema";
 
@@ -149,46 +159,52 @@ export default function SchemaTopologyView() {
           ) : (
             <SchemaFlow
               graph={graph}
-              selected={schema ? schemaNodeId(schema.id) : null}
+              selected={selectedNodes}
               onSelect={(n) =>
-                n?.kind === "service" ? navigate(`/services/${encodeURIComponent(n.label)}`) : select(n?.schemaId ?? "")
+                n?.kind === "service" ? select(n.label, "service") : select(n?.schemaId ?? "")
               }
             />
           )}
         </div>
 
-        <aside
-          className="rounded-lg border bg-surface-2"
-          style={{ width: 340, flexShrink: 0, borderColor: "var(--border)", overflow: "auto" }}
-          aria-label={schema ? schema.name : "Dependencies"}
-        >
-          <div className="border-b border-border px-4 py-3">
-            <h2 style={{ fontSize: 15, fontWeight: 600, margin: 0, overflowWrap: "anywhere" }}>
-              {schema ? <SchemaLink schema={{ id: schema.id, name: schema.name }} /> : "Where the trace stops"}
-            </h2>
-            <div className="muted" style={{ fontSize: 12.5, marginTop: 2, lineHeight: 1.5 }}>
-              {schema
-                ? "Where it comes from, where it goes and who handles it."
-                : "Services that send and receive the same schema with no trace between them. An assumption changes nothing else until somebody confirms it."}
+        {service ? (
+          <aside style={{ width: 340, flexShrink: 0 }} aria-label={service}>
+            <ServiceInspector serviceName={service} window={period} />
+          </aside>
+        ) : (
+          <aside
+            className="rounded-lg border bg-surface-2"
+            style={{ width: 340, flexShrink: 0, borderColor: "var(--border)", overflow: "auto" }}
+            aria-label={schema ? schema.name : "Dependencies"}
+          >
+            <div className="border-b border-border px-4 py-3">
+              <h2 style={{ fontSize: 15, fontWeight: 600, margin: 0, overflowWrap: "anywhere" }}>
+                {schema ? <SchemaLink schema={{ id: schema.id, name: schema.name }} /> : "Where the trace stops"}
+              </h2>
+              <div className="muted" style={{ fontSize: 12.5, marginTop: 2, lineHeight: 1.5 }}>
+                {schema
+                  ? "Where it comes from, where it goes and who handles it."
+                  : "Services that send and receive the same schema with no trace between them. An assumption changes nothing else until somebody confirms it."}
+              </div>
             </div>
-          </div>
-          <div className="px-4 py-3" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-            {schema && <SchemaDetail topo={topo} schema={schema} name={name} onSelect={select} />}
-            {schema ? (
-              deps.length > 0 && <Section title="Depends on each other">{deps.map(card)}</Section>
-            ) : (
-              <>
-                <Section title="Assumed" empty="Nothing is assumed.">
-                  {deps.filter((d) => d.state === "assumed").map(card)}
-                </Section>
-                {deps.some((d) => d.state === "confirmed") && (
-                  <Section title="Confirmed">{deps.filter((d) => d.state === "confirmed").map(card)}</Section>
-                )}
-              </>
-            )}
-            {dismissed.length > 0 && <Section title="Dismissed">{dismissed.map(card)}</Section>}
-          </div>
-        </aside>
+            <div className="px-4 py-3" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+              {schema && <SchemaDetail topo={topo} schema={schema} name={name} onSelect={select} />}
+              {schema ? (
+                deps.length > 0 && <Section title="Depends on each other">{deps.map(card)}</Section>
+              ) : (
+                <>
+                  <Section title="Assumed" empty="Nothing is assumed.">
+                    {deps.filter((d) => d.state === "assumed").map(card)}
+                  </Section>
+                  {deps.some((d) => d.state === "confirmed") && (
+                    <Section title="Confirmed">{deps.filter((d) => d.state === "confirmed").map(card)}</Section>
+                  )}
+                </>
+              )}
+              {dismissed.length > 0 && <Section title="Dismissed">{dismissed.map(card)}</Section>}
+            </div>
+          </aside>
+        )}
       </div>
     </div>
   );

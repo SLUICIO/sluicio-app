@@ -7,15 +7,7 @@
 // inspector would otherwise answer every click with a 404.
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { api } from "../api/client";
-import type {
-  FlowResponse,
-  IntegrationDetail,
-  ServiceDetailResponse,
-  ServiceStatus,
-  ServiceWidgetsResponse,
-  WidgetResult,
-} from "../api/types";
+import type { FlowResponse, IntegrationDetail, ServiceStatus } from "../api/types";
 import type { traceStatesByService } from "../lib/traceNodeVisual";
 import { flowOrder } from "./IntegrationFlow";
 import IntegrationSchemas from "./IntegrationSchemas";
@@ -37,10 +29,9 @@ interface Props {
 }
 
 export default function ServiceFlowPanel({ detail, flow, window, onShowHistorical, selected, onSelect, traceStates, children }: Props) {
-  const [serviceDetail, setServiceDetail] = useState<ServiceDetailResponse | null>(null);
-  const [serviceWidgets, setServiceWidgets] = useState<WidgetResult[]>([]);
-  const [serviceLoading, setServiceLoading] = useState(false);
-  const [serviceError, setServiceError] = useState<string | null>(null);
+  // Covers the app, details included. Only classes change, so the graph and
+  // the selection stay as they were.
+  const [full, setFull] = useState(false);
 
   // Preselect the highest-error service so the inspector opens with
   // something useful on first load.
@@ -60,47 +51,34 @@ export default function ServiceFlowPanel({ detail, flow, window, onShowHistorica
     return m;
   }, [detail]);
 
-  // Fetch detail + widgets for the selected service.
+  // Esc leaves the full view, unless it is meant for a drawer opened on top.
+  // Listened for on the way down, while the drawer is still there to be seen.
   useEffect(() => {
-    if (!selected) {
-      setServiceDetail(null);
-      setServiceWidgets([]);
-      return;
-    }
-    let cancelled = false;
-    setServiceLoading(true);
-    setServiceError(null);
-    Promise.all([
-      api.serviceDetail(selected, window).catch((e) => {
-        if (!cancelled) setServiceError(String(e.message ?? e));
-        return null;
-      }),
-      api
-        .serviceWidgets(selected, window)
-        // Integration drawer flattens widgets from every facet into a
-        // single list: the drawer is a quick peek, not the full
-        // per-facet dashboard you get on /services/{name}.
-        .then((r: ServiceWidgetsResponse) => r.facets.flatMap((f) => f.widgets))
-        .catch(() => []),
-    ])
-      .then(([detail, widgets]) => {
-        if (cancelled) return;
-        setServiceDetail(detail);
-        setServiceWidgets(widgets);
-      })
-      .finally(() => {
-        if (!cancelled) setServiceLoading(false);
-      });
-    return () => {
-      cancelled = true;
+    if (!full) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !document.querySelector(".edit-drawer-root")) setFull(false);
     };
-  }, [selected, window]);
+    document.addEventListener("keydown", onKey, true);
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", onKey, true);
+      document.body.style.overflow = overflow;
+    };
+  }, [full]);
 
   const member = (detail.services ?? []).find((s) => s.service_name === selected);
 
   return (
-    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_360px]">
-      <div className="flex min-w-0 flex-col gap-4">
+    <div
+      className={
+        full
+          ? "fixed inset-0 z-[900] grid grid-cols-[minmax(0,1fr)_360px] grid-rows-[minmax(0,1fr)] gap-4 p-4"
+          : "grid grid-cols-1 gap-4 lg:grid-cols-[1fr_360px]"
+      }
+      style={full ? { background: "var(--bg)" } : undefined}
+    >
+      <div className={`flex min-w-0 flex-col gap-4 ${full ? "min-h-0" : ""}`}>
         <ServiceFlowCard
           flow={flow}
           onShowHistorical={onShowHistorical}
@@ -108,20 +86,22 @@ export default function ServiceFlowPanel({ detail, flow, window, onShowHistorica
           onSelect={(n) => onSelect(n || null)}
           statusByService={statusByService}
           traceStates={traceStates}
+          full={full}
+          onFull={setFull}
         >
           {children}
         </ServiceFlowCard>
-        {flow?.service_schemas && (
+        {!full && flow?.service_schemas && (
           <IntegrationSchemas services={flowOrder(flow.nodes, flow.edges)} schemas={flow.service_schemas} />
         )}
       </div>
-      <aside className="lg:sticky lg:top-20" style={{ alignSelf: "start", minHeight: 360 }}>
+      <aside
+        className={full ? "min-h-0" : "lg:sticky lg:top-20"}
+        style={full ? undefined : { alignSelf: "start", minHeight: 360 }}
+      >
         <ServiceInspector
           serviceName={selected}
-          detail={serviceDetail}
-          widgets={serviceWidgets}
-          loading={serviceLoading}
-          error={serviceError}
+          window={window}
           // The member row is already scoped to this integration's slice by
           // the API, so the inspector can contrast it with the service-wide
           // figures.

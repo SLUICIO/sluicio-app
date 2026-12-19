@@ -1,14 +1,9 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 //
-// ServiceInspector — right-rail panel for the Integration detail
-// "Graph + inspector" (variant B) layout. Renders the currently
-// selected service's stats, throughput sparkline, recent errors,
-// and a compact config snippet.
-//
-// Data: api.serviceDetail(name, window) + api.serviceWidgets(name,
-// window) when available. The wireframe lists "in / out / success /
-// p95 / errors 24h" which map to ServiceStats fields; throughput
-// uses the existing throughput widget when present.
+// ServiceInspector: the quick look at one service beside a graph, before
+// going to its page. Its stats, why it is unhealthy, throughput, recent
+// errors and integrations. It reads them itself, so every graph with
+// services on it (an integration's flow, the topology) shows the same.
 
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
@@ -19,6 +14,7 @@ import type {
   AlertRule,
   ServiceDetailResponse,
   ServiceStatus,
+  ServiceWidgetsResponse,
   SpanSummary,
   TimePointData,
   WidgetResult,
@@ -28,34 +24,53 @@ import { alertCondition, alertSignalLabel } from "../lib/alertRule";
 
 interface Props {
   serviceName: string | null;
-  detail: ServiceDetailResponse | null;
-  widgets: WidgetResult[];
-  loading: boolean;
-  error: string | null;
+  window: string;
   // This service's slice of the integration being viewed, when the
   // integration narrows by attribute (one Node-RED runtime emits every
   // flow; an integration is one flow of it).
   //
-  // `detail` is the SERVICE endpoint and always reports the service's
-  // whole life — which is genuinely useful here ("this service is sick,
+  // What is read here is the SERVICE endpoint, which always reports the
+  // service's whole life: that is genuinely useful here ("this service is sick,
   // though not for this integration") but reads as a contradiction when
   // the surrounding page is talking about the integration. So the slice
   // leads and the service-wide figures follow under their own heading,
   // rather than one silently standing in for the other.
   //
-  // Omitted on the service page itself, where there is no narrower
-  // scope to contrast with.
+  // Omitted where there is no narrower scope to contrast with, as in the
+  // topology.
   scope?: { traceCount: number; errorTraceCount: number; label: string };
 }
 
-export default function ServiceInspector({
-  serviceName,
-  detail,
-  widgets,
-  loading,
-  error,
-  scope,
-}: Props) {
+export default function ServiceInspector({ serviceName, window, scope }: Props) {
+  const [read, setRead] = useState<ServiceDetailResponse | null>(null);
+  const [widgets, setWidgets] = useState<WidgetResult[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!serviceName) return;
+    let cancelled = false;
+    setError(null);
+    Promise.all([
+      api.serviceDetail(serviceName, window),
+      api
+        .serviceWidgets(serviceName, window)
+        // Widgets from every facet in a single list: this is a quick look,
+        // not the full per-facet dashboard of /services/{name}.
+        .then((r: ServiceWidgetsResponse) => r.facets.flatMap((f) => f.widgets))
+        .catch(() => []),
+    ])
+      .then(([d, w]) => {
+        if (cancelled) return;
+        setRead(d);
+        setWidgets(w);
+      })
+      .catch((e) => !cancelled && setError(String((e as Error).message ?? e)));
+    return () => {
+      cancelled = true;
+    };
+  }, [serviceName, window]);
+  // Never one service's figures under another's name while the next loads.
+  const detail = read?.service_name === serviceName ? read : null;
+
   // The service's currently-failing health checks (firing rules bound to
   // it), so an unhealthy service explains *why* — not just "0 errors".
   const [failingChecks, setFailingChecks] = useState<{ rule: AlertRule; inst: AlertInstance }[]>([]);
@@ -90,7 +105,7 @@ export default function ServiceInspector({
         className="flex h-full items-center justify-center rounded-lg border border-dashed p-6 text-sm text-muted"
         style={{ borderColor: "var(--border)" }}
       >
-        Click a service in the flow to inspect.
+        Click a service to inspect.
       </div>
     );
   }
@@ -100,7 +115,7 @@ export default function ServiceInspector({
     detail?.recent_spans.filter((s) => s.status_code === "Error").slice(0, 5) ?? [];
   const throughputWidget = widgets.find((w) => w.kind === "throughput");
   const throughputSeries =
-    throughputWidget && Array.isArray(throughputWidget.data)
+    detail && throughputWidget && Array.isArray(throughputWidget.data)
       ? (throughputWidget.data as TimePointData[]).map((p) => p.value)
       : undefined;
 
@@ -129,6 +144,7 @@ export default function ServiceInspector({
           <Link
             to={`/services/${encodeURIComponent(serviceName)}`}
             className="text-xl font-semibold hover:underline"
+            style={{ overflowWrap: "anywhere" }}
           >
             {serviceName}
           </Link>
@@ -137,10 +153,13 @@ export default function ServiceInspector({
         {detail?.service_namespace && (
           <div className="font-mono text-xs text-muted">{detail.service_namespace}</div>
         )}
+        <Link className="btn btn--sm" style={{ marginTop: 10 }} to={`/services/${encodeURIComponent(serviceName)}`}>
+          Open service →
+        </Link>
       </div>
 
       {error && <div className="alert alert--error">{error}</div>}
-      {loading && !detail && <div className="text-sm text-muted">Loading…</div>}
+      {!error && !detail && <div className="text-sm text-muted">Loading…</div>}
 
       {/* Why unhealthy — the failing health checks. Health is check-driven
           only, so this lists the firing checks (a metric/log/trace check can
@@ -256,12 +275,6 @@ export default function ServiceInspector({
                     {formatNumber(otherTraces)} traces and {formatNumber(otherErrors)} errors belong
                     to other integrations using {serviceName}.
                   </div>
-                  <Link
-                    to={`/services/${encodeURIComponent(serviceName)}`}
-                    className="mt-1 inline-block underline-offset-2 hover:underline"
-                  >
-                    View the service →
-                  </Link>
                 </div>
               </>
             );

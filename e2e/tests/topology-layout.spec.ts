@@ -47,4 +47,12 @@ test("a long panel scrolls by itself beside the schema topology", async ({ page 
   await expect(last).not.toBeInViewport();
   await last.scrollIntoViewIfNeeded();
   await expect(last).toBeInViewport();
+
+  // A service opens in the panel; a click beside the graph's boxes closes it.
+  await page.getByRole("button", { name: "fit view" }).click();
+  await page.locator(".react-flow__node").filter({ hasText: "sender-3" }).first().click();
+  await expect(page.getByRole("complementary", { name: "sender-3" }).getByRole("link", { name: "Open service" })).toBeVisible();
+  await expect(page).toHaveURL(/service=sender-3/);
+  await page.locator(".react-flow__pane").click({ position: { x: 5, y: 5 } });
+  await expect(panel).toBeVisible();
 });

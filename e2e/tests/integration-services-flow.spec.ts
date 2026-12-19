@@ -55,7 +55,38 @@ test("the Services tab draws the flow under the list", async ({ page, request })
         await expect(details).toContainText(service);
       }
       await expect(page).toHaveURL(new RegExp(`/integrations/${id}`));
+
+      // Full screen: the flow and the details over the whole window, with the
+      // same service selected. Esc goes back.
+      const canvas = page.locator(".react-flow");
+      const before = (await canvas.boundingBox())!;
+      await page.getByRole("button", { name: "Full screen" }).click();
+      await expect.poll(async () => (await canvas.boundingBox())!.height).toBeGreaterThan(before.height + 100);
+      await expect(details).toContainText(shop);
+      await expect(details).toBeInViewport();
+      await expect(page.locator(".react-flow__node").first()).toBeInViewport();
+      await page.keyboard.press("Escape");
+      await expect.poll(async () => (await canvas.boundingBox())!.height).toBe(before.height);
     }
+
+    // In the topology a click opens the same details first, and they lead to
+    // the service's page. Back returns to the same picture.
+    await page.goto("/topology?range=1h");
+    await page.locator(".react-flow__node").filter({ hasText: erp }).click();
+    await expect(details).toContainText(erp);
+    await expect(page).toHaveURL(/\/topology/);
+    await details.getByRole("link", { name: "Open service" }).click();
+    await expect(page).toHaveURL(new RegExp(`/services/${erp}`));
+    await page.goBack();
+    await expect(details).toContainText(erp);
+
+    // Also where services stand under an integration.
+    await page.getByRole("tab", { name: "Integrations" }).click();
+    await expect(details).toHaveCount(0);
+    const node = page.locator(".react-flow__node");
+    await node.filter({ hasText: `Flow ${run}` }).getByRole("button", { name: "Expand" }).click();
+    await node.getByText(shop, { exact: true }).click();
+    await expect(details).toContainText(shop);
   } finally {
     await page.request.delete(`/api/v1/integrations/${id}`);
   }

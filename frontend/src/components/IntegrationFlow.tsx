@@ -12,7 +12,7 @@
 // health checks is firing, with an "unhealthy" badge. Raw trace errors don't
 // colour nodes or edges — they're visible on the Errors page, not here.
 
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactFlow, {
   Background,
   BackgroundVariant,
@@ -64,6 +64,9 @@ interface Props {
   // instead of the service's aggregate health: the two answer different
   // questions, and showing both at once on one box reads as neither.
   traceStates?: Record<string, TraceNodeState>;
+  // Fit the graph to its box again when this changes: the box got another
+  // size because somebody asked for it.
+  fitKey?: unknown;
 }
 
 export const NODE_W = 180;
@@ -569,6 +572,7 @@ function Inner({
   maps,
   statusByService,
   traceStates,
+  fitKey,
 }: Props) {
   const rf = useReactFlow();
 
@@ -784,6 +788,14 @@ function Inner({
     const t = window.setTimeout(() => rf.fitView({ padding: 0.15, maxZoom: 1.05 }), 0);
     return () => window.clearTimeout(t);
   }, [rf, rawNodes.length, rawEdges.length]);
+  // After React Flow has measured its new box, which it does a frame later.
+  const fitted = useRef(fitKey);
+  useEffect(() => {
+    if (fitted.current === fitKey) return;
+    fitted.current = fitKey;
+    const t = window.setTimeout(() => rf.fitView({ padding: 0.15, maxZoom: 1.05 }), 60);
+    return () => window.clearTimeout(t);
+  }, [rf, fitKey]);
 
   return (
     <ReactFlow
