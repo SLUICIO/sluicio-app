@@ -38,7 +38,7 @@ import type {
 import { formatDateTime, formatNumber, formatRelative } from "../lib/format";
 import { LOOP_OFFSET, placeLabels, routeAround, routeKey } from "../lib/flowRoute";
 import { DIRECTION_VERB, crossing, schemaLabel } from "../lib/schemaLinks";
-import { shortName } from "../lib/shortName";
+import { shortName, shortNames } from "../lib/shortName";
 import { traceNodeVisual } from "../lib/traceNodeVisual";
 import CellMore from "./CellMore";
 import { edgeTypes, labelsOnTop } from "./RoutedEdge";
@@ -383,7 +383,7 @@ export function edgeDash(e: FlowEdge): string | undefined {
 // sends what the other receives, and then the call count; a remembered
 // call has no count in the window, so it says when it was last made
 // instead, as briefly as the dotted line allows (edgeTitle has the rest).
-export function edgeLabel(e: FlowEdge, mapName?: string, schemas: string[] = []): string | undefined {
+export function edgeLabel(e: FlowEdge, mapName?: string, schemas: string[] = [], cut: Cut = cutAlone): string | undefined {
   if (mapName) return `⇄ ${mapName}`;
   if (e.kind === "confirmed") return "Confirmed";
   const schema = schemas.length > 0 ? cut(schemas[0]) + (schemas.length > 1 ? ` +${schemas.length - 1}` : "") : undefined;
@@ -400,7 +400,7 @@ const MORE_BUTTON = 22;
 
 // EdgeSchemas is edgeLabel with the schemas to open. Only the name: a
 // version before the count reads as a count too, so it is in the tooltip.
-function EdgeSchemas({ edge, schemas }: { edge: FlowEdge; schemas: FlowSchemaRef[] }) {
+function EdgeSchemas({ edge, schemas, cut }: { edge: FlowEdge; schemas: FlowSchemaRef[]; cut: Cut }) {
   const traffic = edgeTraffic(edge);
   const title = edgeTitle(edge, schemas.map(schemaLabel));
   const [first] = schemas;
@@ -416,7 +416,10 @@ function EdgeSchemas({ edge, schemas }: { edge: FlowEdge; schemas: FlowSchemaRef
 }
 
 // A long type name would push the two services a screen apart.
-const cut = (name: string) => shortName(name, (s) => s.length <= 28);
+const fitsOnLine = (s: string) => s.length <= 28;
+type Cut = (name: string) => string;
+const cutAlone: Cut = (name) => shortName(name, fitsOnLine);
+const among = (names: Map<string, string>): Cut => (name) => names.get(name) ?? cutAlone(name);
 
 // edgeTitle is the tooltip of a remembered hop's label: the time it was
 // last seen in full, and why the line is dotted. For a confirmed
@@ -638,6 +641,13 @@ function Inner({
     [serviceSchemas],
   );
 
+  // Cut with the other names in the flow in view, so no two read the same.
+  const schemaNames = useMemo(
+    () => [...new Set(Object.values(serviceSchemas ?? {}).flatMap((list) => list.map((s) => s.name)))],
+    [serviceSchemas],
+  );
+  const cut = useMemo(() => among(shortNames(schemaNames, fitsOnLine)), [schemaNames]);
+
   // Labels are measured in their own font, again once the web font has
   // loaded, so the columns open exactly as wide as the labels need.
   const { positions, routes, places } = useMemo(() => {
@@ -646,7 +656,7 @@ function Inner({
     const labelWidth = (e: FlowEdge) => {
       const mapName = mapForEdge.get(`${e.source}|${e.target}`);
       const schemas = crossingOn(e);
-      const text = edgeLabel(e, mapName, schemas.map((s) => s.name));
+      const text = edgeLabel(e, mapName, schemas.map((s) => s.name), cut);
       if (!text) return 0;
       const measure = mapName ? bold : regular;
       return (measure ? measure(text) : text.length * EDGE_LABEL_PX * 0.6) + (schemas.length > 1 && !mapName ? MORE_BUTTON : 0);
@@ -656,17 +666,17 @@ function Inner({
     const routes = routeAround(positions, lines, NODE_W, nodeH);
     return { positions, routes, places: placeLabels(positions, lines, routes, NODE_W, nodeH) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rawNodes, rawEdges, nodeH, mapForEdge, crossingOn, fontsReady]);
+  }, [rawNodes, rawEdges, nodeH, mapForEdge, crossingOn, cut, fontsReady]);
 
   const short = useMemo(() => {
     const name = canvasMeasure();
     const chip = canvasMeasure("400 10px") ?? ((s: string) => s.length * 6);
     return {
-      name: (s: string) => nodeName(s, name),
-      schema: (s: FlowSchemaRef) => shortName(s.name, (x) => chip(x) <= CHIP_NAME_WIDTH),
+      names: nodeNames(rawNodes.map((n) => n.service_name), name),
+      schemas: shortNames(schemaNames, (s) => chip(s) <= CHIP_NAME_WIDTH),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fontsReady]);
+  }, [rawNodes, schemaNames, fontsReady]);
 
   const nodes: Node<ServiceNodeData>[] = useMemo(
     () =>
@@ -678,8 +688,8 @@ function Inner({
           position: p,
           data: {
             label: n.service_name,
-            shortLabel: short.name(n.service_name),
-            shortSchemas: (serviceSchemas?.[n.service_name] ?? []).slice(0, MAX_SCHEMA_LINES).map(short.schema),
+            shortLabel: short.names.get(n.service_name) ?? n.service_name,
+            shortSchemas: (serviceSchemas?.[n.service_name] ?? []).slice(0, MAX_SCHEMA_LINES).map((s) => short.schemas.get(s.name) ?? s.name),
             errors: n.error_trace_count,
             traces: n.trace_count,
             status: statusByService?.[n.service_name],
@@ -703,10 +713,10 @@ function Inner({
         rawEdges.flatMap((e): [string, ReactNode][] => {
           const schemas = crossingOn(e);
           if (schemas.length === 0 || e.kind === "confirmed" || mapForEdge.has(`${e.source}|${e.target}`)) return [];
-          return [[routeKey(e), <EdgeSchemas key={routeKey(e)} edge={e} schemas={schemas} />]];
+          return [[routeKey(e), <EdgeSchemas key={routeKey(e)} edge={e} schemas={schemas} cut={cut} />]];
         }),
       ),
-    [rawEdges, crossingOn, mapForEdge],
+    [rawEdges, crossingOn, mapForEdge, cut],
   );
 
   const edges: Edge[] = useMemo(
@@ -734,7 +744,7 @@ function Inner({
           ...(back ? { pathOptions: { offset: LOOP_OFFSET } } : {}),
           animated: isPath,
           label: labelWithTitle(
-            edgeLabel(e, mapName, schemas.map((s) => s.name)),
+            edgeLabel(e, mapName, schemas.map((s) => s.name), cut),
             mapName ? undefined : edgeTitle(e, schemas.map(schemaLabel)),
           ),
           labelStyle: {
@@ -766,7 +776,7 @@ function Inner({
           },
         };
       }), places, schemaLabels),
-    [rawEdges, highlightEdges, mapForEdge, crossingOn, positions, routes, places, schemaLabels],
+    [rawEdges, highlightEdges, mapForEdge, crossingOn, positions, routes, places, schemaLabels, cut],
   );
 
   // Auto-fit whenever the data shape changes.
@@ -843,10 +853,12 @@ const NAME_WIDTH = NODE_W - 2 * 12 - 2 * 2;
 // border, and the word In or Out.
 const CHIP_NAME_WIDTH = NAME_WIDTH - 2 * 5 - 2 * 1 - 3 - 19;
 
-/** A name as its node shows it, in as many lines as a name may take. The
+/** Names as their nodes show them, in as many lines as a name may take. The
  *  word joiner keeps the browser from starting a new line after the dots. */
-export const nodeName = (name: string, measure: (s: string) => number = estimateWidth, width = NAME_WIDTH): string =>
-  shortName(name, (s) => linesOf(s, measure, width) <= MAX_NAME_LINES).replace("…", "…\u2060");
+export function nodeNames(names: string[], measure: (s: string) => number = estimateWidth, width = NAME_WIDTH): Map<string, string> {
+  const short = shortNames(names, (s) => linesOf(s, measure, width) <= MAX_NAME_LINES);
+  return new Map([...short].map(([name, s]) => [name, s.replace(/…(?=.)/g, "…\u2060")]));
+}
 
 function linesOf(name: string, measure: (s: string) => number, width: number): number {
   if (!name) return 1;

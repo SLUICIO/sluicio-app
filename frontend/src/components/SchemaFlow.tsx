@@ -32,7 +32,7 @@ import {
   labelWithTitle,
   layout,
   maxNameLines,
-  nodeName,
+  nodeNames,
 } from "./IntegrationFlow";
 import { edgeTypes, labelsOnTop } from "./RoutedEdge";
 
@@ -129,10 +129,7 @@ interface Props {
 function Inner({ graph, selected, onSelect }: Props) {
   const rf = useReactFlow();
   const lines = useMemo(() => maxNameLines(graph.nodes.map((n) => n.label), canvasMeasure(), NAME_WIDTH), [graph]);
-  const names = useMemo(() => {
-    const measure = canvasMeasure();
-    return new Map(graph.nodes.map((n) => [n.id, nodeName(n.label, measure, NAME_WIDTH)]));
-  }, [graph]);
+  const names = useMemo(() => nodeNames(graph.nodes.map((n) => n.label), canvasMeasure(), NAME_WIDTH), [graph]);
   const height = NODE_H - 18 + (lines - 1) * NAME_LINE_H;
 
   const { positions, routes, places } = useMemo(() => {
@@ -179,7 +176,7 @@ function Inner({ graph, selected, onSelect }: Props) {
     id: n.id,
     type: "box",
     position: positions.get(n.id) ?? { x: 0, y: 0 },
-    data: { ...n, shortLabel: names.get(n.id) ?? n.label, height, lines, selected: n.id === selected, dimmed: about !== null && !about.has(n.id) },
+    data: { ...n, shortLabel: names.get(n.label) ?? n.label, height, lines, selected: n.id === selected, dimmed: about !== null && !about.has(n.id) },
     draggable: false,
   }));
   const dimmedEdge = (e: { source: string; target: string }) => about !== null && !(about.has(e.source) && about.has(e.target));
