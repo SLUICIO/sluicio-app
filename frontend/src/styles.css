@@ -2262,6 +2262,14 @@ input[type="checkbox"][aria-invalid="true"] { outline: 2px solid var(--err); out
    Prism's tokens in the app's own colours, so they can be read in both
    themes (Prism's default theme is for a light page only). */
 .syntax { color: var(--ink); tab-size: 2; }
+/* One text size for the code and its line numbers, or the two drift apart
+   down the page. The numbers stay put while a long line scrolls under them. */
+.syntax code { font-size: inherit; }
+.syntax__lines {
+  position: sticky; left: 0; flex: none; padding: 0 10px 0 12px; margin-right: 12px;
+  text-align: right; white-space: pre; color: var(--muted); background: var(--surface-3);
+  border-right: 1px solid var(--border); user-select: none; -webkit-user-select: none;
+}
 .syntax .token.property,
 .syntax .token.tag,
 .syntax .token.keyword,

@@ -9,7 +9,7 @@ import SyntaxView, { languageOf } from "./SyntaxView";
 
 const tokens = (format: string, content: string) => {
   const { container, unmount } = render(<SyntaxView format={format} content={content} />);
-  const found = { text: container.textContent, kinds: [...container.querySelectorAll(".token")].map((t) => t.className) };
+  const found = { text: container.querySelector("code")?.textContent, kinds: [...container.querySelectorAll(".token")].map((t) => t.className) };
   unmount();
   return found;
 };
@@ -38,5 +38,18 @@ describe("SyntaxView", () => {
     expect(languageOf("openapi", "openapi: 3.1.0")).toBe("yaml");
     expect(languageOf("other", "{ not json }")).toBe("none");
     expect(tokens("other", "<b>").text).toBe("<b>");
+  });
+
+  it("numbers the lines beside the code, so copying the code leaves them out", () => {
+    const lines = (content: string) => {
+      const { container, unmount } = render(<SyntaxView format="json" content={content} />);
+      const got = container.querySelector(".syntax__lines")?.textContent;
+      unmount();
+      return got;
+    };
+    expect(lines('{\n  "a": 1\n}')).toBe("1\n2\n3");
+    expect(lines('{\n  "a": 1\n}\n')).toBe("1\n2\n3");
+    expect(lines("{}")).toBe("1");
+    expect(tokens("xml", "<!-- a\nb -->\n<a/>").text).toBe("<!-- a\nb -->\n<a/>");
   });
 });

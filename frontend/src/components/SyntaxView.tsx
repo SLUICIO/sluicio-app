@@ -66,7 +66,8 @@ interface Props {
   content: string;
   format: string;
   // When set, lines longer than the panel scroll horizontally instead
-  // of wrapping. Defaults to true — code wants to keep its shape.
+  // of wrapping. Defaults to true — code wants to keep its shape. Wrapped
+  // text has no line numbers: a line there is not one row.
   noWrap?: boolean;
   // Optional max height; defaults to 360px.
   maxHeight?: number;
@@ -85,12 +86,16 @@ export default function SyntaxView({ content, format, noWrap = true, maxHeight =
     }
   }, [content, lang]);
 
+  // A last line that only ends the one before it is not a line of its own.
+  const lineCount = content.replace(/\r?\n$/, "").split("\n").length;
+
   return (
     <pre
       className={`syntax language-${lang}`}
       style={{
         margin: 0,
-        padding: 12,
+        padding: noWrap ? "12px 12px 12px 0" : 12,
+        display: noWrap ? "flex" : undefined,
         fontSize: 12.5,
         lineHeight: 1.5,
         background: "var(--surface-3)",
@@ -102,6 +107,13 @@ export default function SyntaxView({ content, format, noWrap = true, maxHeight =
         wordBreak: noWrap ? "normal" : "break-word",
       }}
     >
+      {noWrap && (
+        // Beside the code, not in it: a token (an XML comment) may run over
+        // several lines, and the numbers are not to be copied along.
+        <span className="syntax__lines" aria-hidden="true">
+          {Array.from({ length: lineCount }, (_, i) => i + 1).join("\n")}
+        </span>
+      )}
       <code
         className={`language-${lang}`}
         // Prism's output is safe to inject — it escapes the source before
