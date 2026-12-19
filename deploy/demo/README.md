@@ -79,6 +79,9 @@ echo '0 * * * * root /usr/local/bin/sluicio-demo-reseed >> /var/log/sluicio-rese
   reseed serves the new golden state. No code, no seed scripts to maintain.
 - **Reseed by hand**: `sudo sluicio-demo-reseed` any time (cell-api is
   down for a few seconds; sessions survive — they're part of the snapshot).
+- **Upgrade the demo**: a snapshot from an older release is fine. Each reseed
+  restores it into an empty schema and cell-api migrates it at start. Install
+  `reseed.sh` again when it changed.
 - **Keep telemetry across a reseed**: `KEEP_TELEMETRY=1 sluicio-demo-reseed`
   (config-only reset).
 - Set the demo org's **retention short** (2–3 days) so ClickHouse stays
