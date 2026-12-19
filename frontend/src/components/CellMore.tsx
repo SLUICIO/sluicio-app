@@ -19,10 +19,11 @@ export default function CellMore({ count, title, label, children }: { count: num
       setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    document.addEventListener("mousedown", onDoc);
+    // Caught on the way down: the flow's canvas keeps the press to itself.
+    document.addEventListener("mousedown", onDoc, true);
     document.addEventListener("keydown", onKey);
     return () => {
-      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("mousedown", onDoc, true);
       document.removeEventListener("keydown", onKey);
     };
   }, [open]);
@@ -44,9 +45,13 @@ export default function CellMore({ count, title, label, children }: { count: num
       setPos({ top: below < height + 16 ? Math.max(8, r.top - height - 6) : r.bottom + 6, left });
     };
     place();
+    // A flow moves under the wheel without scrolling anything.
+    const onWheel = () => requestAnimationFrame(place);
+    window.addEventListener("wheel", onWheel, { capture: true, passive: true });
     window.addEventListener("scroll", place, true);
     window.addEventListener("resize", place);
     return () => {
+      window.removeEventListener("wheel", onWheel, true);
       window.removeEventListener("scroll", place, true);
       window.removeEventListener("resize", place);
     };
@@ -88,6 +93,7 @@ export default function CellMore({ count, title, label, children }: { count: num
               borderRadius: 8,
               boxShadow: "0 10px 24px rgba(0,0,0,0.14)",
               padding: 8,
+              fontSize: 12,
             }}
           >
             {typeof children === "function" ? children(() => setOpen(false)) : children}

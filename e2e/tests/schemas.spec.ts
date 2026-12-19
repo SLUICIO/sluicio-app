@@ -215,6 +215,18 @@ test("a message says which schemas it carried", async ({ page, request, browser 
       .poll(async () => JSON.stringify((await (await api.get(`/api/v1/integrations/${integration}?range=1h`)).json()).service_schemas ?? {}), { timeout: 90_000 })
       .toContain(booked);
 
+    // In the service flow the name opens the schema from the line and from
+    // the box, and neither selects the service behind it.
+    await page.goto(`/integrations/${integration}?range=1h`);
+    const flow = page.locator(".react-flow");
+    await flow.locator(".react-flow__edgelabel-renderer").getByRole("button", { name: placed }).click({ timeout: 30_000 });
+    await expect(page.getByRole("dialog", { name: placed })).toContainText("Nobody has added its content yet");
+    await page.keyboard.press("Escape");
+    await flow.getByTitle(`Open the outgoing schema ${booked}`).click();
+    await expect(page.getByRole("dialog", { name: booked })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: booked })).toHaveCount(0);
+
     await page.goto(`/integrations/${integration}/messages`);
     const rowOf = (trace: string) => page.locator("[class*=cursor-pointer]").filter({ hasText: trace.slice(0, 16) });
     const name = rowOf(one).getByRole("button", { name: placed });

@@ -163,7 +163,7 @@ describe("schemas in the flow", () => {
   const hop: FlowEdge = { source: "shop", target: "warehouse", call_count: 12, error_count: 0 };
 
   it("names what crosses a hop before the count", () => {
-    expect(edgeLabel(hop, undefined, ["OrderPlaced 1.0"])).toBe("OrderPlaced 1.0 · 12");
+    expect(edgeLabel(hop, undefined, ["OrderPlaced"])).toBe("OrderPlaced · 12");
     expect(edgeLabel({ ...hop, call_count: 1 }, undefined, ["OrderPlaced"])).toBe("OrderPlaced");
     expect(edgeLabel(hop, undefined, ["A", "B", "C"])).toBe("A +2 · 12");
     expect(edgeLabel(hop, "orders-to-erp", ["OrderPlaced"])).toBe("⇄ orders-to-erp");

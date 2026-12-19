@@ -37,9 +37,11 @@ import type {
 } from "../api/types";
 import { formatDateTime, formatNumber, formatRelative } from "../lib/format";
 import { LOOP_OFFSET, placeLabels, routeAround, routeKey } from "../lib/flowRoute";
-import { crossing, schemaLabel } from "../lib/schemaLinks";
+import { DIRECTION_VERB, crossing, schemaLabel } from "../lib/schemaLinks";
 import { traceNodeVisual } from "../lib/traceNodeVisual";
+import CellMore from "./CellMore";
 import { edgeTypes, labelsOnTop } from "./RoutedEdge";
+import SchemaLink from "./SchemaLink";
 
 interface Props {
   nodes: FlowNode[];
@@ -106,7 +108,7 @@ interface ServiceNodeData {
 // SchemaChip: one schema pill on a service node, with its direction in
 // words: an arrow alone left the reader to work out whose point of view it
 // took. A muted dot is a schema the service handles without the span
-// saying which.
+// saying which. It opens the schema; the rest of the box selects the service.
 function SchemaChip({ s }: { s: FlowSchemaRef }) {
   const look = {
     in: { word: "incoming", mark: "In", color: "var(--primary-ink)" },
@@ -114,31 +116,60 @@ function SchemaChip({ s }: { s: FlowSchemaRef }) {
     handles: { word: "handled", mark: "•", color: "var(--muted)" },
   }[s.direction];
   return (
-    <span
-      title={`${look.word} schema: ${s.name}${s.observed ? " (seen in telemetry)" : ""}`}
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        gap: 3,
-        maxWidth: "100%",
-        padding: "1px 5px",
-        borderRadius: 4,
-        fontSize: 10,
-        lineHeight: 1.5,
-        border: "1px solid var(--border)",
-        background: "var(--surface-3)",
-        color: "var(--ink-2)",
-      }}
+    <SchemaLink
+      schema={{ id: s.schema_id, name: s.name, version: s.version }}
+      title={`Open the ${look.word} schema ${schemaLabel(s)}${s.observed ? " (seen in telemetry)" : ""}`}
+      className="group flex nodrag nopan nokey"
     >
-      <span style={{ color: look.color, fontWeight: 600 }}>
-        {look.mark}
-      </span>
       <span
-        style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+        className="border-border group-hover:border-border-strong"
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 3,
+          maxWidth: "100%",
+          padding: "1px 5px",
+          borderRadius: 4,
+          fontSize: 10,
+          lineHeight: 1.5,
+          borderWidth: 1,
+          borderStyle: "solid",
+          background: "var(--surface-3)",
+          color: "var(--ink-2)",
+        }}
       >
-        {s.name}
+        <span style={{ color: look.color, fontWeight: 600 }}>
+          {look.mark}
+        </span>
+        <span
+          className="group-hover:underline"
+          style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+        >
+          {s.name}
+        </span>
       </span>
-    </span>
+    </SchemaLink>
+  );
+}
+
+// MoreSchemas is the "+N" where there is no room to name them all: every
+// one of them, each opening.
+function MoreSchemas({ schemas, count, label, withDirection }: { schemas: FlowSchemaRef[]; count: number; label: string; withDirection?: boolean }) {
+  return (
+    <CellMore count={count} title={`${count} more schema${count === 1 ? "" : "s"}`} label={label}>
+      {(close) => (
+        <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 6 }}>
+          {schemas.map((s) => (
+            <li key={`${s.schema_id}-${s.direction}`} style={{ padding: "4px 6px", borderRadius: 6 }} className="hover:bg-surface-3">
+              <SchemaLink schema={{ id: s.schema_id, name: s.name, version: s.version }} className="block truncate text-xs" onOpen={close}>
+                {schemaLabel(s)}
+              </SchemaLink>
+              {withDirection && <div className="truncate text-xs text-muted">{DIRECTION_VERB[s.direction]}</div>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </CellMore>
   );
 }
 
@@ -281,8 +312,8 @@ function ServiceNode({ data, selected }: NodeProps<ServiceNodeData>) {
             <SchemaChip key={`${s.schema_id}-${s.direction}`} s={s} />
           ))}
           {schemas.length > MAX_SCHEMA_LINES && (
-            <span style={{ fontSize: 10, color: "var(--muted)" }}>
-              +{schemas.length - schemaChips(schemas.length)} more
+            <span className="nodrag nopan nokey" style={{ lineHeight: 1 }}>
+              <MoreSchemas schemas={schemas} count={schemas.length - schemaChips(schemas.length)} label={`Schemas of ${data.label}`} withDirection />
             </span>
           )}
         </div>
@@ -352,14 +383,32 @@ export function edgeLabel(e: FlowEdge, mapName?: string, schemas: string[] = [])
   if (mapName) return `⇄ ${mapName}`;
   if (e.kind === "confirmed") return "Confirmed";
   const schema = schemas.length > 0 ? cut(schemas[0]) + (schemas.length > 1 ? ` +${schemas.length - 1}` : "") : undefined;
-  const traffic = e.remembered
-    ? e.last_seen_at
-      ? formatRelative(e.last_seen_at)
-      : undefined
-    : e.call_count > 1
-      ? formatNumber(e.call_count)
-      : undefined;
-  return [schema, traffic].filter(Boolean).join(" · ") || undefined;
+  return [schema, edgeTraffic(e)].filter(Boolean).join(" · ") || undefined;
+}
+
+function edgeTraffic(e: FlowEdge): string | undefined {
+  if (e.remembered) return e.last_seen_at ? formatRelative(e.last_seen_at) : undefined;
+  return e.call_count > 1 ? formatNumber(e.call_count) : undefined;
+}
+
+// What the "+N" button on a line takes beyond its text.
+const MORE_BUTTON = 22;
+
+// EdgeSchemas is edgeLabel with the schemas to open. Only the name: a
+// version before the count reads as a count too, so it is in the tooltip.
+function EdgeSchemas({ edge, schemas }: { edge: FlowEdge; schemas: FlowSchemaRef[] }) {
+  const traffic = edgeTraffic(edge);
+  const title = edgeTitle(edge, schemas.map(schemaLabel));
+  const [first] = schemas;
+  return (
+    <>
+      <SchemaLink schema={{ id: first.schema_id, name: first.name, version: first.version }} title={title}>
+        {cut(first.name)}
+      </SchemaLink>
+      {schemas.length > 1 && <MoreSchemas schemas={schemas} count={schemas.length - 1} label={`Schemas from ${edge.source} to ${edge.target}`} />}
+      {traffic && <span title={title}>· {traffic}</span>}
+    </>
+  );
 }
 
 // A long type name would push the two services a screen apart.
@@ -581,7 +630,7 @@ function Inner({
 
   const crossingOn = useCallback(
     (e: Pick<FlowEdge, "source" | "target">) =>
-      crossing(serviceSchemas ?? {}, e.source, e.target).map(schemaLabel),
+      crossing(serviceSchemas ?? {}, e.source, e.target),
     [serviceSchemas],
   );
 
@@ -592,10 +641,11 @@ function Inner({
     const bold = canvasMeasure(`600 ${EDGE_LABEL_PX}px`);
     const labelWidth = (e: FlowEdge) => {
       const mapName = mapForEdge.get(`${e.source}|${e.target}`);
-      const text = edgeLabel(e, mapName, crossingOn(e));
+      const schemas = crossingOn(e);
+      const text = edgeLabel(e, mapName, schemas.map((s) => s.name));
       if (!text) return 0;
       const measure = mapName ? bold : regular;
-      return measure ? measure(text) : text.length * EDGE_LABEL_PX * 0.6;
+      return (measure ? measure(text) : text.length * EDGE_LABEL_PX * 0.6) + (schemas.length > 1 && !mapName ? MORE_BUTTON : 0);
     };
     const positions = layout(rawNodes, rawEdges, nodeH, labelWidth);
     const lines = rawEdges.map((e) => ({ source: e.source, target: e.target, labelWidth: labelWidth(e) }));
@@ -630,6 +680,19 @@ function Inner({
     [rawNodes, positions, selected, highlightPath, serviceSchemas, nodeH, statusByService, traceStates],
   );
 
+  // The lines whose label names a schema.
+  const schemaLabels = useMemo(
+    () =>
+      new Map(
+        rawEdges.flatMap((e): [string, ReactNode][] => {
+          const schemas = crossingOn(e);
+          if (schemas.length === 0 || e.kind === "confirmed" || mapForEdge.has(`${e.source}|${e.target}`)) return [];
+          return [[routeKey(e), <EdgeSchemas key={routeKey(e)} edge={e} schemas={schemas} />]];
+        }),
+      ),
+    [rawEdges, crossingOn, mapForEdge],
+  );
+
   const edges: Edge[] = useMemo(
     () =>
       labelsOnTop(rawEdges.map((e) => {
@@ -639,6 +702,7 @@ function Inner({
         const key = `${e.source}|${e.target}`;
         const isPath = highlightEdges?.has(key) ?? false;
         const mapName = mapForEdge.get(key);
+        const schemas = crossingOn(e);
         const route = routes.get(routeKey(e));
         const back = !route && isBackEdge(positions, e);
         return {
@@ -653,7 +717,10 @@ function Inner({
           // them.
           ...(back ? { pathOptions: { offset: LOOP_OFFSET } } : {}),
           animated: isPath,
-          label: labelWithTitle(edgeLabel(e, mapName, crossingOn(e)), mapName ? undefined : edgeTitle(e, crossingOn(e))),
+          label: labelWithTitle(
+            edgeLabel(e, mapName, schemas.map((s) => s.name)),
+            mapName ? undefined : edgeTitle(e, schemas.map(schemaLabel)),
+          ),
           labelStyle: {
             fill: mapName ? "var(--primary-ink)" : "var(--muted)",
             fontSize: EDGE_LABEL_PX,
@@ -682,8 +749,8 @@ function Inner({
             height: 14,
           },
         };
-      }), places),
-    [rawEdges, highlightEdges, mapForEdge, crossingOn, positions, routes, places],
+      }), places, schemaLabels),
+    [rawEdges, highlightEdges, mapForEdge, crossingOn, positions, routes, places, schemaLabels],
   );
 
   // Auto-fit whenever the data shape changes.
