@@ -5,15 +5,18 @@
 // Field definitions are org-scoped; values are attached per integration
 // or per service on the respective detail pages.
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
 import { api } from "../api/client";
 import type {
   MetadataField,
   MetadataFieldInput,
   MetadataFieldType,
+  MetaGraphResponse,
 } from "../api/types";
 import { usePageTitle } from "../lib/usePageTitle";
 import { useCurrentUser } from "../lib/useCurrentUser";
+import { fieldUse } from "../lib/metadataUse";
+import { MetadataFieldUseDrawer, MetadataValuesCell } from "../components/MetadataFieldUse";
 import { EditDrawer } from "../components/primitives";
 
 const TYPES: { value: MetadataFieldType; label: string; hint: string }[] = [
@@ -52,6 +55,19 @@ export default function MetadataFieldsPage() {
   // Editor state. null = closed; "new" = creating; otherwise editing an
   // existing field by id.
   const [editing, setEditing] = useState<null | "new" | MetadataField>(null);
+
+  // Which integrations have which value. The fields stand without it, so
+  // nothing is said when it cannot be read.
+  const [graph, setGraph] = useState<MetaGraphResponse | null>(null);
+  const [showing, setShowing] = useState<MetadataField | null>(null);
+  useEffect(() => {
+    api.getMetadataGraph().then(setGraph).catch(() => {});
+  }, []);
+  const uses = useMemo(
+    () => new Map(graph ? fields.map((f) => [f.id, fieldUse(graph, f)] as const) : []),
+    [graph, fields],
+  );
+  const shownUse = showing && uses.get(showing.id);
 
   const refresh = () => {
     setLoading(true);
@@ -132,6 +148,10 @@ export default function MetadataFieldsPage() {
         </EditDrawer>
       )}
 
+      {showing && shownUse && (
+        <MetadataFieldUseDrawer field={showing} use={shownUse} onClose={() => setShowing(null)} />
+      )}
+
       {loading ? (
         <div className="placeholder">Loading…</div>
       ) : fields.length === 0 ? (
@@ -155,6 +175,7 @@ export default function MetadataFieldsPage() {
                 <th>Type</th>
                 <th>Applies to</th>
                 <th>Required</th>
+                <th>Integrations per value</th>
                 <th></th>
               </tr>
             </thead>
@@ -186,6 +207,9 @@ export default function MetadataFieldsPage() {
                       .join(" · ")}
                   </td>
                   <td>{f.required ? "yes" : "—"}</td>
+                  <td>
+                    <MetadataValuesCell field={f} use={uses.get(f.id) ?? null} onOpen={() => setShowing(f)} />
+                  </td>
                   <td className="num">
                     {canWrite && (
                       <button className="btn btn--link" onClick={() => setEditing(f)}>
