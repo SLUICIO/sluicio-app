@@ -4,6 +4,9 @@
 export function formatRelative(iso: string): string {
   const d = new Date(iso);
   const then = d.getTime();
+  // Go's zero time: the API has no answer, e.g. for a service that sent
+  // nothing in the range. Not a date in year 1.
+  if (d.getUTCFullYear() <= 1) return "—";
   const now = Date.now();
   const diffSec = Math.max(0, Math.round((now - then) / 1000));
   if (diffSec < 5) return "just now";

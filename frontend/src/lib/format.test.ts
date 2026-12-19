@@ -28,6 +28,10 @@ describe("statusLabel", () => {
 });
 
 describe("formatRelative", () => {
+  it("has no date for the API's zero time", () => {
+    expect(formatRelative("0001-01-01T00:00:00Z")).toBe("—");
+  });
+
   // Pin "now" so the relative math is deterministic.
   afterEach(() => vi.useRealTimers());
   const now = new Date("2026-06-20T12:00:00.000Z");

@@ -16,9 +16,10 @@ import { useCanOpenServices } from "../lib/useNavigationReach";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import ErrorBreakdown from "../components/ErrorBreakdown";
-import IntegrationFlow, { flowOrder } from "../components/IntegrationFlow";
+import { flowOrder } from "../components/IntegrationFlow";
 import IntegrationSchemas from "../components/IntegrationSchemas";
 import IntegrationServicesGuide from "../components/IntegrationServicesGuide";
+import ServiceFlowCard from "../components/ServiceFlowCard";
 import ServiceInspector from "../components/ServiceInspector";
 import type {
   FlowResponse,
@@ -328,58 +329,15 @@ export default function IntegrationDetailPage() {
                   answer. Their integration's own story — its messages,
                   its errors — is on the tabs beside this one. */}
                 {canOpenServices && (
-                  <section
-                    className="overflow-hidden rounded-lg border bg-surface-2"
-                    style={{ borderColor: "var(--border)" }}
+                  <ServiceFlowCard
+                    flow={flow}
+                    hint="Click a service to inspect."
+                    onShowHistorical={() => setShowHistorical(true)}
+                    selected={selectedService}
+                    onSelect={(n) => setSelectedService(n || null)}
+                    statusByService={statusByService}
+                    traceStates={traceStates}
                   >
-                    <div className="flex items-baseline justify-between border-b border-border px-4 py-3">
-                      <div>
-                        <h2 className="text-base font-semibold flex items-center gap-2">
-                          Service flow
-                          {flow?.historical_available && !flow?.historical && (
-                            <button
-                              type="button"
-                              className="btn btn--link"
-                              style={{ padding: 0, fontSize: 11 }}
-                              title="Nothing flowed between these services in the selected range. Look back over 90 days to draw the shape they usually take — this reads a lot of history, so it is not done automatically."
-                              onClick={() => setShowHistorical(true)}
-                            >
-                              show historical shape
-                            </button>
-                          )}
-                          {flow?.historical && (
-                            <span
-                              className="rounded-full border px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide"
-                              style={{
-                                background: "var(--surface-3)",
-                                color: "var(--ink-2)",
-                                borderColor: "var(--border)",
-                              }}
-                              title="No traces in the selected range — showing services and hops discovered historically."
-                            >
-                              historical
-                            </span>
-                          )}
-                        </h2>
-                        <p className="text-xs text-muted">
-                          {flow?.trace
-                            ? "Showing where one message got to. Node colour is that message's path, not service health."
-                            : flow?.historical
-                              ? "No traces in the selected range — showing services and hops discovered historically."
-                              : "Click a service to inspect. Red borders mean a service is unhealthy (a failing health check)."}
-                        </p>
-                        {!flow?.trace && !flow?.historical && flow?.edges.some((e) => e.remembered) && (
-                          <p className="text-xs text-muted">
-                            Dotted hops are remembered from earlier traffic: nothing crossed them in this range.
-                          </p>
-                        )}
-                      </div>
-                      <div className="text-xs text-muted">
-                        {flow
-                          ? flowSummary(flow)
-                          : ""}
-                      </div>
-                    </div>
                     {flow?.trace && (
                       // The answer, in a sentence, above the picture. The
                       // graph shows it too, but an operator mid-incident
@@ -446,62 +404,7 @@ export default function IntegrationDetailPage() {
                           integration and are not drawn here.
                         </div>
                       )}
-                    <div style={{ height: 360 }}>
-                      {flow ? (
-                        <IntegrationFlow
-                          nodes={flow.nodes}
-                          edges={flow.edges}
-                          selected={selectedService}
-                          onSelect={(n) => setSelectedService(n || null)}
-                          serviceSchemas={flow.service_schemas}
-                          maps={flow.maps}
-                          statusByService={statusByService}
-                          traceStates={traceStates}
-                        />
-                      ) : (
-                        <div className="p-6 text-sm text-muted">
-                          Loading flow…
-                        </div>
-                      )}
-                    </div>
-                    {flow?.maps && flow.maps.length > 0 && (
-                      <div
-                        className="border-t border-border px-4 py-3"
-                        style={{ background: "var(--surface)" }}
-                      >
-                        <div className="text-[10px] uppercase tracking-wide text-muted">
-                          Data shapes · maps
-                        </div>
-                        <div className="mt-1.5 flex flex-wrap gap-1.5">
-                          {flow.maps.map((m) => (
-                            <Link
-                              key={m.id}
-                              to="/maps"
-                              className="rounded border px-2 py-0.5 text-xs hover:bg-surface-elevated"
-                              style={{
-                                borderColor: "var(--border)",
-                                color: "var(--ink-2)",
-                              }}
-                              title={`Map "${m.name}"${
-                                m.from_schema || m.to_schema
-                                  ? `: ${m.from_schema ?? "?"} → ${m.to_schema ?? "?"}`
-                                  : ""
-                              }`}
-                            >
-                              <span className="font-medium">{m.name}</span>
-                              {(m.from_schema || m.to_schema) && (
-                                <span className="text-muted">
-                                  {" "}
-                                  · {m.from_schema ?? "?"} →{" "}
-                                  {m.to_schema ?? "?"}
-                                </span>
-                              )}
-                            </Link>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </section>
+                  </ServiceFlowCard>
                 )}
                 {canOpenServices && flow?.service_schemas && (
                   <IntegrationSchemas services={flowOrder(flow.nodes, flow.edges)} schemas={flow.service_schemas} />
@@ -661,12 +564,4 @@ function deriveStats(data: IntegrationDetail | null): DerivedStats {
     serviceCount: (data.services ?? []).length,
     unhealthy,
   };
-}
-
-// flowSummary counts the hops the range holds apart from the ones only
-// remembered, so "3 hops" never claims traffic the range did not have.
-function flowSummary(flow: FlowResponse): string {
-  const remembered = flow.edges.filter((e) => e.remembered).length;
-  const live = flow.edges.length - remembered;
-  return `${flow.nodes.length} services · ${live} hops` + (remembered ? ` · ${remembered} remembered` : "");
 }
