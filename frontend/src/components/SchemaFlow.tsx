@@ -32,6 +32,7 @@ import {
   labelWithTitle,
   layout,
   maxNameLines,
+  nodeName,
 } from "./IntegrationFlow";
 import { edgeTypes, labelsOnTop } from "./RoutedEdge";
 
@@ -56,7 +57,11 @@ export const EDGE_COLOR: Record<SchemaEdgeState, string> = {
 const CHAIN_GAP = 64;
 const LOOP_ROOM = 24;
 
+// The box less its padding, and the border a selected one gets.
+const NAME_WIDTH = NODE_W - 2 * 14 - 2 * 2;
+
 interface NodeData extends SchemaGraphNode {
+  shortLabel: string;
   selected: boolean;
   dimmed: boolean;
   height: number;
@@ -102,7 +107,7 @@ function FlowBox({ data }: NodeProps<NodeData>) {
           overflow: "hidden",
         }}
       >
-        {data.label}
+        {data.shortLabel}
       </div>
       <Handle id="in" type="target" position={Position.Left} style={handle} />
       <Handle id="out" type="source" position={Position.Right} style={handle} />
@@ -123,7 +128,11 @@ interface Props {
 
 function Inner({ graph, selected, onSelect }: Props) {
   const rf = useReactFlow();
-  const lines = useMemo(() => maxNameLines(graph.nodes.map((n) => n.label), canvasMeasure()), [graph]);
+  const lines = useMemo(() => maxNameLines(graph.nodes.map((n) => n.label), canvasMeasure(), NAME_WIDTH), [graph]);
+  const names = useMemo(() => {
+    const measure = canvasMeasure();
+    return new Map(graph.nodes.map((n) => [n.id, nodeName(n.label, measure, NAME_WIDTH)]));
+  }, [graph]);
   const height = NODE_H - 18 + (lines - 1) * NAME_LINE_H;
 
   const { positions, routes, places } = useMemo(() => {
@@ -170,7 +179,7 @@ function Inner({ graph, selected, onSelect }: Props) {
     id: n.id,
     type: "box",
     position: positions.get(n.id) ?? { x: 0, y: 0 },
-    data: { ...n, height, lines, selected: n.id === selected, dimmed: about !== null && !about.has(n.id) },
+    data: { ...n, shortLabel: names.get(n.id) ?? n.label, height, lines, selected: n.id === selected, dimmed: about !== null && !about.has(n.id) },
     draggable: false,
   }));
   const dimmedEdge = (e: { source: string; target: string }) => about !== null && !(about.has(e.source) && about.has(e.target));

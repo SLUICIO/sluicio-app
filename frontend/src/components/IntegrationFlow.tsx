@@ -38,6 +38,7 @@ import type {
 import { formatDateTime, formatNumber, formatRelative } from "../lib/format";
 import { LOOP_OFFSET, placeLabels, routeAround, routeKey } from "../lib/flowRoute";
 import { DIRECTION_VERB, crossing, schemaLabel } from "../lib/schemaLinks";
+import { shortName } from "../lib/shortName";
 import { traceNodeVisual } from "../lib/traceNodeVisual";
 import CellMore from "./CellMore";
 import { edgeTypes, labelsOnTop } from "./RoutedEdge";
@@ -95,6 +96,9 @@ const ROW_GAP = 28;
 // ── Custom node ─────────────────────────────────────────────────────
 interface ServiceNodeData {
   label: string;
+  // The label and the schemas' names as there is room for them.
+  shortLabel: string;
+  shortSchemas: string[];
   errors: number;
   traces: number;
   status?: ServiceStatus;
@@ -109,7 +113,7 @@ interface ServiceNodeData {
 // words: an arrow alone left the reader to work out whose point of view it
 // took. A muted dot is a schema the service handles without the span
 // saying which. It opens the schema; the rest of the box selects the service.
-function SchemaChip({ s }: { s: FlowSchemaRef }) {
+function SchemaChip({ s, name }: { s: FlowSchemaRef; name: string }) {
   const look = {
     in: { word: "incoming", mark: "In", color: "var(--primary-ink)" },
     out: { word: "outgoing", mark: "Out", color: "var(--ok-ink)" },
@@ -145,7 +149,7 @@ function SchemaChip({ s }: { s: FlowSchemaRef }) {
           className="group-hover:underline"
           style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
         >
-          {s.name}
+          {name}
         </span>
       </span>
     </SchemaLink>
@@ -161,7 +165,7 @@ function MoreSchemas({ schemas, count, label, withDirection }: { schemas: FlowSc
         <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 6 }}>
           {schemas.map((s) => (
             <li key={`${s.schema_id}-${s.direction}`} style={{ padding: "4px 6px", borderRadius: 6 }} className="hover:bg-surface-3">
-              <SchemaLink schema={{ id: s.schema_id, name: s.name, version: s.version }} className="block truncate text-xs" onOpen={close}>
+              <SchemaLink schema={{ id: s.schema_id, name: s.name, version: s.version }} className="block break-words text-xs" onOpen={close}>
                 {schemaLabel(s)}
               </SchemaLink>
               {withDirection && <div className="truncate text-xs text-muted">{DIRECTION_VERB[s.direction]}</div>}
@@ -261,8 +265,8 @@ function ServiceNode({ data, selected }: NodeProps<ServiceNodeData>) {
         // graph stops distinguishing the things it exists to
         // distinguish. Normal wrapping breaks at the hyphens these
         // names are made of; anywhere is the fallback for a name with
-        // none. Past two lines it is clamped, and the title carries the
-        // whole thing.
+        // none. Past two lines its beginning goes (see shortName), and the
+        // title carries the whole thing.
         title={data.label}
         style={{
           fontSize: 14,
@@ -276,7 +280,7 @@ function ServiceNode({ data, selected }: NodeProps<ServiceNodeData>) {
           overflow: "hidden",
         }}
       >
-        {data.label}
+        {data.shortLabel}
       </div>
       {tv ? (
         <div
@@ -308,8 +312,8 @@ function ServiceNode({ data, selected }: NodeProps<ServiceNodeData>) {
             marginTop: 6,
           }}
         >
-          {schemas.slice(0, schemaChips(schemas.length)).map((s) => (
-            <SchemaChip key={`${s.schema_id}-${s.direction}`} s={s} />
+          {schemas.slice(0, schemaChips(schemas.length)).map((s, i) => (
+            <SchemaChip key={`${s.schema_id}-${s.direction}`} s={s} name={data.shortSchemas[i]} />
           ))}
           {schemas.length > MAX_SCHEMA_LINES && (
             <span className="nodrag nopan nokey" style={{ lineHeight: 1 }}>
@@ -412,7 +416,7 @@ function EdgeSchemas({ edge, schemas }: { edge: FlowEdge; schemas: FlowSchemaRef
 }
 
 // A long type name would push the two services a screen apart.
-const cut = (name: string) => (name.length > 28 ? `${name.slice(0, 27)}…` : name);
+const cut = (name: string) => shortName(name, (s) => s.length <= 28);
 
 // edgeTitle is the tooltip of a remembered hop's label: the time it was
 // last seen in full, and why the line is dotted. For a confirmed
@@ -654,6 +658,16 @@ function Inner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rawNodes, rawEdges, nodeH, mapForEdge, crossingOn, fontsReady]);
 
+  const short = useMemo(() => {
+    const name = canvasMeasure();
+    const chip = canvasMeasure("400 10px") ?? ((s: string) => s.length * 6);
+    return {
+      name: (s: string) => nodeName(s, name),
+      schema: (s: FlowSchemaRef) => shortName(s.name, (x) => chip(x) <= CHIP_NAME_WIDTH),
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fontsReady]);
+
   const nodes: Node<ServiceNodeData>[] = useMemo(
     () =>
       rawNodes.map((n) => {
@@ -664,6 +678,8 @@ function Inner({
           position: p,
           data: {
             label: n.service_name,
+            shortLabel: short.name(n.service_name),
+            shortSchemas: (serviceSchemas?.[n.service_name] ?? []).slice(0, MAX_SCHEMA_LINES).map(short.schema),
             errors: n.error_trace_count,
             traces: n.trace_count,
             status: statusByService?.[n.service_name],
@@ -677,7 +693,7 @@ function Inner({
           selectable: true,
         };
       }),
-    [rawNodes, positions, selected, highlightPath, serviceSchemas, nodeH, statusByService, traceStates],
+    [rawNodes, positions, selected, highlightPath, serviceSchemas, nodeH, statusByService, traceStates, short],
   );
 
   // The lines whose label names a schema.
@@ -815,30 +831,38 @@ export default function IntegrationFlow(props: Props) {
  * breaks after "part-": the node stayed one line tall and its trace
  * count spilled out of the box.
  */
-export function maxNameLines(names: string[], measure: (s: string) => number = estimateWidth): number {
-  const lines = names.reduce((m, n) => Math.max(m, linesOf(n, measure)), 1);
+export function maxNameLines(names: string[], measure: (s: string) => number = estimateWidth, width = NAME_WIDTH): number {
+  const lines = names.reduce((m, n) => Math.max(m, linesOf(n, measure, width)), 1);
   return Math.min(MAX_NAME_LINES, lines);
 }
 
 // The width a name has inside a node: the node less its padding and the
 // 2px border a selected node gets, so selecting one never re-wraps it.
 const NAME_WIDTH = NODE_W - 2 * 12 - 2 * 2;
+// What is left of that for the name in a schema's chip: less its padding and
+// border, and the word In or Out.
+const CHIP_NAME_WIDTH = NAME_WIDTH - 2 * 5 - 2 * 1 - 3 - 19;
 
-function linesOf(name: string, measure: (s: string) => number): number {
+/** A name as its node shows it, in as many lines as a name may take. The
+ *  word joiner keeps the browser from starting a new line after the dots. */
+export const nodeName = (name: string, measure: (s: string) => number = estimateWidth, width = NAME_WIDTH): string =>
+  shortName(name, (s) => linesOf(s, measure, width) <= MAX_NAME_LINES).replace("…", "…\u2060");
+
+function linesOf(name: string, measure: (s: string) => number, width: number): number {
   if (!name) return 1;
   let lines = 1;
   let used = 0;
   for (const part of name.split(/(?<=-)/)) {
     const w = measure(part);
-    if (used > 0 && used + w <= NAME_WIDTH) {
+    if (used > 0 && used + w <= width) {
       used += w;
       continue;
     }
     if (used > 0) lines++;
     // A part wider than a line breaks anywhere (overflowWrap: anywhere).
-    const extra = Math.max(0, Math.ceil(w / NAME_WIDTH) - 1);
+    const extra = Math.max(0, Math.ceil(w / width) - 1);
     lines += extra;
-    used = w - extra * NAME_WIDTH;
+    used = w - extra * width;
   }
   return lines;
 }

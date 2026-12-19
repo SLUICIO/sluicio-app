@@ -58,7 +58,7 @@ export default function MessageSchemaCell({ schemas, loading }: { schemas?: Mess
             <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 6 }}>
               {list.map((s) => (
                 <li key={s.id ?? s.name} style={{ padding: "4px 6px", borderRadius: 6 }} className="hover:bg-surface-3">
-                  <SchemaName schema={s} className="block truncate text-xs" onOpen={close} />
+                  <SchemaName schema={s} className="block break-words text-xs" onOpen={close} />
                   {s.services.map((u) => (
                     <div key={`${u.service} ${u.direction}`} className="truncate text-xs text-muted">
                       {u.service} {DIRECTION_VERB[u.direction]}
