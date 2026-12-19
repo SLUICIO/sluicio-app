@@ -16,18 +16,11 @@ import { useCanOpenServices } from "../lib/useNavigationReach";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import ErrorBreakdown from "../components/ErrorBreakdown";
-import { flowOrder } from "../components/IntegrationFlow";
-import IntegrationSchemas from "../components/IntegrationSchemas";
 import IntegrationServicesGuide from "../components/IntegrationServicesGuide";
-import ServiceFlowCard from "../components/ServiceFlowCard";
-import ServiceInspector from "../components/ServiceInspector";
+import ServiceFlowPanel from "../components/ServiceFlowPanel";
 import type {
   FlowResponse,
-  ServiceStatus,
   IntegrationDetail,
-  ServiceDetailResponse,
-  ServiceWidgetsResponse,
-  WidgetResult,
 } from "../api/types";
 import { formatNumber } from "../lib/format";
 import { useIntegrationPage } from "../lib/integrationPage";
@@ -65,11 +58,6 @@ export default function IntegrationDetailPage() {
   const [selectedService, setSelectedService] = useState<string | null>(null);
   // Whether a service page is reachable for this reader at all.
   const canOpenServices = useCanOpenServices();
-  const [serviceDetail, setServiceDetail] =
-    useState<ServiceDetailResponse | null>(null);
-  const [serviceWidgets, setServiceWidgets] = useState<WidgetResult[]>([]);
-  const [serviceLoading, setServiceLoading] = useState(false);
-  const [serviceError, setServiceError] = useState<string | null>(null);
 
   // Per-service state for the projected message, indexed for the graph.
   const traceStates = useMemo(
@@ -130,72 +118,6 @@ export default function IntegrationDetailPage() {
       cancelled = true;
     };
   }, [id, tick]);
-
-  // Preselect the highest-error service so the inspector opens with
-  // something useful on first load — that mirrors the handoff which
-  // shows `map+validate` (the failing node) selected by default.
-  useEffect(() => {
-    if (selectedService) return;
-    const top = (data?.services ?? [])
-      .slice()
-      .sort((a, b) => b.error_trace_count - a.error_trace_count)[0];
-    if (top && top.error_trace_count > 0) setSelectedService(top.service_name);
-  }, [data, selectedService]);
-
-  // Real health per member service (firing checks + open errors), so the
-  // flow nodes read unhealthy even with no error traces in the window.
-  const statusByService = useMemo(() => {
-    const m: Record<string, ServiceStatus> = {};
-    for (const s of data?.services ?? []) m[s.service_name] = s.status;
-    return m;
-  }, [data]);
-
-  // Fetch detail + widgets for the selected service.
-  useEffect(() => {
-    if (!selectedService || !canOpenServices) {
-      // A reader granted the INTEGRATION but not its services cannot
-      // read /services/{name}; fetching it only produces the 404 the
-      // inspector then renders as an error (issue #32). The graph is
-      // still worth drawing — it is a picture of THIS integration — so
-      // the node stays selectable for highlighting and the inspector
-      // simply does not open.
-      setServiceDetail(null);
-      setServiceWidgets([]);
-      return;
-    }
-    let cancelled = false;
-    setServiceLoading(true);
-    setServiceError(null);
-    Promise.all([
-      api.serviceDetail(selectedService, windowVal).catch((e) => {
-        if (!cancelled) setServiceError(String(e.message ?? e));
-        return null;
-      }),
-      api
-        .serviceWidgets(selectedService, windowVal)
-        // Integration drawer flattens widgets from every facet into a
-        // single list — the drawer is a quick peek, not the full
-        // per-facet dashboard you get on /services/{name}.
-        .then((r: ServiceWidgetsResponse) => r.facets.flatMap((f) => f.widgets))
-        .catch(() => []),
-    ])
-      .then(([detail, widgets]) => {
-        if (cancelled) return;
-        setServiceDetail(detail);
-        setServiceWidgets(widgets);
-      })
-      .finally(() => {
-        if (!cancelled) setServiceLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-    // canOpenServices belongs here, and not only to satisfy the linter:
-    // the reach is fetched asynchronously, so it is unknown on the first
-    // run and resolves afterwards. Without it in the deps a restricted
-    // reader's first render would fetch the service, take the 404, and
-    // never re-run to clear the error once the answer arrived.
-  }, [selectedService, windowVal, canOpenServices]);
 
   usePageTitle(data.integration.name);
 
@@ -314,140 +236,88 @@ export default function IntegrationDetailPage() {
             </section>
           )}
 
-          {/* Main layout: graph + traffic + breakdown on the left, inspector
-              on the right. Hidden in the first-run onboarding state, where the
-              guide above replaces the (empty) graph. */}
-          {!showOnboarding && (
-            <div
-              className={`grid grid-cols-1 gap-4 ${canOpenServices ? "lg:grid-cols-[1fr_360px]" : ""}`}
+          {/* Graph on the left, inspector on the right. Hidden in the
+              first-run onboarding state, where the guide above replaces the
+              (empty) graph, and for a reader who cannot open a service (issue
+              #32): every node leads somewhere they are refused. Their
+              integration's own story is on the tabs beside this one. */}
+          {!showOnboarding && canOpenServices && (
+            <ServiceFlowPanel
+              detail={data}
+              flow={flow}
+              window={windowVal}
+              onShowHistorical={() => setShowHistorical(true)}
+              selected={selectedService}
+              onSelect={setSelectedService}
+              traceStates={traceStates}
             >
-              <div className="flex flex-col gap-4">
-                {/* Service flow is dropped for a reader who cannot open a
-                  service (issue #32). The graph is a map of services,
-                  and every node on it leads somewhere they are refused,
-                  so it can only ever raise a question it will not
-                  answer. Their integration's own story — its messages,
-                  its errors — is on the tabs beside this one. */}
-                {canOpenServices && (
-                  <ServiceFlowCard
-                    flow={flow}
-                    hint="Click a service to inspect."
-                    onShowHistorical={() => setShowHistorical(true)}
-                    selected={selectedService}
-                    onSelect={(n) => setSelectedService(n || null)}
-                    statusByService={statusByService}
-                    traceStates={traceStates}
-                  >
-                    {flow?.trace && (
-                      // The answer, in a sentence, above the picture. The
-                      // graph shows it too, but an operator mid-incident
-                      // should not have to read a diagram to get it.
-                      <div
-                        className="alert"
-                        role="status"
-                        style={{
-                          margin: "12px 16px 0",
-                          display: "flex",
-                          alignItems: "baseline",
-                          gap: 10,
-                          flexWrap: "wrap",
-                        }}
-                      >
-                        <span style={{ flex: 1, minWidth: 240 }}>
-                          {traceSummaryLine(
-                            flow.trace.last_reached,
-                            flow.trace.nodes,
-                          )}
-                        </span>
-                        <Link
-                          className="btn btn--sm"
-                          to={`/traces/${encodeURIComponent(flow.trace.trace_id)}`}
-                        >
-                          Open trace
-                        </Link>
-                        <button
-                          type="button"
-                          className="btn btn--sm"
-                          onClick={() => {
-                            setSearchParams(
-                              (prev) => {
-                                const next = new URLSearchParams(prev);
-                                next.delete("trace");
-                                return next;
-                              },
-                              { replace: true },
-                            );
-                          }}
-                        >
-                          Clear
-                        </button>
-                      </div>
-                    )}
-                    {flow?.trace_outside_window && (
-                      // Said rather than silently corrected: widening the
-                      // range would change every count on the page under a
-                      // reader who only asked about one message.
-                      <div className="alert" style={{ margin: "12px 16px 0" }}>
-                        This message ran outside the selected time range. Its
-                        path is correct, but the per-service counts describe a
-                        period it was not part of.
-                      </div>
-                    )}
-                    {flow?.trace &&
-                      flow.trace.spans_outside_integration > 0 && (
-                        <div
-                          className="muted"
-                          style={{ margin: "8px 16px 0", fontSize: 12 }}
-                        >
-                          {flow.trace.spans_outside_integration} of this
-                          message's spans belong to services outside this
-                          integration and are not drawn here.
-                        </div>
-                      )}
-                  </ServiceFlowCard>
-                )}
-                {canOpenServices && flow?.service_schemas && (
-                  <IntegrationSchemas services={flowOrder(flow.nodes, flow.edges)} schemas={flow.service_schemas} />
-                )}
-              </div>
-
-              {/* The inspector is a window onto the SERVICE, so it is
-                dropped for a reader who cannot open one (issue #32).
-                Rendering it would show a 404 where a panel should be,
-                which reads as a broken page rather than as a boundary.
-                The graph beside it stays: it describes the integration,
-                which is the thing they were granted. */}
-              {canOpenServices && (
-                <aside
-                  className="lg:sticky lg:top-20"
-                  style={{ alignSelf: "start", minHeight: 360 }}
+              {flow?.trace && (
+                // The answer, in a sentence, above the picture. The
+                // graph shows it too, but an operator mid-incident
+                // should not have to read a diagram to get it.
+                <div
+                  className="alert"
+                  role="status"
+                  style={{
+                    margin: "12px 16px 0",
+                    display: "flex",
+                    alignItems: "baseline",
+                    gap: 10,
+                    flexWrap: "wrap",
+                  }}
                 >
-                  <ServiceInspector
-                    serviceName={selectedService}
-                    detail={serviceDetail}
-                    widgets={serviceWidgets}
-                    loading={serviceLoading}
-                    error={serviceError}
-                    // The member row is already scoped to this integration's
-                    // slice by the API, so the inspector can contrast it with
-                    // the service-wide figures it fetches itself.
-                    scope={(() => {
-                      const m = (data?.services ?? []).find(
-                        (s) => s.service_name === selectedService,
+                  <span style={{ flex: 1, minWidth: 240 }}>
+                    {traceSummaryLine(
+                      flow.trace.last_reached,
+                      flow.trace.nodes,
+                    )}
+                  </span>
+                  <Link
+                    className="btn btn--sm"
+                    to={`/traces/${encodeURIComponent(flow.trace.trace_id)}`}
+                  >
+                    Open trace
+                  </Link>
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    onClick={() => {
+                      setSearchParams(
+                        (prev) => {
+                          const next = new URLSearchParams(prev);
+                          next.delete("trace");
+                          return next;
+                        },
+                        { replace: true },
                       );
-                      return m
-                        ? {
-                            traceCount: m.trace_count,
-                            errorTraceCount: m.error_trace_count,
-                            label:
-                              data?.integration?.name ?? "this integration",
-                          }
-                        : undefined;
-                    })()}
-                  />
-                </aside>
+                    }}
+                  >
+                    Clear
+                  </button>
+                </div>
               )}
-            </div>
+              {flow?.trace_outside_window && (
+                // Said rather than silently corrected: widening the
+                // range would change every count on the page under a
+                // reader who only asked about one message.
+                <div className="alert" style={{ margin: "12px 16px 0" }}>
+                  This message ran outside the selected time range. Its
+                  path is correct, but the per-service counts describe a
+                  period it was not part of.
+                </div>
+              )}
+              {flow?.trace &&
+                flow.trace.spans_outside_integration > 0 && (
+                  <div
+                    className="muted"
+                    style={{ margin: "8px 16px 0", fontSize: 12 }}
+                  >
+                    {flow.trace.spans_outside_integration} of this
+                    message's spans belong to services outside this
+                    integration and are not drawn here.
+                  </div>
+                )}
+            </ServiceFlowPanel>
           )}
 
           {/* The services list lives on the Services tab and matcher

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 //
-// ServiceFlowCard: the integration's flow drawn as a card, on the Overview
-// and under the list on the Services tab, so the two cannot come to say
-// different things about the same graph.
+// ServiceFlowCard: the integration's flow drawn as a card. ServiceFlowPanel
+// puts the inspector beside it.
 
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
@@ -13,8 +12,6 @@ import IntegrationFlow from "./IntegrationFlow";
 interface Props {
   // null while it loads.
   flow: FlowResponse | null;
-  // What a click on a service does here.
-  hint: string;
   onShowHistorical: () => void;
   selected?: string | null;
   onSelect: (service: string) => void;
@@ -24,7 +21,7 @@ interface Props {
   children?: ReactNode;
 }
 
-export default function ServiceFlowCard({ flow, hint, onShowHistorical, selected, onSelect, statusByService, traceStates, children }: Props) {
+export default function ServiceFlowCard({ flow, onShowHistorical, selected, onSelect, statusByService, traceStates, children }: Props) {
   return (
     <section
       className="overflow-hidden rounded-lg border bg-surface-2"
@@ -64,7 +61,7 @@ export default function ServiceFlowCard({ flow, hint, onShowHistorical, selected
               ? "Showing where one message got to. Node colour is that message's path, not service health."
               : flow?.historical
                 ? "No traces in the selected range: showing services and hops discovered historically."
-                : `${hint} Red borders mean a service is unhealthy (a failing health check).`}
+                : "Click a service to inspect. Red borders mean a service is unhealthy (a failing health check)."}
           </p>
           {!flow?.trace && !flow?.historical && flow?.edges.some((e) => e.remembered) && (
             <p className="text-xs text-muted">

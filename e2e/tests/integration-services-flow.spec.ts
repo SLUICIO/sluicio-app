@@ -44,9 +44,18 @@ test("the Services tab draws the flow under the list", async ({ page, request })
     await expect(flow).toBeVisible();
     expect((await flow.boundingBox())!.y).toBeGreaterThan((await list.boundingBox())!.y);
 
-    // A service in the drawing leads where its row in the list does.
-    await page.locator(".react-flow__node").filter({ hasText: erp }).click();
-    await expect(page).toHaveURL(new RegExp(`/services/${erp}`));
+    // A click opens the service's details beside the flow, as on the
+    // Overview, and stays on the page.
+    const details = page.locator("aside").filter({ hasText: "selected service" });
+    for (const tab of ["/services", ""]) {
+      await page.goto(`/integrations/${id}${tab}?range=1h`);
+      await expect(details).toHaveCount(0);
+      for (const service of [erp, shop]) {
+        await page.locator(".react-flow__node").filter({ hasText: service }).click();
+        await expect(details).toContainText(service);
+      }
+      await expect(page).toHaveURL(new RegExp(`/integrations/${id}`));
+    }
   } finally {
     await page.request.delete(`/api/v1/integrations/${id}`);
   }

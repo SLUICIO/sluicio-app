@@ -5,13 +5,12 @@
 // currently matches this integration's matchers (the "Services in this
 // integration" table that used to live on the Overview tab). Click a row
 // to drill into the service. Under it, how they hang together: the same
-// flow as on the Overview. Matcher configuration lives on the Settings tab.
+// flow and inspector as on the Overview. Matcher configuration lives on the Settings tab.
 
-import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
 import { api } from "../api/client";
-import type { FlowResponse, ServiceStatus } from "../api/types";
-import ServiceFlowCard from "../components/ServiceFlowCard";
+import type { FlowResponse } from "../api/types";
+import ServiceFlowPanel from "../components/ServiceFlowPanel";
 import IntegrationServicesGuide from "../components/IntegrationServicesGuide";
 import ServicesTable from "../components/ServicesTable";
 import { useIntegrationPage } from "../lib/integrationPage";
@@ -26,10 +25,10 @@ export default function IntegrationServices() {
   const { id, detail: data } = useIntegrationPage();
   usePageTitle(`${data.integration.name} · Services`);
 
-  const navigate = useNavigate();
   const canOpenServices = useCanOpenServices();
   const [windowVal] = useTimeWindow();
   const [flow, setFlow] = useState<FlowResponse | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
   // Asked for by hand, as on the Overview: it reads a lot of history. A new
   // window is a new question.
   const [showHistorical, setShowHistorical] = useState(false);
@@ -48,12 +47,6 @@ export default function IntegrationServices() {
       cancelled = true;
     };
   }, [id, windowVal, showHistorical, canOpenServices, tick]);
-
-  const statusByService = useMemo(() => {
-    const m: Record<string, ServiceStatus> = {};
-    for (const s of data.services ?? []) m[s.service_name] = s.status;
-    return m;
-  }, [data]);
 
   return (
     <div className="flex flex-col gap-6">
@@ -76,12 +69,13 @@ export default function IntegrationServices() {
         />
       </section>
       {canOpenServices && flow && flow.nodes.length > 0 && (
-        <ServiceFlowCard
+        <ServiceFlowPanel
+          detail={data}
           flow={flow}
-          hint="Click a service to drill into it."
+          window={windowVal}
           onShowHistorical={() => setShowHistorical(true)}
-          onSelect={(name) => name && navigate(`/services/${encodeURIComponent(name)}`)}
-          statusByService={statusByService}
+          selected={selected}
+          onSelect={setSelected}
         />
       )}
     </div>
