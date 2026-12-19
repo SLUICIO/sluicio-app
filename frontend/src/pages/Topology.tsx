@@ -224,7 +224,9 @@ export default function Topology() {
   };
 
   return (
-    <div className="page" style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+    // The height of the window, not of what is in it: a long panel beside the
+    // graph scrolls by itself instead of stretching the canvas off the screen.
+    <div className="page flex h-[calc(100vh-7rem)] flex-col">
       <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 12, flexWrap: "wrap" }}>
         <div>
           <h1 className="page__title" style={{ margin: 0 }}>Topology</h1>
