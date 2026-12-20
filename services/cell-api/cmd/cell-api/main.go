@@ -627,7 +627,8 @@ func main() {
 	alertEngine.SetLatencyEvaluator(traceLatencyEvaluatorAdapter{chStore, catalogStore, integrationStore, integrations.DefaultOrgID})
 	// Trace-volume rules ("fewer than X traces") read the same service set,
 	// then count distinct traces — zero counts as below (dead-man's-switch).
-	alertEngine.SetVolumeEvaluator(traceVolumeEvaluatorAdapter{chStore, catalogStore, integrationStore, integrations.DefaultOrgID})
+	traceCompletionStore := tracecompletion.NewStore(pg)
+	alertEngine.SetVolumeEvaluator(traceVolumeEvaluatorAdapter{chStore, catalogStore, integrationStore, traceCompletionStore, integrations.DefaultOrgID})
 	// Span-attribute rules ("documents.failed > 0") resolve the same service
 	// set, then count traces carrying a matching span whatever its status.
 	alertEngine.SetTraceAttributeCounter(traceAttributeCounterAdapter{chStore, catalogStore, integrationStore, integrations.DefaultOrgID})
@@ -885,7 +886,6 @@ func main() {
 	// alerting machinery (alert_instances + notification_jobs). The
 	// metric alert engine and this one don't collide — the metric
 	// one filters to signal='metric' (see EnabledMetricRules).
-	traceCompletionStore := tracecompletion.NewStore(pg)
 	handlers.TraceCompletion = traceCompletionStore
 	traceEvaluator := tracecompletion.New(
 		traceCompletionStore,
@@ -1677,6 +1677,9 @@ type traceVolumeEvaluatorAdapter struct {
 	// silent — or never spoke at all — must still fire, and members
 	// alone cannot tell that apart from "nothing was ever declared".
 	integs *integrations.Store
+	// rules names the start spans that decide what counts as one of the
+	// integration's messages.
+	rules *tracecompletion.Store
 	// orgID scopes system membership lookups — SystemMemberNames is
 	// org-qualified, and a scope resolver must not be the one place that
 	// forgets which tenant it is answering for.
@@ -1728,7 +1731,16 @@ func (a traceVolumeEvaluatorAdapter) TotalTraces(ctx context.Context, q alerting
 		if err != nil {
 			return 0, false, err
 		}
-		total, _, err := a.s.DistinctTraceCounts(ctx, svcs, q.From, q.To, contextEnvironmentGroups(ctx, api.AttrGroupsFromMatchers(ms, mode)))
+		// And what counts as a message: with a completion rule that names
+		// a start span, only the traces containing it, as the card says.
+		// Counting every trace let polls that found nothing keep a flow
+		// that had stopped above its floor.
+		rules, err := a.rules.ListForIntegration(ctx, a.orgID, *q.IntegrationID)
+		if err != nil {
+			return 0, false, err
+		}
+		total, _, err := a.s.DistinctTraceCountsGated(ctx, svcs, api.StartSpansOf(rules), q.From, q.To,
+			contextEnvironmentGroups(ctx, api.AttrGroupsFromMatchers(ms, mode)))
 		return total, true, err
 	}
 	// A named service is always in scope, even with no traffic — that is

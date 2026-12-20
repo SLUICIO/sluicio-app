@@ -231,6 +231,28 @@ test("every integration's count, and the dashboard's total, is what was sent", a
       60_000,
     );
 
+    // A low-traffic check counts the same messages: a dry run looks at each
+    // of the last two days, and says the least and the most it saw.
+    for (const [i, it] of integrations.entries()) {
+      const resp = await api.post("/api/v1/alert-rules/backtest", {
+        data: {
+          days: 2,
+          rule: {
+            name: "quiet",
+            signal: "trace",
+            severity: "warning",
+            integration_id: ids[i],
+            trace_volume_spec: { threshold: 1, window_seconds: 86400 },
+          },
+        },
+      });
+      expect(resp.ok(), `dry run for ${it.name}: ${resp.status()} ${await resp.text()}`).toBeTruthy();
+      const run = await resp.json();
+      const to = Date.parse(run.to);
+      const days = [truth(it.select, to - 48 * HOUR, to - 24 * HOUR)[0], truth(it.select, to - 24 * HOUR, to)[0]];
+      expect([run.min, run.max], `low-traffic check on ${it.name}`).toEqual([Math.min(...days), Math.max(...days)]);
+    }
+
     // The dashboard's total is the sum of what its cards say.
     let stats = new Map<string, number>();
     page.on("response", async (r) => {

@@ -217,7 +217,7 @@ func (h *Handlers) proposalOptions(w http.ResponseWriter, r *http.Request) {
 			{
 				"signal": "trace", "spec_field": "trace_volume_spec", "kind": alerting.TraceVolumeSpecKind,
 				"fields": []string{"kind", "threshold", "window_seconds"}, "window_seconds": map[string]int{"min": 60, "max": maxWindow},
-				"about": "Fires when the scope sends fewer than threshold traces in the window; zero counts.",
+				"about": "Fires when the scope sends fewer than threshold traces in the window; zero counts. On an integration whose completion rules name a start span, only traces containing it count, as in its message count.",
 			},
 			{
 				"signal": "trace", "spec_field": "trace_latency_spec", "kind": alerting.TraceLatencySpecKind,

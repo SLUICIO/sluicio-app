@@ -1573,6 +1573,7 @@ function TraceCheckEditor({
           </div>
           <p className="muted" style={{ fontSize: 12, margin: 0 }}>
             Total traces on this {scope}'s services are counted over the window — zero (a fully silent {scope}) counts as below, so this catches a pipeline that has gone quiet.
+            {scope === "integration" && " If a completion rule names a start span, only traces with that span are counted, as in the integration's message count."}
           </p>
           {/* The monthly trap. A trailing 30d window on a job that runs
               on the 1st stops covering last month's run the moment the

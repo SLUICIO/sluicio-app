@@ -457,7 +457,7 @@ func (h *Handlers) buildIntegrationSummaries(
 		// read after the loop, which is the same query DistinctTraceCounts
 		// runs, asked for every row at once rather than once a row.
 		gated := false
-		if startSpans := startSpansOf(intRules); len(startSpans) > 0 {
+		if startSpans := StartSpansOf(intRules); len(startSpans) > 0 {
 			gated = true
 			gt, ge, gErr := h.Store.DistinctTraceCountsGatedShared(r.Context(), matchedNames, startSpans, tr.From, tr.To, integAttrs)
 			if gErr != nil {
@@ -1042,11 +1042,12 @@ func anyMatcherMatches(matchers []integrations.Matcher, serviceName string) bool
 	return false
 }
 
-// startSpansOf returns the distinct start-span names across an
+// StartSpansOf returns the distinct start-span names across an
 // integration's enabled trace-completion rules. These gate what counts
-// as one of the integration's messages. Empty when no enabled rule has
+// as one of the integration's messages, on the pages and for a low-traffic
+// check alike. Empty when no enabled rule has
 // a start span (legacy / ungated → fall back to counting every trace).
-func startSpansOf(rules []tracecompletion.Rule) []string {
+func StartSpansOf(rules []tracecompletion.Rule) []string {
 	seen := map[string]struct{}{}
 	out := make([]string, 0, len(rules))
 	for _, r := range rules {
@@ -1256,7 +1257,7 @@ func (h *Handlers) getIntegration(w http.ResponseWriter, r *http.Request) {
 	// any other counts its slice's traces, which the slice read below
 	// already has (as on the list), so the page does not read the slice's
 	// spans twice.
-	startSpans := startSpansOf(traceRules)
+	startSpans := StartSpansOf(traceRules)
 	gated := len(startSpans) > 0
 	if gated {
 		read(func() {

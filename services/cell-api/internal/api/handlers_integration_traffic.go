@@ -59,7 +59,7 @@ func (h *Handlers) integrationTraffic(w http.ResponseWriter, r *http.Request) {
 		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
 		return
 	}
-	startSpans := startSpansOf(rules)
+	startSpans := StartSpansOf(rules)
 	slice := integrationSlice(id, memberNames, full.Matchers, full.Integration.RuleMatch)
 	slice.Groups = withRequestEnvironment(r.Context(), slice.Groups)
 

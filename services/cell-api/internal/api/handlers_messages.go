@@ -753,7 +753,7 @@ func (h *Handlers) searchMessages(w http.ResponseWriter, r *http.Request) {
 					httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
 					return
 				}
-				startSpans, startServices = startSpansOf(rules), names
+				startSpans, startServices = StartSpansOf(rules), names
 			}
 			if clause, cargs := store.SpanAttrGroupsClause(h.integrationGroups(r.Context(), id), tr.From, tr.To); clause != "" {
 				plan.Clauses = append(plan.Clauses, clause)
