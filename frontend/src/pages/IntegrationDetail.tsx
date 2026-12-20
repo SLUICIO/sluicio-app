@@ -24,6 +24,7 @@ import type {
   IntegrationDetail,
 } from "../api/types";
 import { formatNumber } from "../lib/format";
+import { FAILED_MESSAGES_QUERY } from "../lib/messageFilterUrl";
 import { useIntegrationPage } from "../lib/integrationPage";
 import { usePageTitle } from "../lib/usePageTitle";
 import { traceStatesByService, traceSummaryLine } from "../lib/traceNodeVisual";
@@ -53,6 +54,11 @@ export default function IntegrationDetailPage() {
       { replace: true },
     );
   const [windowVal] = useTimeWindow();
+  // Where a tile leads: the tab that lists what it counts, over the window
+  // it was counted in. An address with ?range= is not remembered by the
+  // app, so without it the list could be another window's.
+  const tileHref = (tab: string) =>
+    `/integrations/${encodeURIComponent(id)}/${tab}${tab.includes("?") ? "&" : "?"}range=${encodeURIComponent(windowVal)}`;
   const [flow, setFlow] = useState<FlowResponse | null>(null);
   // Set by the "show historical shape" button. Kept in state rather than
   // fetched inline so a refresh keeps showing what the reader asked for,
@@ -178,12 +184,12 @@ export default function IntegrationDetailPage() {
               tone={stats.errors > 0 ? "err" : "default"}
               to={
                 stats.errors > 0
-                  ? `/integrations/${encodeURIComponent(id)}/errors`
+                  ? tileHref(`messages${FAILED_MESSAGES_QUERY}`)
                   : undefined
               }
               title={
                 stats.errors > 0
-                  ? "See the failed messages on the Errors tab"
+                  ? "See the failed messages on the Messages tab"
                   : undefined
               }
             />
@@ -191,7 +197,7 @@ export default function IntegrationDetailPage() {
               label="delayed (open)"
               value={delayedCount === null ? "—" : formatNumber(delayedCount)}
               tone={delayedCount && delayedCount > 0 ? "warn" : "default"}
-              to={`/integrations/${encodeURIComponent(id)}/messages?delayed=1`}
+              to={tileHref("messages?delayed=1")}
               title="View delayed messages on the Messages tab"
             />
             {/* Dropped for a reader who cannot open a service (issue
@@ -199,7 +205,12 @@ export default function IntegrationDetailPage() {
                 alone still describes an estate — it is the last place
                 on this page that said anything about services. */}
             {canOpenServices && (
-              <MetricTile label="services" value={String(stats.serviceCount)} />
+              <MetricTile
+                label="services"
+                value={String(stats.serviceCount)}
+                to={tileHref("services")}
+                title="See the services on the Services tab"
+              />
             )}
             <MetricTile
               label="unhealthy"
@@ -207,7 +218,7 @@ export default function IntegrationDetailPage() {
               tone={stats.unhealthy > 0 ? "err" : "default"}
               to={
                 stats.unhealthy > 0
-                  ? `/integrations/${encodeURIComponent(id)}/errors`
+                  ? tileHref("errors")
                   : undefined
               }
               title={

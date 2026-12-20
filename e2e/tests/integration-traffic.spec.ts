@@ -13,10 +13,11 @@ const MIN = 60_000;
 test("the Traffic tile opens the messages over time", async ({ page, request }) => {
   const run = Date.now().toString(36);
   const svc = `e2e-traffic-${run}`;
-  // Three messages twenty minutes ago, one of them failed, and two ten
-  // minutes ago: each group well inside one minute.
+  // Three messages eight minutes ago, one of them failed, and two four
+  // minutes ago: each group well inside one minute, and recent enough for
+  // the catalog to find the new service at once.
   const minute = (ago: number) => Math.floor(Date.now() / MIN) * MIN - ago * MIN + 20_000;
-  for (const [atMs, count, failed] of [[minute(20), 3, 1], [minute(10), 2, 0]] as const) {
+  for (const [atMs, count, failed] of [[minute(8), 3, 1], [minute(4), 2, 0]] as const) {
     for (let i = 0; i < count; i++) {
       const resp = await request.post(`${INGEST}/v1/traces`, {
         headers: { "Content-Type": "application/x-protobuf" },
@@ -77,6 +78,37 @@ test("the Traffic tile opens the messages over time", async ({ page, request }) 
     await page.mouse.click(back.x + ((at + 0.5) / buckets.length) * back.width, back.y + 60);
     await expect(page).toHaveURL(new RegExp(`/integrations/${id}/messages\\?.*range=20`));
     await expect(page.getByText(/^3 results loaded/)).toBeVisible();
+
+    // The failed ones, from their own tile, over the same window.
+    await page.goto(`/integrations/${id}?range=1h`);
+    await page.getByRole("link", { name: /failed messages 1/i }).click();
+    await expect(page).toHaveURL(new RegExp(`/integrations/${id}/messages\\?.*s=err`));
+    await expect(page.getByText(/^1 results? loaded/)).toBeVisible();
+
+    // And the service behind the Services tile.
+    await page.goto(`/integrations/${id}?range=1h`);
+    await page.getByRole("link", { name: /^services 1$/i }).click();
+    await expect(page).toHaveURL(new RegExp(`/integrations/${id}/services\\?range=1h`));
+    await expect(page.getByText(svc).first()).toBeVisible();
+
+    // The service's own line beside the flow names the time and the count
+    // under the pointer, as the dashboard's lines do. Its five-minute
+    // buckets may split the groups, so the parts are added up.
+    const line = page.locator("aside .sparkline");
+    const area = (await line.boundingBox())!;
+    const seen = new Map<string, number>();
+    for (let x = 1; x < area.width; x += area.width / 40) {
+      await line.hover({ position: { x, y: area.height / 2 } });
+      const tip = await page.getByRole("tooltip").innerText();
+      const [, time, count] = /^(.+)\n\s*(\d+) traces$/.exec(tip) ?? [];
+      expect(count, tip).toBeDefined();
+      seen.set(time, Number(count));
+    }
+    expect([...seen.values()].reduce((a, b) => a + b, 0)).toBe(5);
+    if (process.env.E2E_SHOTS) {
+      await line.hover({ position: { x: area.width * 0.9, y: area.height / 2 } });
+      await page.screenshot({ path: `${process.env.E2E_SHOTS}/inspector-hover.png` });
+    }
   } finally {
     await api.delete(`/api/v1/integrations/${id}`);
   }

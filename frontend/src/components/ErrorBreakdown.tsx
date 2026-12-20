@@ -21,12 +21,9 @@ import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import type { ErrorBreakdownBucket, ErrorBreakdownResponse, ServiceSummary } from "../api/types";
 import { formatNumber } from "../lib/format";
+import { FAILED_MESSAGES_QUERY } from "../lib/messageFilterUrl";
 import { useCurrentUser } from "../lib/useCurrentUser";
 import CreateTraceAlertDrawer from "./CreateTraceAlertDrawer";
-
-// The Messages tab understands ?s=<status>; "err only" pre-filters the
-// integration's message list to failed messages.
-const ERRORS_ONLY_QUERY = `?s=${encodeURIComponent("err only")}`;
 
 // The failed messages whose error type is exactly `value`, in the
 // grammar messageFilterUrl reads (the value is encoded inside the chunk).
@@ -125,7 +122,7 @@ export default function ErrorBreakdown({
           </div>
           <div className="mt-2 text-sm">
             <Link
-              to={`/integrations/${encodeURIComponent(integrationId)}/messages${ERRORS_ONLY_QUERY}`}
+              to={`/integrations/${encodeURIComponent(integrationId)}/messages${FAILED_MESSAGES_QUERY}`}
               className="font-medium underline-offset-2 hover:underline"
               style={{ color: "var(--err-ink)" }}
             >
@@ -326,7 +323,7 @@ export default function ErrorBreakdown({
               pre-filtered to errors (the tab is already scoped to the
               integration). */}
           <Link
-            to={`/integrations/${encodeURIComponent(integrationId)}/messages${ERRORS_ONLY_QUERY}`}
+            to={`/integrations/${encodeURIComponent(integrationId)}/messages${FAILED_MESSAGES_QUERY}`}
             className="font-medium underline-offset-2 hover:underline"
             style={{ color: "var(--err-ink)" }}
           >

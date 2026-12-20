@@ -33,6 +33,9 @@
 import type { Field, Filter, Operator } from "../components/search/FilterEditor";
 import { uid } from "./uid";
 
+/** The address of a message list that shows the failed messages only. */
+export const FAILED_MESSAGES_QUERY = `?s=${encodeURIComponent("err only")}`;
+
 const FIELDS: Field[] = [
   "payload",
   "time",
