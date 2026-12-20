@@ -68,3 +68,24 @@ func TestLateDaysAreReadWholeAFewAPass(t *testing.T) {
 		t.Fatalf("nothing late left, yet read %v (err %v)", src.reads, err)
 	}
 }
+
+// The overlap names the same days pass after pass; none may wait for the
+// older ones to go quiet.
+func TestLateDaysTakeTurns(t *testing.T) {
+	day := func(n int) time.Time { return time.Date(2026, 12, n, 0, 0, 0, 0, time.UTC) }
+	src := &lateSource{}
+	r := &Reconciler{clickhouse: src, logger: slog.New(slog.NewTextHandler(io.Discard, nil)), lastDiscovery: day(8)}
+	for range 3 {
+		src.late = []time.Time{day(2), day(3), day(4), day(5), day(6)}
+		if _, err := r.readLateDays(context.Background(), day(8)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := map[time.Time]bool{}
+	for _, rd := range src.reads {
+		read[rd[0]] = true
+	}
+	if len(read) != 5 {
+		t.Errorf("three passes of two read %d of the five days: %v", len(read), src.reads)
+	}
+}

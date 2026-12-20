@@ -185,6 +185,9 @@ type Reconciler struct {
 	// timestamp and not yet read by a pass (see reconcileMembership).
 	// Guarded by mu.
 	lateDays map[time.Time]bool
+	// lateDaysRead is when each was last read, so a day that goes on
+	// taking telemetry does not keep the others waiting.
+	lateDaysRead map[time.Time]time.Time
 
 	// Watermarks keeps the marks above across restarts (nil: memory only).
 	Watermarks WatermarkStore
@@ -461,8 +464,11 @@ func splitDiscoveries(rows []store.ServiceDiscovery) ([]Discovery, []Environment
 }
 
 // readLateDays reads the services of the days that took telemetry late
-// since the previous pass, at most maxLateDaysPerPass of them, oldest
-// first; the rest wait for the next passes. Caller holds mu.
+// since the previous pass, at most maxLateDaysPerPass of them, those not
+// read yet first and the oldest of them; the rest wait for the next passes.
+// LateDays names a day again for as long as the overlap reaches its last
+// telemetry, so by age alone two old days would be read pass after pass and
+// a newer one not at all. Caller holds mu.
 func (r *Reconciler) readLateDays(ctx context.Context, from time.Time) ([]store.ServiceDiscovery, error) {
 	src, ok := r.clickhouse.(lateDaysSource)
 	if !ok {
@@ -474,6 +480,7 @@ func (r *Reconciler) readLateDays(ctx context.Context, from time.Time) ([]store.
 	}
 	if r.lateDays == nil {
 		r.lateDays = map[time.Time]bool{}
+		r.lateDaysRead = map[time.Time]time.Time{}
 	}
 	for _, d := range days {
 		r.lateDays[d] = true
@@ -482,7 +489,19 @@ func (r *Reconciler) readLateDays(ctx context.Context, from time.Time) ([]store.
 	for d := range r.lateDays {
 		pending = append(pending, d)
 	}
-	sort.Slice(pending, func(i, j int) bool { return pending[i].Before(pending[j]) })
+	sort.Slice(pending, func(i, j int) bool {
+		a, b := r.lateDaysRead[pending[i]], r.lateDaysRead[pending[j]]
+		if !a.Equal(b) {
+			return a.Before(b)
+		}
+		return pending[i].Before(pending[j])
+	})
+	now := time.Now()
+	for d, at := range r.lateDaysRead {
+		if now.Sub(at) > time.Hour {
+			delete(r.lateDaysRead, d)
+		}
+	}
 	var out []store.ServiceDiscovery
 	for i, d := range pending {
 		if i == maxLateDaysPerPass {
@@ -494,6 +513,7 @@ func (r *Reconciler) readLateDays(ctx context.Context, from time.Time) ([]store.
 		}
 		out = append(out, rows...)
 		delete(r.lateDays, d)
+		r.lateDaysRead[d] = now
 	}
 	return out, nil
 }
