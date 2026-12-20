@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 
 import { describe, expect, it } from "vitest";
-import type { SchemaDependency, SchemaTopology } from "../api/types";
-import { buildSchemaGraph, chains, nearby, related } from "./schemaTopology";
+import type { FlowEdge, FlowSchemaRef, SchemaDependency, SchemaDirection, SchemaTopology } from "../api/types";
+import { buildSchemaGraph, chains, integrationSchemaGraph, nearby, related } from "./schemaTopology";
 
 const at = "2026-12-18T12:00:00Z";
 const schema = (id: string, senders: string[], receivers: string[]) => ({ id, name: id, senders, receivers });
@@ -124,5 +124,49 @@ describe("the schema graph", () => {
       ["x", "X"],
     ]);
     expect(chains(g).flatMap((c) => c.edges)).toHaveLength(g.edges.length);
+  });
+});
+
+describe("integrationSchemaGraph", () => {
+  const ref = (schema_id: string, direction: SchemaDirection, manual = false): FlowSchemaRef => ({
+    schema_id, name: schema_id, direction, manual, observed: !manual,
+  });
+  const call = (source: string, target: string, kind?: FlowEdge["kind"]): FlowEdge => ({ source, target, call_count: 3, error_count: 0, kind });
+  const draw = (by: Record<string, FlowSchemaRef[]>, calls: FlowEdge[], steps: SchemaTopology["steps"] = [], dependencies: SchemaDependency[] = []) => {
+    const g = integrationSchemaGraph(by, calls, { steps, dependencies });
+    const label = new Map(g.nodes.map((n) => [n.id, n.label]));
+    return { g, lines: g.edges.map((e) => `${label.get(e.source)} -${e.state}-> ${label.get(e.target)}`).sort() };
+  };
+
+  it("draws the integration's own schemas and steps, without the services' counts", () => {
+    const { g, lines } = draw(
+      { shop: [ref("A", "out")], hub: [ref("A", "in"), ref("B", "out")] },
+      [],
+      // hub also turns X into Y, for another integration.
+      [step("A", "B", "hub", 40), step("X", "Y", "hub", 90)],
+      [dep("A", "shop", "hub", "observed", 40), dep("X", "other", "hub", "observed", 90)],
+    );
+    expect(lines).toEqual(["A -observed-> hub", "hub -step-> B", "shop -step-> A"]);
+    expect(g.edges.every((e) => !e.label && e.count === 0)).toBe(true);
+  });
+
+  it("says how sure a dependency is", () => {
+    const by = { shop: [ref("A", "out")], hub: [ref("A", "in")] };
+    expect(draw(by, [], [], [dep("A", "shop", "hub", "assumed")]).lines).toContain("A -assumed-> hub");
+    expect(draw(by, []).lines).toContain("A -unknown-> hub");
+    expect(draw(by, [call("shop", "hub")]).lines).toContain("A -observed-> hub");
+    expect(draw(by, [call("shop", "hub", "confirmed")]).lines).toContain("A -confirmed-> hub");
+    // Sent by a service outside the integration: known all the same.
+    expect(draw({ hub: [ref("A", "in")] }, [], [], [dep("A", "outside", "hub", "observed", 2)]).lines).toEqual(["A -observed-> hub"]);
+  });
+
+  it("joins what is set by hand only when there is one way to", () => {
+    expect(draw({ hub: [ref("A", "in", true), ref("B", "out", true)] }, []).lines).toEqual(["A -unknown-> hub", "hub -step-> B"]);
+    const two = draw({ hub: [ref("A", "in", true), ref("C", "in", true), ref("B", "out", true)] }, []).g;
+    expect(two.nodes.filter((n) => n.label === "hub").length).toBeGreaterThan(1);
+  });
+
+  it("leaves out a schema that is only handled", () => {
+    expect(draw({ hub: [ref("A", "handles")] }, []).g.nodes).toEqual([]);
   });
 });

@@ -7,7 +7,9 @@
 // inspector would otherwise answer every click with a 404.
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import type { FlowResponse, IntegrationDetail, ServiceStatus } from "../api/types";
+import { api } from "../api/client";
+import type { FlowResponse, IntegrationDetail, SchemaTopology, ServiceStatus } from "../api/types";
+import { integrationSchemaGraph } from "../lib/schemaTopology";
 import type { traceStatesByService } from "../lib/traceNodeVisual";
 import { flowOrder } from "./IntegrationFlow";
 import IntegrationSchemas from "./IntegrationSchemas";
@@ -32,6 +34,31 @@ export default function ServiceFlowPanel({ detail, flow, window, onShowHistorica
   // Covers the app, details included. Only classes change, so the graph and
   // the selection stay as they were.
   const [full, setFull] = useState(false);
+
+  // What leads to what is read once somebody asks for the schema map, and
+  // again with the flow.
+  const [schemaMap, setSchemaMap] = useState(false);
+  const [topo, setTopo] = useState<SchemaTopology | null>(null);
+  const [schemaError, setSchemaError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!schemaMap) return;
+    let live = true;
+    api
+      .getSchemaTopology(window)
+      .then((t) => {
+        if (!live) return;
+        setTopo(t);
+        setSchemaError(null);
+      })
+      .catch((e) => live && setSchemaError(String((e as Error).message ?? e)));
+    return () => {
+      live = false;
+    };
+  }, [schemaMap, window, flow]);
+  const schemaGraph = useMemo(
+    () => (topo && flow?.service_schemas ? integrationSchemaGraph(flow.service_schemas, flow.edges, topo) : null),
+    [topo, flow],
+  );
 
   // Preselect the highest-error service so the inspector opens with
   // something useful on first load.
@@ -88,6 +115,10 @@ export default function ServiceFlowPanel({ detail, flow, window, onShowHistorica
           traceStates={traceStates}
           full={full}
           onFull={setFull}
+          schemaMap={schemaMap}
+          onSchemaMap={setSchemaMap}
+          schemaGraph={schemaGraph}
+          schemaError={schemaError}
         >
           {children}
         </ServiceFlowCard>

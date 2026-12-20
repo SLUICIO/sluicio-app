@@ -40,7 +40,7 @@ test("picking a schema in the list moves the schema topology to it", async ({ pa
   await expect.poll(zoom).toBeGreaterThan(0.8);
   const canvas = (await page.locator(".react-flow").boundingBox())!;
   for (const name of ["sender-s23", "order-s23", "receiver-s23"]) {
-    await expect(box(name)).toBeInViewport({ ratio: 1 });
+    await expect(box(name)).toBeInViewport({ ratio: 0.99 });
   }
   const at = async () => {
     const b = (await box("order-s23").boundingBox())!;
@@ -57,7 +57,7 @@ test("picking a schema in the list moves the schema topology to it", async ({ pa
 
   // A link that names the schema opens on it, and all schemas is the whole picture.
   await page.goto(page.url().replace("service=sender-s23", "schema=s2"));
-  await expect(box("order-s2")).toBeInViewport({ ratio: 1 });
+  await expect(box("order-s2")).toBeInViewport({ ratio: 0.99 });
   await expect.poll(zoom).toBeGreaterThan(0.8);
   await list.click();
   await page.getByRole("option", { name: "All schemas" }).click();

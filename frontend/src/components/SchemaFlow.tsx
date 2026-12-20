@@ -125,9 +125,13 @@ interface Props {
   selected: string[];
   // The node clicked, or null for the empty canvas.
   onSelect: (node: SchemaGraphNode | null) => void;
+  // Keep the whole picture in view, whatever is selected.
+  whole?: boolean;
+  // Fits the picture again when it changes: the box got another size.
+  fitKey?: unknown;
 }
 
-function Inner({ graph, selected, onSelect }: Props) {
+function Inner({ graph, selected, onSelect, whole, fitKey }: Props) {
   const rf = useReactFlow();
   const lines = useMemo(() => maxNameLines(graph.nodes.map((n) => n.label), canvasMeasure(), NAME_WIDTH), [graph]);
   const names = useMemo(() => nodeNames(graph.nodes.map((n) => n.label), canvasMeasure(), NAME_WIDTH), [graph]);
@@ -222,12 +226,12 @@ function Inner({ graph, selected, onSelect }: Props) {
   // empty canvas.
   const clicked = useRef<string | null>(null);
   const drawn = useRef(false);
-  const selection = selected.join("\n");
+  const selection = whole ? "" : selected.join("\n");
   useEffect(() => {
     const ids = selection ? selection.split("\n") : [];
     const click = clicked.current;
     clicked.current = null;
-    if (click !== null && (click === "" ? ids.length === 0 : ids.includes(click))) return;
+    if (!whole && click !== null && (click === "" ? ids.length === 0 : ids.includes(click))) return;
     const t = window.setTimeout(() => {
       rf.fitView({
         padding: 0.15,
@@ -236,11 +240,11 @@ function Inner({ graph, selected, onSelect }: Props) {
         ...(ids.length > 0 ? { nodes: [...nearby(graph, ids)].map((id) => ({ id })) } : {}),
       });
       drawn.current = true;
-    }, 0);
+    }, drawn.current ? 60 : 0);
     return () => window.clearTimeout(t);
     // Only a graph of another size moves the picture, not every read of it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rf, graph.nodes.length, graph.edges.length, selection]);
+  }, [rf, graph.nodes.length, graph.edges.length, selection, fitKey]);
 
   const pick = (node: SchemaGraphNode | null) => {
     clicked.current = node?.id ?? "";

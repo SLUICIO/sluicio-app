@@ -7,7 +7,7 @@
 // box for both, the picture would say that A can become D, which never
 // happened. Messages that lead to the same ones share a box.
 
-import type { SchemaDependency, SchemaTopology } from "../api/types";
+import type { FlowEdge, FlowSchemaRef, SchemaDependency, SchemaTopology, TopologySchema } from "../api/types";
 import { formatNumber } from "./format";
 
 export interface SchemaGraphNode {
@@ -101,6 +101,68 @@ export function buildSchemaGraph(t: SchemaTopology, showAssumed = true): SchemaG
     }
   }
   return { nodes, edges: [...edges.values()] };
+}
+
+// integrationSchemaGraph is the same picture of one integration. Which
+// schemas its services handle comes from its own flow, which holds its slice
+// of their traffic; the topology says what leads to what. The topology
+// counts whole services, so its counts are left out: a shared service would
+// show another integration's messages here.
+export function integrationSchemaGraph(
+  by: Record<string, FlowSchemaRef[]>,
+  calls: FlowEdge[],
+  topo: Pick<SchemaTopology, "steps" | "dependencies">,
+): SchemaGraph {
+  const schemas = new Map<string, TopologySchema>();
+  const steps: SchemaTopology["steps"] = [];
+  const has = (service: string, direction: FlowSchemaRef["direction"], id: string) =>
+    (by[service] ?? []).some((s) => s.direction === direction && s.schema_id === id);
+
+  for (const [service, refs] of Object.entries(by)) {
+    for (const r of refs) {
+      const s = schemas.get(r.schema_id) ?? { id: r.schema_id, name: r.name, version: r.version, senders: [], receivers: [] };
+      schemas.set(r.schema_id, s);
+      if (r.direction === "in") s.receivers.push(service);
+      if (r.direction === "out") s.senders.push(service);
+    }
+    const seen = topo.steps.filter(
+      (x) => x.service === service && has(service, "in", x.from_schema_id) && has(service, "out", x.to_schema_id),
+    );
+    steps.push(...seen.map((x) => ({ ...x, count: 0 })));
+    // Set by hand, one in: what the service sends can only come from that.
+    const ins = refs.filter((r) => r.direction === "in");
+    if (seen.length === 0 && ins.length === 1 && ins[0].manual) {
+      for (const out of refs.filter((r) => r.direction === "out" && r.manual)) {
+        steps.push({ from_schema_id: ins[0].schema_id, to_schema_id: out.schema_id, service, count: 0, last_seen_at: "" });
+      }
+    }
+  }
+
+  const dependencies = topo.dependencies.filter((d) => has(d.target, "in", d.schema_id));
+  // A call or a hand-off between a sender and a receiver carried it.
+  for (const s of schemas.values()) {
+    for (const target of s.receivers) {
+      for (const source of s.senders) {
+        const call = calls.find((e) => e.source === source && e.target === target);
+        if (!call || dependencies.some((d) => d.schema_id === s.id && d.source === source && d.target === target)) continue;
+        dependencies.push({
+          schema_id: s.id, source, target, joined: 0, sent: 0, received: 0,
+          state: call.kind === "confirmed" ? "confirmed" : "observed",
+          reason: `${source} and ${target} are joined in the flow.`,
+        });
+      }
+    }
+  }
+
+  const g = buildSchemaGraph({
+    enabled: true, schemas: [...schemas.values()], steps, dependencies, dismissed: [], environments: [], integrations: {},
+  });
+  // Only handled, neither received nor sent: nothing to draw a line to.
+  const joined = new Set(g.edges.flatMap((e) => [e.source, e.target]));
+  return {
+    nodes: g.nodes.filter((n) => joined.has(n.id)),
+    edges: g.edges.map((e) => (e.state === "observed" ? { ...e, count: 0, label: undefined } : e)),
+  };
 }
 
 // related is everything a node can be reached from and everything it leads

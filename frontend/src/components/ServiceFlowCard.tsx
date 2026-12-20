@@ -7,7 +7,10 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { FlowResponse, ServiceStatus } from "../api/types";
 import type { traceStatesByService } from "../lib/traceNodeVisual";
+import type { SchemaGraph } from "../lib/schemaTopology";
+import { useOpenSchema } from "../lib/schemaViewer";
 import IntegrationFlow from "./IntegrationFlow";
+import SchemaFlow from "./SchemaFlow";
 
 interface Props {
   // null while it loads.
@@ -20,11 +23,21 @@ interface Props {
   // Shown over the whole window, and how to get in and out of that.
   full: boolean;
   onFull: (full: boolean) => void;
+  // The same flow as schemas and the services between them, once it is asked
+  // for and read. Offered when the integration has any.
+  schemaMap: boolean;
+  onSchemaMap: (on: boolean) => void;
+  schemaGraph: SchemaGraph | null;
+  schemaError: string | null;
   // Said between the header and the graph: where one message got to.
   children?: ReactNode;
 }
 
-export default function ServiceFlowCard({ flow, onShowHistorical, selected, onSelect, statusByService, traceStates, full, onFull, children }: Props) {
+export default function ServiceFlowCard({ flow, onShowHistorical, selected, onSelect, statusByService, traceStates, full, onFull, schemaMap, onSchemaMap, schemaGraph, schemaError, children }: Props) {
+  const openSchema = useOpenSchema();
+  // One message's path is drawn over the services, so it has no schema map.
+  const canMap = Boolean(flow?.service_schemas) && !flow?.trace;
+  const mapped = schemaMap && canMap;
   return (
     <section
       className={`overflow-hidden rounded-lg border bg-surface-2 ${full ? "flex min-h-0 flex-1 flex-col" : ""}`}
@@ -60,7 +73,9 @@ export default function ServiceFlowCard({ flow, onShowHistorical, selected, onSe
             )}
           </h2>
           <p className="text-xs text-muted">
-            {flow?.trace
+            {mapped
+              ? "Click a schema to read it, a service to inspect. Dashed: no trace shows it. Dotted: sender unknown."
+              : flow?.trace
               ? "Showing where one message got to. Node colour is that message's path, not service health."
               : flow?.historical
                 ? "No traces in the selected range: showing services and hops discovered historically."
@@ -74,6 +89,16 @@ export default function ServiceFlowCard({ flow, onShowHistorical, selected, onSe
         </div>
         <div className="flex flex-none items-center gap-3 text-xs text-muted">
           {flow ? flowSummary(flow) : ""}
+          {canMap && (
+            <button
+              type="button"
+              className="btn btn--sm"
+              title={mapped ? "Back to the services and the calls between them" : "Draw each schema between the services that send and receive it"}
+              onClick={() => onSchemaMap(!mapped)}
+            >
+              {mapped ? "Show services only" : "Show schemas in map"}
+            </button>
+          )}
           <button
             type="button"
             className="btn btn--sm"
@@ -86,7 +111,25 @@ export default function ServiceFlowCard({ flow, onShowHistorical, selected, onSe
       </div>
       {children}
       <div style={full ? { flex: 1, minHeight: 0 } : { height: 360 }}>
-        {flow ? (
+        {flow && mapped ? (
+          schemaError ? (
+            <div className="alert alert--error m-4" role="alert">{schemaError}</div>
+          ) : !schemaGraph ? (
+            <div className="p-6 text-sm text-muted">Loading schemas…</div>
+          ) : schemaGraph.nodes.length === 0 ? (
+            <div className="p-6 text-sm text-muted">These services handle schemas, but none is known to receive or send one.</div>
+          ) : (
+            <SchemaFlow
+              graph={schemaGraph}
+              selected={schemaGraph.nodes.filter((n) => n.kind === "service" && n.label === selected).map((n) => n.id)}
+              onSelect={(n) =>
+                n?.kind === "schema" ? openSchema({ id: n.schemaId!, name: n.label, version: n.version }) : onSelect(n?.label ?? "")
+              }
+              whole
+              fitKey={full}
+            />
+          )
+        ) : flow ? (
           <IntegrationFlow
             nodes={flow.nodes}
             edges={flow.edges}
