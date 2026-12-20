@@ -459,7 +459,7 @@ func (h *Handlers) buildIntegrationSummaries(
 		gated := false
 		if startSpans := StartSpansOf(intRules); len(startSpans) > 0 {
 			gated = true
-			gt, ge, gErr := h.Store.DistinctTraceCountsGatedShared(r.Context(), matchedNames, startSpans, tr.From, tr.To, integAttrs)
+			gt, ge, gErr := h.Store.DistinctTraceCountsGatedShared(r.Context(), store.IntegrationSlice{Key: integ.ID.String(), Services: matchedNames, Groups: integAttrs}, startSpans, tr.From, tr.To)
 			if gErr != nil {
 				h.Logger.Warn("gated distinct trace counts failed", "integration", integ.ID, "err", gErr)
 			} else {
@@ -1262,7 +1262,7 @@ func (h *Handlers) getIntegration(w http.ResponseWriter, r *http.Request) {
 	if gated {
 		read(func() {
 			var cErr error
-			messageCount, errorMessageCount, cErr = h.Store.DistinctTraceCountsGatedShared(r.Context(), memberNames, startSpans, tr.From, tr.To, integAttrs)
+			messageCount, errorMessageCount, cErr = h.Store.DistinctTraceCountsGatedShared(r.Context(), store.IntegrationSlice{Key: id.String(), Services: memberNames, Groups: integAttrs}, startSpans, tr.From, tr.To)
 			if cErr != nil {
 				h.Logger.Warn("distinct trace counts failed", "err", cErr)
 			}

@@ -32,9 +32,11 @@ type fakeRoller struct {
 	refuse       string
 	refuseBefore time.Time
 	refused      int
+	// starts records the start spans of each hourly roll.
+	starts [][]string
 }
 
-func (f *fakeRoller) RollUpMinutes(_ context.Context, _, _, _ string, _ []string, _ [][]store.LogAttrFilter, from, to time.Time) error {
+func (f *fakeRoller) RollUpMinutes(_ context.Context, _, _, _ string, _ []string, _ [][]store.LogAttrFilter, _ []string, from, to time.Time) error {
 	if f.each != nil {
 		f.each()
 	}
@@ -45,7 +47,7 @@ func (f *fakeRoller) RollUpMinutes(_ context.Context, _, _, _ string, _ []string
 	return nil
 }
 
-func (f *fakeRoller) RollUpHours(_ context.Context, _, id, _ string, _ []string, _ [][]store.LogAttrFilter, from, to time.Time) error {
+func (f *fakeRoller) RollUpHours(_ context.Context, _, id, _ string, _ []string, _ [][]store.LogAttrFilter, starts []string, from, to time.Time) error {
 	if f.each != nil {
 		f.each()
 	}
@@ -58,6 +60,7 @@ func (f *fakeRoller) RollUpHours(_ context.Context, _, id, _ string, _ []string,
 	}
 	f.rolls = append(f.rolls, roll{from, to})
 	f.ids = append(f.ids, id)
+	f.starts = append(f.starts, starts)
 	return nil
 }
 
@@ -508,5 +511,42 @@ func TestFailedBackfillStepWaits(t *testing.T) {
 	}
 	if r.refused != 2 {
 		t.Fatalf("after the hold: %d refusals, want 2", r.refused)
+	}
+}
+
+// An integration whose rules name start spans is rolled with them under a
+// definition of its own: other start spans start it over like another
+// member would, and without them it is rolled as any other.
+func TestGatedScope(t *testing.T) {
+	id := uuid.New()
+	now := time.Date(2026, 12, 4, 21, 20, 0, 0, time.UTC)
+	r, st := &fakeRoller{}, memState{}
+	scope := Scope{ID: id, Services: []string{"orders"}, StartSpans: []string{"Start"}}
+	w := worker(r, st, []Scope{scope}, &now)
+	ctx := context.Background()
+	if err := w.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	gated := store.GatedRollupDefinition([]string{"orders"}, nil, []string{"Start"})
+	if got := st[id].Definition; got != gated || got == store.RollupDefinition([]string{"orders"}, nil) {
+		t.Fatalf("definition %q, want the gated %q", got, gated)
+	}
+	if len(r.starts) != 1 || len(r.starts[0]) != 1 || r.starts[0][0] != "Start" {
+		t.Fatalf("rolled with start spans %v", r.starts)
+	}
+	for _, c := range []struct {
+		name   string
+		starts []string
+	}{{"another start span", []string{"Begin"}}, {"no start span", nil}} {
+		scope.StartSpans = c.starts
+		w.Scopes = func(context.Context) ([]Scope, error) { return []Scope{scope}, nil }
+		now = now.Add(time.Hour)
+		if err := w.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		want := store.GatedRollupDefinition([]string{"orders"}, nil, c.starts)
+		if got := st[id]; got.Definition != want || !got.Until.Equal(now.Add(-lateMinutes*time.Minute).Truncate(time.Hour)) || !got.From.Equal(got.Until.Add(-24*time.Hour).Truncate(24*time.Hour)) {
+			t.Errorf("%s: %+v, want started over under %q", c.name, got, want)
+		}
 	}
 }

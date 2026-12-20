@@ -13,7 +13,9 @@
 // at most MaxHistory. An integration whose members, conditions or the
 // cell's environment key changed has a new definition: its coverage starts
 // over at the current hour and the history is rebuilt the same way, while
-// readers read its spans until the rollups cover what they ask for.
+// readers read its spans until the rollups cover what they ask for. So does
+// one whose trace-completion rules name other start spans: its rows also
+// count its messages under that gate (store.GatedRollupDefinition).
 //
 // The same tick keeps integration_minutely for the windows under a day: the
 // minutes closed since the last tick with lateMinutes before them again,
@@ -95,11 +97,13 @@ const failedStepHold = 10 * time.Minute
 // came late, and those of a trace spread wider than one roll.
 const RowShape = 5
 
-// Scope is one integration as the rollups read it.
+// Scope is one integration as the rollups read it. StartSpans is the
+// start-span gate of its trace-completion rules, nil for none.
 type Scope struct {
-	ID       uuid.UUID
-	Services []string
-	Groups   [][]store.LogAttrFilter
+	ID         uuid.UUID
+	Services   []string
+	Groups     [][]store.LogAttrFilter
+	StartSpans []string
 }
 
 // State is one integration's row of integration_rollup_state: the hours
@@ -119,8 +123,8 @@ type State struct {
 // Roller writes an integration's hourly and minute rows
 // (store.Store.RollUpHours, RollUpMinutes).
 type Roller interface {
-	RollUpHours(ctx context.Context, org, integrationID, def string, services []string, groups [][]store.LogAttrFilter, from, to time.Time) error
-	RollUpMinutes(ctx context.Context, org, integrationID, def string, services []string, groups [][]store.LogAttrFilter, from, to time.Time) error
+	RollUpHours(ctx context.Context, org, integrationID, def string, services []string, groups [][]store.LogAttrFilter, startSpans []string, from, to time.Time) error
+	RollUpMinutes(ctx context.Context, org, integrationID, def string, services []string, groups [][]store.LogAttrFilter, startSpans []string, from, to time.Time) error
 }
 
 // StateStore keeps what each integration's rollups cover.
@@ -243,7 +247,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 		if len(sc.Services) == 0 {
 			continue
 		}
-		p := &pending{sc: sc, def: store.RollupDefinition(sc.Services, sc.Groups)}
+		p := &pending{sc: sc, def: store.GatedRollupDefinition(sc.Services, sc.Groups, sc.StartSpans)}
 		st, ok := states[sc.ID]
 		if ok && w.Late != nil && now.Sub(st.Until) > lateKept {
 			// The record of late spans does not reach back to the last
@@ -275,7 +279,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 			if from.Before(st.From) {
 				from = st.From
 			}
-			if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, from, current); err != nil {
+			if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, sc.StartSpans, from, current); err != nil {
 				w.Log.Warn("rollup failed", "integration", sc.ID, "err", err)
 				p.failed = true
 				continue
@@ -290,7 +294,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 			if from.Before(p.st.MinutesFrom) {
 				from = p.st.MinutesFrom
 			}
-			if err := w.CH.RollUpMinutes(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, from, currentMinute); err != nil {
+			if err := w.CH.RollUpMinutes(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, sc.StartSpans, from, currentMinute); err != nil {
 				w.Log.Warn("minute rollup failed", "integration", sc.ID, "err", err)
 			} else {
 				p.st.MinutesUntil = currentMinute
@@ -380,7 +384,7 @@ func (w *Worker) backfill(ctx context.Context, org string, work []*pending, star
 			if from.Before(oldestMinute) {
 				from = oldestMinute
 			}
-			if err := w.CH.RollUpMinutes(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, from, st.MinutesFrom); err != nil {
+			if err := w.CH.RollUpMinutes(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, sc.StartSpans, from, st.MinutesFrom); err != nil {
 				w.Log.Warn("minute rollup backfill failed", "integration", sc.ID, "err", err)
 				w.hold(sc.ID, started)
 				stopped[p] = true
@@ -395,7 +399,7 @@ func (w *Worker) backfill(ctx context.Context, org string, work []*pending, star
 			if from.Before(st.From) {
 				from = st.From
 			}
-			if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, from, st.CompleteFrom); err != nil {
+			if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, sc.StartSpans, from, st.CompleteFrom); err != nil {
 				w.Log.Warn("rollup rebuild failed", "integration", sc.ID, "err", err)
 				w.hold(sc.ID, started)
 				stopped[p] = true
@@ -407,7 +411,7 @@ func (w *Worker) backfill(ctx context.Context, org string, work []*pending, star
 			if from.Before(oldest) {
 				from = oldest
 			}
-			if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, from, st.From); err != nil {
+			if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, sc.StartSpans, from, st.From); err != nil {
 				w.Log.Warn("rollup backfill failed", "integration", sc.ID, "err", err)
 				w.hold(sc.ID, started)
 				stopped[p] = true

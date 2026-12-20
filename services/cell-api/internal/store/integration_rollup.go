@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -138,6 +139,39 @@ func RollupDefinition(services []string, groups [][]LogAttrFilter) string {
 	return hex.EncodeToString(h.Sum(nil))[:32]
 }
 
+// rollupGateSep separates a definition's slice from its start-span gate.
+const rollupGateSep = "+"
+
+// GatedRollupDefinition is the definition of an integration's rollups when
+// its trace-completion rules name start spans: its RollupDefinition and the
+// start spans, so a changed rule rebuilds them as a changed condition does.
+// Only those rows carry the gated message counts (GatedTraces). With no
+// start span it is RollupDefinition, so an integration without a gate keeps
+// its rows.
+//
+// The slice comes first and whole, because every other rollup reader (the
+// sparkline, the members, the calls, the open errors) knows the slice and
+// not the rules: they read the same rows through holdsSlice.
+func GatedRollupDefinition(services []string, groups [][]LogAttrFilter, startSpans []string) string {
+	def := RollupDefinition(services, groups)
+	if len(startSpans) == 0 {
+		return def
+	}
+	sorted := append([]string(nil), startSpans...)
+	sort.Strings(sorted)
+	sorted = slices.Compact(sorted)
+	sum := sha256.Sum256([]byte(strings.Join(sorted, "\x00")))
+	return def + rollupGateSep + hex.EncodeToString(sum[:])[:16]
+}
+
+// holdsSlice reports whether rows written under definition rowDef answer a
+// read for definition def: the same one, or, when def names no gate, the
+// same slice rolled up with one. Gated rows carry every column ungated rows
+// do.
+func holdsSlice(rowDef, def string) bool {
+	return def != "" && (rowDef == def || (!strings.Contains(def, rollupGateSep) && strings.HasPrefix(rowDef, def+rollupGateSep)))
+}
+
 // withoutEnvironment drops the environment conditions a request adds to an
 // integration's groups (WithEnvironment): rollups keep every environment
 // apart, and the request's table filter picks the ones it reads. nil when a
@@ -161,16 +195,25 @@ func withoutEnvironment(groups [][]LogAttrFilter) [][]LogAttrFilter {
 // RollUpHours writes an integration's hourly rows for the whole hours in
 // [from, to) under definition def, replacing what an earlier roll wrote for
 // those hours. org is the organization the rows belong to; ctx must carry
-// its table filter. One thread, like the other background reads, so the
-// job never takes the cores from the pages.
-func (s *Store) RollUpHours(ctx context.Context, org, integrationID, def string, services []string, groups [][]LogAttrFilter, from, to time.Time) error {
-	return s.rollUp(ctx, hourGrain, org, integrationID, def, services, groups, from, to)
+// its table filter. startSpans is the start-span gate of its
+// trace-completion rules (GatedRollupDefinition), nil for none. One thread,
+// like the other background reads, so the job never takes the cores from
+// the pages.
+func (s *Store) RollUpHours(ctx context.Context, org, integrationID, def string, services []string, groups [][]LogAttrFilter, startSpans []string, from, to time.Time) error {
+	return s.rollUp(ctx, hourGrain, org, integrationID, def, rollupScope{services, groups, startSpans}, from, to)
 }
 
 // RollUpMinutes is RollUpHours for the minute rollups, for windows under a
 // day.
-func (s *Store) RollUpMinutes(ctx context.Context, org, integrationID, def string, services []string, groups [][]LogAttrFilter, from, to time.Time) error {
-	return s.rollUp(ctx, minuteGrain, org, integrationID, def, services, groups, from, to)
+func (s *Store) RollUpMinutes(ctx context.Context, org, integrationID, def string, services []string, groups [][]LogAttrFilter, startSpans []string, from, to time.Time) error {
+	return s.rollUp(ctx, minuteGrain, org, integrationID, def, rollupScope{services, groups, startSpans}, from, to)
+}
+
+// rollupScope is what one integration's rows are rolled from.
+type rollupScope struct {
+	services   []string
+	groups     [][]LogAttrFilter
+	startSpans []string
 }
 
 // rollupPad is how far before a roll's range the spans it joins to may
@@ -213,22 +256,22 @@ func contextPad(g rollupGrain, groups [][]LogAttrFilter) time.Duration {
 // gigabytes before it failed, and the integration's older hours were never
 // rolled. Rolling an hour at a time is what the forward rolls do anyway, so
 // the rows are the same.
-func (s *Store) rollUp(ctx context.Context, g rollupGrain, org, integrationID, def string, services []string, groups [][]LogAttrFilter, from, to time.Time) error {
-	err := s.rollUpRange(ctx, g, org, integrationID, def, services, groups, from, to)
+func (s *Store) rollUp(ctx context.Context, g rollupGrain, org, integrationID, def string, sc rollupScope, from, to time.Time) error {
+	err := s.rollUpRange(ctx, g, org, integrationID, def, sc, from, to)
 	if err == nil || !isMemoryLimit(err) || to.Sub(from) <= time.Hour {
 		return err
 	}
-	return s.rollUpByHour(ctx, g, org, integrationID, def, services, groups, from, to)
+	return s.rollUpByHour(ctx, g, org, integrationID, def, sc, from, to)
 }
 
 // rollUpByHour rolls [from, to) one hour per statement.
-func (s *Store) rollUpByHour(ctx context.Context, g rollupGrain, org, integrationID, def string, services []string, groups [][]LogAttrFilter, from, to time.Time) error {
+func (s *Store) rollUpByHour(ctx context.Context, g rollupGrain, org, integrationID, def string, sc rollupScope, from, to time.Time) error {
 	for t := from; t.Before(to); {
 		next := t.Truncate(time.Hour).Add(time.Hour)
 		if next.After(to) {
 			next = to
 		}
-		if err := s.rollUpRange(ctx, g, org, integrationID, def, services, groups, t, next); err != nil {
+		if err := s.rollUpRange(ctx, g, org, integrationID, def, sc, t, next); err != nil {
 			return err
 		}
 		t = next
@@ -243,7 +286,8 @@ func isMemoryLimit(err error) bool {
 	return errors.As(err, &ex) && ex.Code == 241
 }
 
-func (s *Store) rollUpRange(ctx context.Context, g rollupGrain, org, integrationID, def string, services []string, groups [][]LogAttrFilter, from, to time.Time) error {
+func (s *Store) rollUpRange(ctx context.Context, g rollupGrain, org, integrationID, def string, sc rollupScope, from, to time.Time) error {
+	services, groups := sc.services, sc.groups
 	if len(services) == 0 || !to.After(from) {
 		return nil
 	}
@@ -264,6 +308,10 @@ func (s *Store) rollUpRange(ctx context.Context, g rollupGrain, org, integration
 		gateArgs = append([]any{from.Add(-rollupPad), to}, anyStrings(services)...)
 		gateArgs = append(gateArgs, sliceArgs...)
 	}
+	// g marks the traces with a start span near the range (startGate):
+	// the gated message counts are the slice's traces among them, each
+	// counted where its spans of the slice are, as Traces is.
+	gate, gateStartArgs := startGate(services, sc.startSpans, from, to)
 	cols, sel, out := "", "", ""
 	if g.errors {
 		cols = ", LastErrorAt, LastError"
@@ -281,18 +329,20 @@ func (s *Store) rollUpRange(ctx context.Context, g rollupGrain, org, integration
 	// consumer traces per hand-off between members (the remembered shape,
 	// KnownEdges), read like the flow's live hand-offs: every member span
 	// carrying a link, whatever the conditions, joined to the linked span
-	// in the same window.
+	// in the same window. GatedTraces: the slice's traces that are
+	// messages of a start-span gate (MessageCounts).
 	q := fmt.Sprintf(`
-		INSERT INTO %[1]s (OrganizationId, IntegrationId, Definition, Environment, %[2]s, Traces, ErrorTraces, Durations, Spans, ServiceErrors, MemberTraces, MemberErrorTraces, EdgeTraces, EdgeErrorTraces, LinkTraces%[3]s, BuiltAt)
-		SELECT ?, ?, ?, m.env, m.t, m.tr, m.er, m.du, m.sp, m.se, m.mt, m.me, e.et, e.ee, l.lt%[5]s, now64(3)
+		INSERT INTO %[1]s (OrganizationId, IntegrationId, Definition, Environment, %[2]s, Traces, ErrorTraces, Durations, Spans, ServiceErrors, MemberTraces, MemberErrorTraces, EdgeTraces, EdgeErrorTraces, LinkTraces, GatedTraces, GatedErrorTraces%[3]s, BuiltAt)
+		SELECT ?, ?, ?, m.env, m.t, m.tr, m.er, m.du, m.sp, m.se, m.mt, m.me, e.et, e.ee, l.lt, m.gt, m.ge%[5]s, now64(3)
 		FROM (
 		    SELECT env, %[4]s(Timestamp) AS t,
 		           uniqStateIf(TraceId, s) AS tr, uniqStateIf(TraceId, s AND StatusCode = 'Error') AS er,
+		           uniqStateIf(TraceId, s AND g) AS gt, uniqStateIf(TraceId, s AND g AND StatusCode = 'Error') AS ge,
 		           quantileTDigestStateIf(0.95)(DurationNs, s) AS du, toUInt64(countIf(s)) AS sp,
 		           mapFromArrays((maxMapIf([svc], [Timestamp], s AND StatusCode = 'Error') AS sem).1, sem.2) AS se,
 		           uniqMapState(map(svc, TraceId)) AS mt, uniqMapStateIf(map(svc, TraceId), StatusCode = 'Error') AS me%[6]s
 		    FROM (
-		        SELECT Timestamp, TraceId, toString(ServiceName) AS svc, StatusCode, DurationNs, %[7]s AS env, %[8]s AS s
+		        SELECT Timestamp, TraceId, toString(ServiceName) AS svc, StatusCode, DurationNs, %[7]s AS env, %[8]s AS s, %[11]s AS g
 		        FROM traces
 		        WHERE Timestamp >= ? AND Timestamp < ? AND ServiceName IN (%[9]s)%[10]s
 		    )
@@ -334,11 +384,12 @@ func (s *Store) rollUpRange(ctx context.Context, g rollupGrain, org, integration
 		    GROUP BY env, t
 		) AS l ON l.env = m.env AND l.t = m.t
 		SETTINGS max_threads = 1, join_algorithm = 'auto', max_bytes_in_join = 268435456`,
-		g.table, g.column, cols, g.startOf, out, sel, env, inSlice, in, traceGate)
+		g.table, g.column, cols, g.startOf, out, sel, env, inSlice, in, traceGate, gate)
 	args := []any{org, integrationID, def}
 	if inSlice != "1" {
 		args = append(args, sliceArgs...)
 	}
+	args = append(args, gateStartArgs...)
 	args = append(args, from, to)
 	args = append(args, anyStrings(services)...)
 	args = append(args, gateArgs...)
@@ -355,6 +406,29 @@ func (s *Store) rollUpRange(ctx context.Context, g rollupGrain, org, integration
 		return fmt.Errorf("roll up %s (%s): %w", integrationID, g.column, err)
 	}
 	return nil
+}
+
+// StartSpanContext is how far around the spans it counts a message's start
+// span is looked for: as far as the message list evaluates the conditions
+// about a whole trace around its window (messageContext). A message whose
+// start span lies further from its other spans than that is counted where
+// the start span is, when that is a span of the slice, and not where the
+// others are.
+const StartSpanContext = messageContext
+
+// startGate is the condition that a span's trace has a start span (one of
+// startSpans, on a member) within StartSpanContext of [from, to): whether the
+// trace is a message of a start-span gate. "0" with no start span. The
+// lookup reads the members' spans of those names alone, which the traces
+// table's order (ServiceName, SpanName, time) finds without a scan.
+func startGate(services, startSpans []string, from, to time.Time) (string, []any) {
+	if len(startSpans) == 0 || len(services) == 0 {
+		return "0", nil
+	}
+	args := []any{from.Add(-StartSpanContext), to.Add(StartSpanContext)}
+	args = append(args, anyStrings(services)...)
+	args = append(args, anyStrings(startSpans)...)
+	return `TraceId IN (SELECT TraceId FROM traces WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (` + marks(len(services)) + `) AND SpanName IN (` + marks(len(startSpans)) + `))`, args
 }
 
 func anyStrings(in []string) []any {
@@ -430,9 +504,10 @@ func rollupWindow(g rollupGrain, sl IntegrationSlice, from, to time.Time) (rollu
 // that and not on the hour leaves its end to spans (live).
 func planRollups(g rollupGrain, key, def string, from, to time.Time) (rollupPlan, bool) {
 	cov, ok := coverageFor(g.coverage, key)
-	if !ok || def == "" || cov.Definition != def {
+	if !ok || !holdsSlice(cov.Definition, def) {
 		return rollupPlan{}, false
 	}
+	def = cov.Definition
 	start, until := from.UTC().Truncate(g.unit), to.UTC().Truncate(g.unit)
 	if until.After(cov.Until) && until.Sub(cov.Until) <= g.maxLag {
 		until = cov.Until
@@ -498,7 +573,7 @@ func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from
 	shared := s.readAllRollups(ctx, g, from, to, grid, len(slices) > 1)
 	var todo []IntegrationSlice
 	for _, sl := range slices {
-		if e, ok := shared[sl.Key]; ok && len(sl.Services) > 0 && e.def == RollupDefinition(sl.Services, withoutEnvironment(sl.Groups)) {
+		if e, ok := shared[sl.Key]; ok && len(sl.Services) > 0 && holdsSlice(e.def, RollupDefinition(sl.Services, withoutEnvironment(sl.Groups))) {
 			st := e.stat
 			st.Series = append([]int(nil), e.stat.Series...)
 			st.Failed = append([]int(nil), e.stat.Failed...)
@@ -559,6 +634,63 @@ func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from
 		out[k] = st
 	}
 	return out, rest, nil
+}
+
+// messageParts returns the parts of a read of a slice's messages over
+// [from, to] from its rollups of grain g, in the columns mergeRollupRows
+// reads: with start spans the gated counts of a gate rolled up under
+// GatedRollupDefinition, without them the slice's traces. The end the
+// rollups leave to spans is read from spans, through the same gate. ok is
+// false when the rollups do not cover the window for that definition.
+//
+// A message is counted in every unit its spans of the slice are in, as
+// Traces counts the slice's traces, never where its start span is: a
+// failure, or a part of the slice, that came after the start span's unit
+// was rolled (a long message, telemetry exported late) is counted when its
+// own unit is rolled, from the start span already stored.
+func messageParts(g rollupGrain, sl IntegrationSlice, startSpans []string, from, to time.Time) (inner []string, args []any, ok bool) {
+	if len(sl.Services) == 0 {
+		return nil, nil, false
+	}
+	plan, ok := planRollups(g, sl.Key, GatedRollupDefinition(sl.Services, withoutEnvironment(sl.Groups), startSpans), from, to)
+	if !ok {
+		return nil, nil, false
+	}
+	cols := "Traces AS t, ErrorTraces AS e"
+	if len(startSpans) > 0 {
+		cols = "GatedTraces AS t, GatedErrorTraces AS e"
+	}
+	errCols := ""
+	if g.errors {
+		errCols = ", LastErrorAt AS le, LastError AS lx"
+	}
+	for _, p := range plan.parts {
+		inner = append(inner, fmt.Sprintf(`
+		    SELECT toString(?) AS k, %[4]s AS h, %[5]s, Durations AS d, Spans AS n%[3]s
+		    FROM %[2]s FINAL
+		    WHERE IntegrationId = ? AND Definition = ? AND %[1]s >= ? AND %[1]s < ?`, p.grain.column, p.grain.table, errCols, p.bucket(), cols))
+		args = append(args, sl.Key, sl.Key, plan.def, p.from, p.until)
+	}
+	if plan.live != nil {
+		sliceSQL, sliceArgs := checkSliceClause(sl.Groups, plan.live.From, plan.live.To)
+		gate, gateArgs := startGate(sl.Services, startSpans, plan.live.From, plan.live.To)
+		gateSQL := ""
+		if len(startSpans) > 0 {
+			gateSQL = " AND " + gate
+		}
+		inner = append(inner, fmt.Sprintf(`
+		    SELECT toString(?) AS k, toStartOfHour(Timestamp) AS h, uniqState(TraceId) AS t,
+		           uniqStateIf(TraceId, StatusCode = 'Error') AS e,
+		           quantileTDigestState(0.95)(DurationNs) AS d, toUInt64(count()) AS n
+		    FROM traces
+		    WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (%s)%s%s
+		    GROUP BY h`, marks(len(sl.Services)), sliceSQL, gateSQL))
+		args = append(args, sl.Key, plan.live.From, plan.live.To)
+		args = append(args, anyStrings(sl.Services)...)
+		args = append(args, sliceArgs...)
+		args = append(args, gateArgs...)
+	}
+	return inner, args, true
 }
 
 // mergeRollupRows runs the parts of a rollup read (each a SELECT of k, h,
@@ -823,11 +955,11 @@ func (s *Store) RolledEnvironments(ctx context.Context, sl IntegrationSlice, fro
 	if !ok {
 		return nil, false, nil
 	}
-	def := RollupDefinition(sl.Services, withoutEnvironment(sl.Groups))
 	start := from.UTC().Truncate(time.Minute)
-	if def != cov.Definition || start.Before(cov.From) || to.Sub(cov.Until) > minuteRollupMaxLag {
+	if !holdsSlice(cov.Definition, RollupDefinition(sl.Services, withoutEnvironment(sl.Groups))) || start.Before(cov.From) || to.Sub(cov.Until) > minuteRollupMaxLag {
 		return nil, false, nil
 	}
+	def := cov.Definition
 	until := to.UTC().Truncate(time.Minute)
 	if cov.Until.Before(until) {
 		until = cov.Until
@@ -865,7 +997,7 @@ func rolledRanges(sl IntegrationSlice, from, to time.Time) (def string, hours, m
 	if len(sl.Services) == 0 || !to.After(from) {
 		return "", timeRange{}, timeRange{}, nil, false
 	}
-	def = RollupDefinition(sl.Services, withoutEnvironment(sl.Groups))
+	slice := RollupDefinition(sl.Services, withoutEnvironment(sl.Groups))
 	clip := func(r timeRange) timeRange {
 		if r.From.Before(from) {
 			r.From = from
@@ -876,7 +1008,8 @@ func rolledRanges(sl IntegrationSlice, from, to time.Time) (def string, hours, m
 		return r
 	}
 	var covered []timeRange
-	if c, found := coverageFor(hourGrain.coverage, sl.Key); found && c.Definition == def && !c.CompleteFrom.IsZero() {
+	if c, found := coverageFor(hourGrain.coverage, sl.Key); found && holdsSlice(c.Definition, slice) && !c.CompleteFrom.IsZero() {
+		def = c.Definition
 		start := c.CompleteFrom
 		if start.Before(c.From) {
 			start = c.From
@@ -885,7 +1018,8 @@ func rolledRanges(sl IntegrationSlice, from, to time.Time) (def string, hours, m
 			covered = append(covered, hours)
 		}
 	}
-	if c, found := coverageFor(minuteGrain.coverage, sl.Key); found && c.Definition == def {
+	if c, found := coverageFor(minuteGrain.coverage, sl.Key); found && holdsSlice(c.Definition, slice) && (def == "" || c.Definition == def) {
+		def = c.Definition
 		if minutes = clip(timeRange{c.From, c.Until}); minutes.To.After(minutes.From) {
 			covered = append(covered, minutes)
 		}
@@ -1056,12 +1190,12 @@ func (s *Store) KnownEdges(ctx context.Context, sl IntegrationSlice) ([]KnownEdg
 	if !ok {
 		return nil, false, nil
 	}
-	def := RollupDefinition(sl.Services, withoutEnvironment(sl.Groups))
+	def := cov.Definition
 	from := cov.CompleteFrom
 	if from.Before(cov.From) {
 		from = cov.From
 	}
-	if def != cov.Definition || cov.CompleteFrom.IsZero() || !cov.Until.After(from) {
+	if !holdsSlice(def, RollupDefinition(sl.Services, withoutEnvironment(sl.Groups))) || cov.CompleteFrom.IsZero() || !cov.Until.After(from) {
 		return nil, false, nil
 	}
 	rows, err := s.conn.Query(ctx, `

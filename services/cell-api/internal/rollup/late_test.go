@@ -134,3 +134,35 @@ func TestLateRanges(t *testing.T) {
 		t.Errorf("ranges %v, left %v", got, set)
 	}
 }
+
+// For an integration with a start-span gate the late minutes are rolled
+// with the hour around them: spans of the slice rolled before a start span
+// that came late (a root span, exported when the job ended) are messages
+// once it is there.
+func TestLateSpansAroundAGate(t *testing.T) {
+	id := uuid.New()
+	now := time.Date(2026, 12, 20, 15, 30, 0, 0, time.UTC)
+	hour := now.Truncate(time.Hour)
+	oldest := hour.Add(-MaxHistory).Truncate(24 * time.Hour)
+	st := memState{id: {Definition: store.GatedRollupDefinition([]string{"orders"}, nil, []string{"Start"}), Shape: RowShape,
+		From: oldest, CompleteFrom: oldest, Until: hour, MinutesFrom: now.Add(-store.MinuteRollupHistory), MinutesUntil: now}}
+	r := &fakeRoller{}
+	w := worker(r, st, []Scope{{ID: id, Services: []string{"orders"}, StartSpans: []string{"Start"}}}, &now)
+	late := hour.Add(-5*time.Hour + 10*time.Minute)
+	w.Late = func(context.Context, string, time.Time) ([]store.LateMinute, error) {
+		return []store.LateMinute{{Service: "orders", Minute: late, Arrived: now}}, nil
+	}
+	w.Marks = memMarks{}
+	if err := w.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// 9:10 late: the minutes 8:10 to 10:10, in steps of two hours at most,
+	// and the hours 8 to 10.
+	from, to := late.Add(-store.StartSpanContext), late.Add(store.StartSpanContext+time.Minute)
+	if len(r.minutes) != 2 || r.minutes[0].from != from || r.minutes[0].to != from.Add(minuteBackfillStep) || r.minutes[1] != (roll{from.Add(minuteBackfillStep), to}) {
+		t.Errorf("minutes rolled again: %v, want %s to %s", r.minutes, from, to)
+	}
+	if len(r.rolls) != 1 || r.rolls[0] != (roll{late.Truncate(time.Hour).Add(-time.Hour), late.Truncate(time.Hour).Add(2 * time.Hour)}) {
+		t.Errorf("hours rolled again: %v", r.rolls)
+	}
+}

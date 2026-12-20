@@ -50,6 +50,20 @@ type lateKey struct {
 
 type lateDue struct{ hours, minutes map[time.Time]bool }
 
+// around queues the minutes and hours within store.StartSpanContext of a
+// late minute too, for an integration with a start-span gate: its spans of
+// the slice are counted as messages when a start span lies that close, and
+// those rolled before a late start span came (a job's root span, exported
+// when the job ends) are rolled again to count it.
+func (d *lateDue) around(minute time.Time) {
+	for t := minute.Add(-store.StartSpanContext); !t.After(minute.Add(store.StartSpanContext)); t = t.Add(time.Minute) {
+		d.minutes[t] = true
+	}
+	for t := minute.Add(-store.StartSpanContext).Truncate(time.Hour); !t.After(minute.Add(store.StartSpanContext)); t = t.Add(time.Hour) {
+		d.hours[t] = true
+	}
+}
+
 // readLate queues the hours and minutes that spans reached late since the
 // last read, for every integration with the service among its members.
 func (w *Worker) readLate(ctx context.Context, org string, work []*pending) {
@@ -107,6 +121,9 @@ func (w *Worker) readLate(ctx context.Context, org string, work []*pending) {
 			}
 			d.hours[r.Minute.Truncate(time.Hour)] = true
 			d.minutes[r.Minute] = true
+			if len(p.sc.StartSpans) > 0 {
+				d.around(r.Minute)
+			}
 		}
 	}
 	q.seen = seen
@@ -136,7 +153,7 @@ func (w *Worker) rollLate(ctx context.Context, org string, work []*pending, star
 			unit     time.Duration
 			max      time.Duration
 			from, to time.Time
-			roll     func(context.Context, string, string, string, []string, [][]store.LogAttrFilter, time.Time, time.Time) error
+			roll     func(context.Context, string, string, string, []string, [][]store.LogAttrFilter, []string, time.Time, time.Time) error
 		}
 		rolled := false
 		for _, s := range []step{
@@ -150,7 +167,7 @@ func (w *Worker) rollLate(ctx context.Context, org string, work []*pending, star
 					}
 					return true
 				}
-				if err := s.roll(ctx, org, p.sc.ID.String(), p.def, p.sc.Services, p.sc.Groups, r[0], r[1]); err != nil {
+				if err := s.roll(ctx, org, p.sc.ID.String(), p.def, p.sc.Services, p.sc.Groups, p.sc.StartSpans, r[0], r[1]); err != nil {
 					w.Log.Warn("late spans not counted yet", "integration", p.sc.ID, "from", r[0], "to", r[1], "err", err)
 					w.hold(p.sc.ID, started)
 					break

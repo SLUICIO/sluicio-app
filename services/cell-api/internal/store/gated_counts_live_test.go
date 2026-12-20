@@ -61,14 +61,14 @@ func TestGatedCountsSharedLive(t *testing.T) {
 		[3]string{"stray", "load", "Error"},
 	)
 	svcs, start := []string{svc}, []string{"Start"}
-	total, errored, err := s.DistinctTraceCountsGatedShared(ctx, svcs, start, from, to, nil)
+	sl := IntegrationSlice{Key: "gated", Services: svcs}
+	total, errored, err := s.DistinctTraceCountsGatedShared(ctx, sl, start, from, to)
 	if err != nil || total != 2 || errored != 1 {
 		t.Fatalf("gated counts: %d messages, %d failed (%v), want 2 and 1", total, errored, err)
 	}
 
-	// The same two over time: one bucket each, however many buckets their
-	// spans reach, and nothing for the stray.
-	sl := IntegrationSlice{Key: "gated", Services: svcs}
+	// The same two over time, in the bucket their spans are in, and nothing
+	// for the stray.
 	traffic, err := s.IntegrationTraffic(ctx, sl, start, from, to)
 	if err != nil {
 		t.Fatal(err)
@@ -84,14 +84,14 @@ func TestGatedCountsSharedLive(t *testing.T) {
 	// A third message: the list keeps its answer until the TTL, the
 	// integration's page sees it at once.
 	write([3]string{"late", "Start", "Ok"})
-	if total, _, err := s.DistinctTraceCountsGatedShared(ctx, svcs, start, from, to, nil); err != nil || total != 2 {
+	if total, _, err := s.DistinctTraceCountsGatedShared(ctx, sl, start, from, to); err != nil || total != 2 {
 		t.Errorf("shared read within the TTL: %d (%v), want the shared 2", total, err)
 	}
 	if total, _, err := s.DistinctTraceCountsGated(ctx, svcs, start, from, to, nil); err != nil || total != 3 {
 		t.Errorf("unshared read: %d (%v), want 3", total, err)
 	}
 	// Another gate is another question, never answered from the first.
-	if total, errored, err := s.DistinctTraceCountsGatedShared(ctx, svcs, []string{"load"}, from, to, nil); err != nil || total != 3 || errored != 2 {
+	if total, errored, err := s.DistinctTraceCountsGatedShared(ctx, sl, []string{"load"}, from, to); err != nil || total != 3 || errored != 2 {
 		t.Errorf("another start span: %d messages, %d failed (%v), want 3 and 2", total, errored, err)
 	}
 }

@@ -136,7 +136,7 @@ func TestRollupLive(t *testing.T) {
 	cov := map[string]RollupCoverage{}
 	for _, sl := range slices {
 		def := RollupDefinition(sl.Services, sl.Groups)
-		if err := s.RollUpHours(octx, org, sl.Key, def, sl.Services, sl.Groups, start, current); err != nil {
+		if err := s.RollUpHours(octx, org, sl.Key, def, sl.Services, sl.Groups, nil, start, current); err != nil {
 			t.Fatal(err)
 		}
 		cov[sl.Key] = RollupCoverage{Definition: def, From: start, Until: current, CompleteFrom: start}
@@ -146,7 +146,7 @@ func TestRollupLive(t *testing.T) {
 	// to), the rows are those of the roll in one statement.
 	for _, sl := range slices {
 		def := RollupDefinition(sl.Services, sl.Groups)
-		if err := s.rollUpByHour(octx, hourGrain, org, sl.Key+"-h", def, sl.Services, sl.Groups, start, current); err != nil {
+		if err := s.rollUpByHour(octx, hourGrain, org, sl.Key+"-h", def, rollupScope{sl.Services, sl.Groups, nil}, start, current); err != nil {
 			t.Fatal(err)
 		}
 		var hours, differ uint64
@@ -175,7 +175,7 @@ func TestRollupLive(t *testing.T) {
 	for _, sl := range slices {
 		def := RollupDefinition(sl.Services, sl.Groups)
 		mFrom := currentMinute.Add(-MinuteRollupHistory)
-		if err := s.RollUpMinutes(octx, org, sl.Key, def, sl.Services, sl.Groups, mFrom, currentMinute); err != nil {
+		if err := s.RollUpMinutes(octx, org, sl.Key, def, sl.Services, sl.Groups, nil, mFrom, currentMinute); err != nil {
 			t.Fatal(err)
 		}
 		minuteCov[sl.Key] = RollupCoverage{Definition: def, From: mFrom, Until: currentMinute, CompleteFrom: mFrom}
@@ -648,7 +648,7 @@ func hammerRollups(t *testing.T, addr, db, org string, slices []IntegrationSlice
 		},
 		func(ctx context.Context) error {
 			sl := slices[2]
-			return s.RollUpMinutes(ctx, org, sl.Key, RollupDefinition(sl.Services, sl.Groups), sl.Services, sl.Groups, now.Add(-time.Hour), now)
+			return s.RollUpMinutes(ctx, org, sl.Key, RollupDefinition(sl.Services, sl.Groups), sl.Services, sl.Groups, nil, now.Add(-time.Hour), now)
 		},
 	}
 	for r := 0; r < rounds; r++ {

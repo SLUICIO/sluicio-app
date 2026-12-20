@@ -432,31 +432,55 @@ func ackedWithin(services []string, q SliceQuery) bool {
 	return false
 }
 
-// DistinctTraceCountsGatedShared is DistinctTraceCountsGated for the
-// integration list, the dashboard and the integration's page, shared like
+// DistinctTraceCountsGatedShared is MessageCounts for the integration
+// list, the dashboard and the integration's page, shared like
 // SliceTraceStatsShared, which gives the same pages an ungated
 // integration's numbers: every reader of the same window, environment,
 // members, start spans and conditions gets one answer for sharedReadTTL
 // of the window.
-//
-// A gated integration's count cannot come from the rollups, which count
-// every trace through the members whether or not it began with a start
-// span, so each read scans the window's spans and groups them by trace.
-// Read once a row on every 10-second refresh, a list over 7 days kept
-// ClickHouse reading gigabytes per gated integration per refresh, and
-// the integration's page did the same on its own refresh.
-func (s *Store) DistinctTraceCountsGatedShared(ctx context.Context, serviceNames, startSpans []string, from, to time.Time, attrGroups [][]LogAttrFilter) (total, errored uint64, err error) {
+func (s *Store) DistinctTraceCountsGatedShared(ctx context.Context, sl IntegrationSlice, startSpans []string, from, to time.Time) (total, errored uint64, err error) {
 	now := time.Now()
 	window := to.Sub(from).Round(time.Second)
-	key := fmt.Sprintf("gated|%d|%s|%s|%q|%q|%s", lateRecounts.of(serviceNames, now), imclickhouse.TableFilterKey(ctx), sharedWindowKey(from, to, now),
-		strings.Join(serviceNames, "\x00"), strings.Join(startSpans, "\x00"), groupsKey(attrGroups))
+	key := fmt.Sprintf("gated|%d|%s|%s|%s|%q|%q|%s", lateRecounts.of(sl.Services, now), imclickhouse.TableFilterKey(ctx), sharedWindowKey(from, to, now),
+		sl.Key, strings.Join(sl.Services, "\x00"), strings.Join(startSpans, "\x00"), groupsKey(sl.Groups))
 	if st, ok := s.sliceStats.lookup(key, now); ok {
 		return st.Traces, st.ErrorTraces, nil
 	}
-	total, errored, err = s.DistinctTraceCountsGated(ctx, serviceNames, startSpans, from, to, attrGroups)
+	total, errored, err = s.MessageCounts(ctx, sl, startSpans, from, to)
 	if err != nil {
 		return 0, 0, err
 	}
 	s.sliceStats.store(key, SliceStat{Traces: total, ErrorTraces: errored}, sharedReadTTL(window), now)
 	return total, errored, nil
+}
+
+// MessageCounts returns a slice's messages over [from, to] and how many of
+// them failed. With start spans (the gate of its trace-completion rules)
+// those are its traces with a start span near them (startGate,
+// DistinctTraceCountsGated), without every trace of the slice
+// (DistinctTraceCounts). From the rollups where they cover the window, as
+// the cards read an ungated integration's numbers, and from spans where
+// they do not.
+//
+// The gated count read the window's spans and grouped them by trace on
+// every read: on a cell at a million spans a day 6.8 GiB and 12-15 s a
+// week, for each gated integration on the dashboard, its page, its graph
+// and each tick of its low-traffic check. From the rollups it is one
+// integration's hourly rows.
+func (s *Store) MessageCounts(ctx context.Context, sl IntegrationSlice, startSpans []string, from, to time.Time) (total, errored uint64, err error) {
+	if len(sl.Services) == 0 {
+		return 0, 0, nil
+	}
+	if g, ok := grainFor(to.Sub(from)); ok {
+		if inner, args, ok := messageParts(g, sl, startSpans, from, to); ok {
+			if err := s.conn.QueryRow(ctx, `
+				SELECT toUInt64(uniqMerge(t)), toUInt64(uniqMerge(e))
+				FROM (`+strings.Join(inner, "\n\t\t    UNION ALL")+`
+				)`, args...).Scan(&total, &errored); err != nil {
+				return 0, 0, fmt.Errorf("rolled message counts: %w", err)
+			}
+			return total, errored, nil
+		}
+	}
+	return s.DistinctTraceCountsGated(ctx, sl.Services, startSpans, from, to, sl.Groups)
 }
