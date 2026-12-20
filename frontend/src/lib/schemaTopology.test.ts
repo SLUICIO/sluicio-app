@@ -57,6 +57,8 @@ describe("the schema graph", () => {
 
   it("shows only that it was received when assumptions are hidden", () => {
     expect(lines(stopped, false)).toContain("schema:B unknown service:svc-c|");
+    const edge = buildSchemaGraph(stopped, false).edges.find((e) => e.source === "schema:B")!;
+    expect(edge.label).toBe("Sender unknown");
   });
 
   it("draws a service once per pairing, so it never claims one it did not see", () => {

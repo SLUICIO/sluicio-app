@@ -59,7 +59,7 @@ function received(deps: SchemaDependency[]): Pick<SchemaGraphEdge, "state" | "la
     return { state: "confirmed", count, title, label: assumed.length > 0 ? `Confirmed + ${assumed.length} assumed` : "Confirmed" };
   }
   if (assumed.length > 0) return { state: "assumed", count, title, label: "Assumed" };
-  return { state: "unknown", count, title: "Received here. Nothing shows which service sent it." };
+  return { state: "unknown", count, label: "Sender unknown", title: "Received here. Nothing shows which service sent it." };
 }
 
 export function buildSchemaGraph(t: SchemaTopology, showAssumed = true): SchemaGraph {

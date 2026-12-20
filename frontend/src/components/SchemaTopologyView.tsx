@@ -138,9 +138,12 @@ export default function SchemaTopologyView() {
             </option>
           ))}
         </select>
-        <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13 }}>
+        <label
+          style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13 }}
+          title="The services stay either way: that they receive the schema is known. Only which service sent it to them is assumed."
+        >
           <input type="checkbox" checked={showAssumed} onChange={(e) => setShowAssumed(e.target.checked)} />
-          Show assumed
+          Show assumed senders
         </label>
         <span style={{ flex: 1 }} />
         <Legend state="observed">Seen in traces</Legend>
