@@ -737,6 +737,25 @@ type LogVolumeResponse struct {
 	Buckets     []LogVolumeBucketJSON `json:"buckets"`
 }
 
+// IntegrationTrafficBucket is one bucket of an integration's traffic graph.
+type IntegrationTrafficBucket struct {
+	Start    time.Time `json:"start"`
+	Messages int       `json:"messages"`
+	Failed   int       `json:"failed"`
+}
+
+// IntegrationTrafficResponse is the body of GET /integrations/{id}/traffic.
+// Messages and Failed are the window's totals, the numbers the integration
+// itself carries. They can be below the sum of the buckets: a message with
+// spans in two buckets is in both, unless a start span says when it began.
+type IntegrationTrafficResponse struct {
+	Window      WindowSummary              `json:"window"`
+	StepSeconds int                        `json:"step_seconds"`
+	Messages    uint64                     `json:"messages"`
+	Failed      uint64                     `json:"failed"`
+	Buckets     []IntegrationTrafficBucket `json:"buckets"`
+}
+
 // MetricNameEntry is one metric in a metric catalog. Type is the OTLP
 // metric type ("gauge", "sum", "histogram"); PointCount is how many
 // data points landed in the window; ServiceCount is how many distinct

@@ -409,6 +409,7 @@ func (s *Store) readRollups(ctx context.Context, slices []IntegrationSlice, from
 		if e, ok := shared[sl.Key]; ok && len(sl.Services) > 0 && e.def == RollupDefinition(sl.Services, withoutEnvironment(sl.Groups)) {
 			st := e.stat
 			st.Series = append([]int(nil), e.stat.Series...)
+			st.Failed = append([]int(nil), e.stat.Failed...)
 			out[sl.Key] = st
 			continue
 		}
@@ -536,8 +537,12 @@ func (s *Store) mergeRollupRows(ctx context.Context, g rollupGrain, inner []stri
 		return nil, err
 	}
 
+	failed := ""
+	if grid.Failed {
+		failed = ", toUInt64(uniqMerge(e)) AS errors"
+	}
 	rows, err = s.conn.Query(ctx, `
-		SELECT k, h, toUInt64(uniqMerge(t)) AS traces
+		SELECT k, h, toUInt64(uniqMerge(t)) AS traces`+failed+`
 		FROM (`+union+`
 		)
 		GROUP BY k, h`, args...)
@@ -548,12 +553,19 @@ func (s *Store) mergeRollupRows(ctx context.Context, g rollupGrain, inner []stri
 	for rows.Next() {
 		var key string
 		var at time.Time
-		var n uint64
-		if err := rows.Scan(&key, &at, &n); err != nil {
+		var n, errs uint64
+		dest := []any{&key, &at, &n}
+		if grid.Failed {
+			dest = append(dest, &errs)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
 		if st, ok := out[key]; ok {
 			st.Series[grid.index(at)] += int(n)
+			if grid.Failed {
+				st.Failed[grid.index(at)] += int(errs)
+			}
 		}
 	}
 	return out, rows.Err()
@@ -598,7 +610,7 @@ func (s *Store) readAllRollups(ctx context.Context, g rollupGrain, from, to time
 	}
 	start := from.UTC().Truncate(g.unit)
 	end := to.UTC().Truncate(time.Minute)
-	key := fmt.Sprintf("%s|%s|%d|%d|%d|%s|%d", imclickhouse.TableFilterKey(ctx), g.table, start.Unix(), end.Unix(), grid.Start.Unix(), grid.Step, grid.N)
+	key := fmt.Sprintf("%s|%s|%d|%d|%d|%s|%d|%t", imclickhouse.TableFilterKey(ctx), g.table, start.Unix(), end.Unix(), grid.Start.Unix(), grid.Step, grid.N, grid.Failed)
 	now := time.Now()
 	c := &s.rolledAll
 	c.mu.Lock()

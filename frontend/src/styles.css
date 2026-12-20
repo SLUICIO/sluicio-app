@@ -2262,6 +2262,33 @@ input[type="checkbox"][aria-invalid="true"] { outline: 2px solid var(--err); out
 .sparkline__tip-value { display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
 .sparkline__tip-swatch { width: 8px; height: 8px; border-radius: 2px; }
 
+/* ── StackedBars ─ counts per time bucket (log volume, traffic) */
+.stacked-bars { position: relative; padding-top: 14px; }
+.stacked-bars__max, .stacked-bars__ticks {
+  font: 10px 'JetBrains Mono', monospace; color: var(--muted);
+}
+.stacked-bars__max { position: absolute; top: 0; left: 0; }
+.stacked-bars__ticks { display: flex; justify-content: space-between; padding: 4px 0 2px; }
+.stacked-bars__plot {
+  position: relative; display: flex; align-items: stretch; user-select: none;
+  border-bottom: 1px solid var(--border-strong);
+  background: repeating-linear-gradient(to bottom, var(--border) 0 1px, transparent 1px 25%);
+}
+/* The whole column answers the pointer, not only the coloured part. */
+.stacked-bars__bar {
+  position: relative; flex: 1 1 0; min-width: 0; padding: 0 min(1px, 12%);
+  display: flex; flex-direction: column-reverse; justify-content: flex-start;
+}
+.stacked-bars__bar.is-hovered { background: color-mix(in oklab, var(--ink) 8%, transparent); }
+.stacked-bars__bar > span { display: block; flex: none; }
+.stacked-bars__bar > span + span { border-bottom: 1px solid var(--surface-2); }
+.stacked-bars__bar > span:last-child { border-radius: 2px 2px 0 0; }
+.stacked-bars__brush { position: absolute; top: 0; bottom: 0; background: var(--primary-soft); opacity: 0.7; pointer-events: none; }
+.stacked-bars__legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; }
+.stacked-bars__legend > span { display: inline-flex; align-items: center; gap: 5px; }
+.stacked-bars__legend .mono { font-size: 11px; color: var(--ink-2); }
+.stacked-bars__swatch { width: 10px; height: 10px; border-radius: 2px; }
+
 /* ── SyntaxView ──────────────────────────────────────────────────────
    Prism's tokens in the app's own colours, so they can be read in both
    themes (Prism's default theme is for a light page only). */

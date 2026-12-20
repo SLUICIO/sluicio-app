@@ -60,7 +60,7 @@ func TestToolCatalogueCoversTheReadSurface(t *testing.T) {
 		names[tl["name"].(string)] = true
 	}
 	for _, want := range []string{
-		"sluicio_list_integrations", "sluicio_get_integration",
+		"sluicio_list_integrations", "sluicio_get_integration", "sluicio_integration_traffic",
 		"sluicio_list_services", "sluicio_list_systems", "sluicio_get_system",
 		"sluicio_system_types", "sluicio_list_schemas", "sluicio_get_schema", "sluicio_schema_topology", "sluicio_errors", "sluicio_health",
 		"sluicio_error_report", "sluicio_alert_instances", "sluicio_digest",
@@ -301,6 +301,7 @@ func TestEnvironmentArgument(t *testing.T) {
 		"sluicio_list_schemas": {}, "sluicio_get_schema": {"id": "s"}, "sluicio_schema_topology": {},
 		"sluicio_errors": {}, "sluicio_health": {}, "sluicio_error_report": {}, "sluicio_digest": {}, "sluicio_alert_instances": {},
 		"sluicio_metric_catalog": {}, "sluicio_metric_series": {"metric": "m"}, "sluicio_search_logs": {},
+		"sluicio_integration_traffic": {"id": "i"},
 	} {
 		if r := callTool(t, tool, args); r.URL.Query().Has("env") {
 			t.Errorf("%s reads %s without being asked for an environment", tool, r.URL.RawQuery)
@@ -330,8 +331,9 @@ func TestUsageReportRequestShape(t *testing.T) {
 func TestRequiredArgsRejected(t *testing.T) {
 	s := NewServer("http://example.invalid", "Bearer x")
 	for tool, args := range map[string]map[string]any{
-		"sluicio_metric_series":   {},
-		"sluicio_get_integration": {},
+		"sluicio_metric_series":       {},
+		"sluicio_get_integration":     {},
+		"sluicio_integration_traffic": {},
 	} {
 		msg, _ := json.Marshal(map[string]any{
 			"jsonrpc": "2.0", "id": 1, "method": "tools/call",

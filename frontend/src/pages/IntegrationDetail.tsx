@@ -16,6 +16,7 @@ import { useCanOpenServices } from "../lib/useNavigationReach";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import ErrorBreakdown from "../components/ErrorBreakdown";
+import IntegrationTraffic from "../components/IntegrationTraffic";
 import IntegrationServicesGuide from "../components/IntegrationServicesGuide";
 import ServiceFlowPanel from "../components/ServiceFlowPanel";
 import type {
@@ -38,6 +39,19 @@ export default function IntegrationDetailPage() {
   // be pasted into a ticket and reopened exactly as it was seen.
   const [searchParams, setSearchParams] = useSearchParams();
   const traceParam = (searchParams.get("trace") ?? "").trim();
+  // ?traffic=1 opens the traffic over time under the tiles; in the URL so
+  // the view can be shared and survives a change of window.
+  const trafficOpen = searchParams.get("traffic") === "1";
+  const toggleTraffic = () =>
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (trafficOpen) next.delete("traffic");
+        else next.set("traffic", "1");
+        return next;
+      },
+      { replace: true },
+    );
   const [windowVal] = useTimeWindow();
   const [flow, setFlow] = useState<FlowResponse | null>(null);
   // Set by the "show historical shape" button. Kept in state rather than
@@ -142,6 +156,10 @@ export default function IntegrationDetailPage() {
             <MetricTile
               label="traffic (window)"
               value={formatNumber(stats.traces)}
+              onToggle={toggleTraffic}
+              expanded={trafficOpen}
+              controls="integration-traffic"
+              title={trafficOpen ? "Hide the traffic over time" : "Show the traffic over time"}
             />
             <MetricTile
               label="success"
@@ -199,6 +217,8 @@ export default function IntegrationDetailPage() {
               }
             />
           </div>
+
+          {trafficOpen && <IntegrationTraffic integrationId={id} />}
 
           {/* Onboarding: a freshly-created integration has no services
               until matching telemetry arrives. Guide the user to send
@@ -338,6 +358,11 @@ interface MetricTileProps {
   // list of delayed traces) with a hover affordance.
   to?: string;
   title?: string;
+  // When set, the tile is a button that opens more about its number
+  // below the strip; controls is that section's id.
+  onToggle?: () => void;
+  expanded?: boolean;
+  controls?: string;
 }
 
 function MetricTile({
@@ -346,6 +371,9 @@ function MetricTile({
   tone = "default",
   to,
   title,
+  onToggle,
+  expanded,
+  controls,
 }: MetricTileProps) {
   const color = {
     default: "var(--ink)",
@@ -366,6 +394,24 @@ function MetricTile({
       </div>
     </>
   );
+  if (onToggle) {
+    return (
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={expanded}
+        aria-controls={expanded ? controls : undefined}
+        title={title}
+        className="relative block rounded-md border bg-surface-2 p-3 text-left transition-colors hover:border-border-strong"
+        style={{ borderColor: expanded ? "var(--primary)" : "var(--border)" }}
+      >
+        {inner}
+        <span aria-hidden className="absolute right-3 top-2 text-xs text-muted">
+          {expanded ? "▴" : "▾"}
+        </span>
+      </button>
+    );
+  }
   if (to) {
     return (
       <Link

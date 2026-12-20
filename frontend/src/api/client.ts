@@ -64,6 +64,7 @@ import type {
   LogFieldsResponse,
   LogsResponse,
   LogAttrValue,
+  IntegrationTrafficResponse,
   LogVolumeResponse,
   LogServicesResponse,
   Matcher,
@@ -704,6 +705,12 @@ export const api = {
   // historical one. Off by default: it is a self-join across ninety days
   // of traces, and a window with no hops is ordinary - an hour on an
   // integration that runs every four hours, a night, a weekend.
+  /** Messages per bucket over the window, and how many failed. */
+  integrationTraffic: (id: string, window: string = "1h") =>
+    get<IntegrationTrafficResponse>(
+      `/integrations/${encodeURIComponent(id)}/traffic?range=${encodeURIComponent(window)}`,
+    ),
+
   integrationFlow: (id: string, window: string = "1h", trace?: string, historical = false) =>
     get<FlowResponse>(
       `/integrations/${encodeURIComponent(id)}/flow?range=${encodeURIComponent(window)}` +

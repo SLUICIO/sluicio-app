@@ -16,6 +16,7 @@ import (
 // distinct traces per bucket for the sparkline, and the span duration p95.
 type SeriesStat struct {
 	Series  []int
+	Failed  []int      // distinct failed traces per bucket; nil unless Grid.Failed
 	Grid    SeriesGrid // where Series' buckets fall in time
 	P95Ms   float64
 	Samples uint64 // spans behind P95Ms; 0 means no span was timed
@@ -30,6 +31,9 @@ type SeriesGrid struct {
 	Start time.Time
 	Step  time.Duration
 	N     int
+	// Failed asks for the failed traces of each bucket too. The dashboard
+	// draws no failures per bucket and does not pay for merging them.
+	Failed bool
 }
 
 // SparklineGrid is the grid of a window's sparkline. A minute up to half an
@@ -47,6 +51,11 @@ func SparklineGrid(from, to time.Time) SeriesGrid {
 	default:
 		step = 6 * time.Hour
 	}
+	return gridOf(from, to, step)
+}
+
+// gridOf lays buckets of step over [from, to].
+func gridOf(from, to time.Time, step time.Duration) SeriesGrid {
 	start := from.UTC().Truncate(step)
 	last := to.UTC().Add(-time.Nanosecond).Truncate(step)
 	n := int(last.Sub(start)/step) + 1
@@ -54,6 +63,32 @@ func SparklineGrid(from, to time.Time) SeriesGrid {
 		n = 1
 	}
 	return SeriesGrid{Start: start, Step: step, N: n}
+}
+
+// TrafficGrid is the grid of an integration's traffic graph, which is wide
+// and has room for finer buckets than a card's line: some 25 to 75 of them
+// up to a month. As for the sparkline, every step is a whole number of the
+// units its window is rolled up in.
+func TrafficGrid(from, to time.Time) SeriesGrid {
+	step := time.Minute
+	switch w := to.Sub(from); {
+	case w <= time.Hour:
+	case w <= 6*time.Hour:
+		step = 5 * time.Minute
+	case w < 24*time.Hour:
+		step = 15 * time.Minute
+	case w <= 72*time.Hour:
+		step = time.Hour
+	case w <= 8*24*time.Hour:
+		step = 3 * time.Hour
+	case w <= 15*24*time.Hour:
+		step = 6 * time.Hour
+	default:
+		step = 12 * time.Hour
+	}
+	g := gridOf(from, to, step)
+	g.Failed = true
+	return g
 }
 
 // index is the bucket t falls in, the first or last for a t outside.
@@ -64,7 +99,11 @@ func (g SeriesGrid) index(t time.Time) int {
 
 // Zero is an empty series on the grid: no traffic, drawn as a flat line.
 func (g SeriesGrid) Zero() SeriesStat {
-	return SeriesStat{Series: make([]int, g.N), Grid: g}
+	st := SeriesStat{Series: make([]int, g.N), Grid: g}
+	if g.Failed {
+		st.Failed = make([]int, g.N)
+	}
+	return st
 }
 
 // seriesTTL is how long one read of a card's numbers answers every reader
@@ -102,6 +141,7 @@ func (c *seriesCache) lookup(key string, now time.Time) (SeriesStat, bool) {
 	}
 	st := e.stat
 	st.Series = append([]int(nil), e.stat.Series...)
+	st.Failed = append([]int(nil), e.stat.Failed...)
 	return st, true
 }
 

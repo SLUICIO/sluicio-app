@@ -66,6 +66,21 @@ func TestGatedCountsSharedLive(t *testing.T) {
 		t.Fatalf("gated counts: %d messages, %d failed (%v), want 2 and 1", total, errored, err)
 	}
 
+	// The same two over time: one bucket each, however many buckets their
+	// spans reach, and nothing for the stray.
+	sl := IntegrationSlice{Key: "gated", Services: svcs}
+	traffic, err := s.IntegrationTraffic(ctx, sl, start, from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at := traffic.Grid.index(now.Add(-time.Minute)); traffic.Series[at] != 2 || traffic.Failed[at] != 1 || sum(traffic.Series) != 2 || sum(traffic.Failed) != 1 {
+		t.Errorf("gated traffic: %v, failed %v; want 2 and 1 in bucket %d alone", traffic.Series, traffic.Failed, at)
+	}
+	// Ungated, the stray is a message too.
+	if traffic, err := s.IntegrationTraffic(ctx, sl, nil, from, to); err != nil || sum(traffic.Series) != 3 || sum(traffic.Failed) != 2 {
+		t.Errorf("ungated traffic: %v, failed %v (%v); want 3 and 2", traffic.Series, traffic.Failed, err)
+	}
+
 	// A third message: the list keeps its answer until the TTL, the
 	// integration's page sees it at once.
 	write([3]string{"late", "Start", "Ok"})

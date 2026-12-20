@@ -228,6 +228,7 @@ test.describe("MCP — declared output schemas match the cell", () => {
     const args: Record<string, Record<string, unknown>> = {
       sluicio_get_schema: { id: schemaId },
       sluicio_get_integration: { id: integrations[0].id },
+      sluicio_integration_traffic: { id: integrations[0].id },
       sluicio_get_system: { id: systems[0].id },
       sluicio_get_trace: { trace_id: traces[0].trace_id },
       sluicio_metric_series: { metric: metrics?.[0]?.name ?? "queue.depth", window: "7d" },

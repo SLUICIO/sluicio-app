@@ -50,7 +50,10 @@ func TestRollupLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = admin.Exec(context.Background(), "DROP DATABASE "+db) })
-	conn, err := clickhouse.Open(&clickhouse.Options{Addr: []string{addr}, Auth: clickhouse.Auth{Database: db}})
+	// With the setting every connection of the cell has: without it a read
+	// of one slice's stored states can take the 24.8 server down.
+	conn, err := clickhouse.Open(&clickhouse.Options{Addr: []string{addr}, Auth: clickhouse.Auth{Database: db},
+		Settings: clickhouse.Settings{"optimize_group_by_constant_keys": 0}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,6 +333,12 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 		if err != nil {
 			t.Fatal(err)
 		}
+		liveTraffic := map[string]SeriesStat{}
+		for _, sl := range read {
+			if liveTraffic[sl.Key], err = s.IntegrationTraffic(rctx, sl, nil, from, now); err != nil {
+				t.Fatal(err)
+			}
+		}
 		liveStats, err := s.SliceTraceStatsShared(rctx, read, SliceQuery{From: from, To: now})
 		if err != nil {
 			t.Fatal(err)
@@ -428,6 +437,23 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 			l, r := liveSeries[sl.Key], rolledSeries[sl.Key]
 			if sum(l.Series) == 0 || !within(sum(r.Series), sum(l.Series), 0.03) {
 				t.Errorf("%s %s: sparkline totals %d from rollups, %d from spans", name, sl.Key, sum(r.Series), sum(l.Series))
+			}
+			// The integration's traffic graph, failures included.
+			lt := liveTraffic[sl.Key]
+			rt, err := s.IntegrationTraffic(rctx, sl, nil, from, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if lt.Grid != rt.Grid || len(rt.Series) != rt.Grid.N || len(rt.Failed) != rt.Grid.N || sum(lt.Series) == 0 ||
+				!within(sum(rt.Series), sum(lt.Series), 0.03) || !within(sum(rt.Failed), sum(lt.Failed), 0.05) {
+				t.Errorf("%s %s: traffic %d (%d failed) on %+v from rollups, %d (%d failed) on %+v from spans", name, sl.Key,
+					sum(rt.Series), sum(rt.Failed), rt.Grid, sum(lt.Series), sum(lt.Failed), lt.Grid)
+			}
+			for i := range lt.Series {
+				if !within(rt.Series[i], lt.Series[i], 0.05) || !within(rt.Failed[i], lt.Failed[i], 0.1) {
+					t.Errorf("%s %s: traffic bucket %d is %d (%d failed) from rollups, %d (%d failed) from spans", name, sl.Key, i,
+						rt.Series[i], rt.Failed[i], lt.Series[i], lt.Failed[i])
+				}
 			}
 			// The dashboard names a bucket by its time: both reads put
 			// their buckets at the same times.
@@ -607,6 +633,17 @@ func hammerRollups(t *testing.T, addr, db, org string, slices []IntegrationSlice
 		},
 		func(ctx context.Context) error {
 			_, _, err := s.rolledStatsByEnvironment(ctx, slices, now.Add(-6*time.Hour), now)
+			return err
+		},
+		// The traffic graph, past its shared answer, by hour and by minute.
+		func(ctx context.Context) error {
+			from := now.Add(-48 * time.Hour)
+			_, err := s.integrationTraffic(ctx, slices[0], nil, from, now, TrafficGrid(from, now))
+			return err
+		},
+		func(ctx context.Context) error {
+			from := now.Add(-6 * time.Hour)
+			_, err := s.integrationTraffic(ctx, slices[1], nil, from, now, TrafficGrid(from, now))
 			return err
 		},
 		func(ctx context.Context) error {

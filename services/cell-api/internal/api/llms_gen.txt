@@ -182,6 +182,7 @@ Machine spec: /api/v1/openapi.json · Interactive: /api/docs · AI agents: prefe
 - GET /api/v1/integrations/{id}/attribute-values — List integrations
 - GET /api/v1/integrations/{id}/flow — List integrations
 - GET /api/v1/integrations/{id}/error-breakdown — List integrations
+- GET /api/v1/integrations/{id}/traffic — List integrations
 - POST /api/v1/integrations — Create integration
 - POST /api/v1/integrations/preview — Create integration
 - POST /api/v1/integrations/{id}/clone — Create integration

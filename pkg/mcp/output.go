@@ -434,6 +434,18 @@ var (
 		"window":       windowOut,
 	}, "series")
 
+	integrationTrafficOut = outSchema(map[string]any{
+		"messages":     intOut("Messages in the whole window, the integration's message count."),
+		"failed":       intOut("How many of them failed."),
+		"step_seconds": intOut("Bucket width in seconds."),
+		"buckets": arrOf("Time-ordered, every bucket of the window, zero where nothing went through. The first and the last hold only their part of the window.", map[string]any{
+			"start":    strOut("Bucket start (RFC3339)."),
+			"messages": intOut("Messages with activity in the bucket. One that runs across a boundary is in both buckets, so the sum can exceed the total, unless a trace-completion rule names a start span: then each is counted once, where it started."),
+			"failed":   intOut("Failed messages in the bucket."),
+		}),
+		"window": windowOut,
+	}, "messages", "failed", "buckets")
+
 	searchTracesOut = outSchema(map[string]any{
 		"message_columns": arrOf("The columns the results were read with, in order: an integration's own, or the defaults.", messageColumnItem),
 		"resolved_attributes": arrOf("Attribute keys given as a column label, and the key each was searched as.", map[string]any{

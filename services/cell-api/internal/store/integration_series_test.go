@@ -98,3 +98,34 @@ func TestSharedReadTTL(t *testing.T) {
 		}
 	}
 }
+
+// The traffic graph has finer buckets than a card's line, few enough to
+// tell apart and whole units of the rollup its window is read from.
+func TestTrafficGrid(t *testing.T) {
+	to := time.Date(2026, 12, 4, 21, 7, 13, 0, time.UTC)
+	for _, c := range []struct {
+		window, step time.Duration
+		n            int
+	}{
+		{5 * time.Minute, time.Minute, 6},
+		{time.Hour, time.Minute, 61},
+		{6 * time.Hour, 5 * time.Minute, 73},
+		{12 * time.Hour, 15 * time.Minute, 49},
+		{24 * time.Hour, time.Hour, 25},
+		{72 * time.Hour, time.Hour, 73},
+		{7 * 24 * time.Hour, 3 * time.Hour, 57},
+		{14 * 24 * time.Hour, 6 * time.Hour, 57},
+		{30 * 24 * time.Hour, 12 * time.Hour, 61},
+	} {
+		g := TrafficGrid(to.Add(-c.window), to)
+		if g.Step != c.step || g.N != c.n || !g.Failed {
+			t.Errorf("%s: %d buckets of %s (failed %v), want %d of %s", c.window, g.N, g.Step, g.Failed, c.n, c.step)
+		}
+		if grain, ok := grainFor(c.window); ok && g.Step%grain.unit != 0 {
+			t.Errorf("%s: step %s is not whole %s rollup units", c.window, g.Step, grain.unit)
+		}
+		if z := g.Zero(); len(z.Series) != g.N || len(z.Failed) != g.N {
+			t.Errorf("%s: an empty graph has %d and %d buckets, want %d", c.window, len(z.Series), len(z.Failed), g.N)
+		}
+	}
+}

@@ -47,6 +47,7 @@ var integrationPage = []pageRead{
 	{"integration", "/api/v1/integrations/{id}?range={range}{env}", true},
 	{"integration flow", "/api/v1/integrations/{id}/flow?range={range}{env}", true},
 	{"integration completion-firings", "/api/v1/integrations/{id}/completion-firings?range={range}{env}", true},
+	{"integration traffic", "/api/v1/integrations/{id}/traffic?range={range}{env}", false},
 	{"integration error-breakdown", "/api/v1/integrations/{id}/error-breakdown?range={range}{env}", false},
 	{"integration environments", "/api/v1/integrations/{id}/environments?range={range}&env=", false},
 	{"tags", "/api/v1/tags", false},

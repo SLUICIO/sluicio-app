@@ -2136,6 +2136,16 @@ export interface LogAttrValuesResponse {
   values: LogAttrValue[];
 }
 
+/** GET /integrations/{id}/traffic. The totals are the integration's own
+ *  message counts; a message active in two buckets is in both. */
+export interface IntegrationTrafficResponse {
+  window: Window;
+  step_seconds: number;
+  messages: number;
+  failed: number;
+  buckets: { start: string; messages: number; failed: number }[];
+}
+
 export interface LogVolumeBucket {
   start: string;
   info: number;

@@ -50,6 +50,7 @@ five.
 | `sluicio_alert_instances` | recent alert-rule firings with state + severity (arg: `limit`) |
 | `sluicio_digest` | since-last-visit digest |
 | `sluicio_get_integration` | one integration + per-service health, its metric and log sources and its `message_columns` (args: `id`, `window`, `environment`) |
+| `sluicio_integration_traffic` | one integration's messages and failed messages per bucket of the window (args: `id`, `window`, `environment`) |
 | `sluicio_metric_catalog` | metric catalog search (args: `window`, `query`, `service`, `integration`) |
 | `sluicio_metric_series` | one metric's time series per service (args: `metric`, `service`, `window`) |
 | `sluicio_search_traces` | search messages by `integration` / `attributes` (`{key, op, value}`; a key may be the integration's column label) / `service` / `schema` / `errors_only` / `query` / `window` / `environment`; results carry the column values under their labels and the `schemas` the message carried, with who sent and received each; `include_spans` attaches the spans of the first 10 (up to `limit`; `next_cursor` ⇒ more) |

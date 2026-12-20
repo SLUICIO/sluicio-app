@@ -1390,6 +1390,7 @@ func (h *Handlers) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/integrations/{id}/attribute-values", h.integrationAttributeValues)
 	mux.HandleFunc("GET /api/v1/integrations/{id}/flow", h.integrationFlow)
 	mux.HandleFunc("GET /api/v1/integrations/{id}/error-breakdown", h.integrationErrorBreakdown)
+	mux.HandleFunc("GET /api/v1/integrations/{id}/traffic", h.integrationTraffic)
 	// Org-wide service topology graph (visibility-filtered inside the handler).
 	mux.HandleFunc("GET /api/v1/topology", h.topologyGraph)
 	// The same for schemas: which leads to which, and the dependencies

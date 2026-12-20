@@ -683,6 +683,20 @@ func buildTools(s *Server) []tool {
 				}
 				return s.get("/api/v1/logs", q)
 			}},
+		{Name: "sluicio_integration_traffic", Output: integrationTrafficOut, Description: "How one integration's traffic is spread over time: messages and failed messages per bucket of the window. Use it to see when traffic stopped, dipped or spiked, or when failures began; sluicio_get_integration has the totals, sluicio_search_traces the messages themselves.", Schema: objSchema(map[string]any{
+			"id":          strProp("The integration id (uuid), from sluicio_list_integrations."),
+			"window":      strProp("Time window, e.g. 1h, 24h, 7d. Default 24h."),
+			"environment": envProp,
+		}, "id"),
+			Call: func(a map[string]any) (string, error) {
+				id := argStr(a, "id")
+				if id == "" {
+					return "", fmt.Errorf("id is required")
+				}
+				q := rangeArg(a, "24h")
+				envArg(q, a)
+				return s.get("/api/v1/integrations/"+url.PathEscape(id)+"/traffic", q)
+			}},
 		{Name: "sluicio_metric_series", Output: metricSeriesOut, Description: "Fetch one metric's time series (per service) over a window — the values behind the catalog. Use a metric name from sluicio_metric_catalog.", Schema: objSchema(map[string]any{
 			"metric":      strProp("The exact metric name (e.g. servicebus.queue.deadletter_messages)."),
 			"service":     strProp("Scope to one service name (optional; omit for all emitting services)."),
