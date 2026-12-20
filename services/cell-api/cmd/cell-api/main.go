@@ -1751,8 +1751,15 @@ func (a traceVolumeEvaluatorAdapter) TotalTraces(ctx context.Context, q alerting
 		if err != nil {
 			return 0, false, err
 		}
-		total, _, err := a.s.DistinctTraceCountsGated(ctx, svcs, api.StartSpansOf(rules), q.From, q.To,
-			contextEnvironmentGroups(ctx, api.AttrGroupsFromMatchers(ms, mode)))
+		// From the integration's rollups, as its card reads them: each
+		// tick counted the window's spans, a gated integration grouping
+		// them by trace, seconds of ClickHouse a check on a busy cell.
+		if envs, ok := envctx.Set(ctx); ok {
+			ctx = api.WithEnvironmentFilter(ctx, a.orgID.String(), envs)
+		}
+		total, _, err := a.s.MessageCounts(ctx, store.IntegrationSlice{
+			Key: q.IntegrationID.String(), Services: svcs, Groups: contextEnvironmentGroups(ctx, api.AttrGroupsFromMatchers(ms, mode)),
+		}, api.StartSpansOf(rules), q.From, q.To)
 		return total, true, err
 	}
 	// A named service is always in scope, even with no traffic — that is
