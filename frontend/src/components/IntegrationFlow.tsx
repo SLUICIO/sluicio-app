@@ -690,6 +690,10 @@ function Inner({
           id: n.service_name,
           type: "service",
           position: p,
+          // Known, so React Flow need not hide the box to measure it again
+          // each time the nodes change.
+          width: NODE_W,
+          height: nodeH,
           data: {
             label: n.service_name,
             shortLabel: short.names.get(n.service_name) ?? n.service_name,

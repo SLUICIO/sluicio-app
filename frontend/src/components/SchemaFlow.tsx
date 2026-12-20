@@ -183,6 +183,10 @@ function Inner({ graph, selected, onSelect, whole, fitKey }: Props) {
     id: n.id,
     type: "box",
     position: positions.get(n.id) ?? { x: 0, y: 0 },
+    // Without its size React Flow hides a box it is handed again until it
+    // has measured it, and the picture cannot be fitted meanwhile.
+    width: NODE_W,
+    height,
     data: { ...n, shortLabel: names.get(n.label) ?? n.label, height, lines, selected: selected.includes(n.id), dimmed: about !== null && !about.has(n.id) },
     draggable: false,
   }));
