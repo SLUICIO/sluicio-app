@@ -18,6 +18,7 @@ import (
 	"github.com/sluicio/sluicio-app/pkg/httpserver"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/alerting"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/api/middleware"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/attrkeys"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/demand"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/envctx"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/erroracks"
@@ -1771,6 +1772,17 @@ func (h *Handlers) integrationSpanNames(w http.ResponseWriter, r *http.Request) 
 // instead of typing blind. An empty list (new/quiet integration, or an
 // attribute-only integration that matches no services yet) just means the
 // picker falls back to free text.
+//
+// Read from the days the attribute-key job keeps (internal/attrkeys), not
+// from the spans: a week of a busy integration was ten million rows and
+// over ten seconds on every open of the tab, for a list that changes when
+// somebody deploys. The spans are read only while the job has not caught
+// up with this integration (just created, conditions just changed, or the
+// job not running).
+//
+// The keys are those of the member services the caller may see: a caller
+// granted the integration sees all of them, one granted some of its
+// services those (visibleIntegrationMembers).
 func (h *Handlers) integrationAttributeKeys(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
@@ -1782,33 +1794,25 @@ func (h *Handlers) integrationAttributeKeys(w http.ResponseWriter, r *http.Reque
 		httpserver.WriteError(w, http.StatusNotFound, "integration not found")
 		return
 	}
-	if _, ok := h.gateIntegrationMembers(w, r, id); !ok {
+	members, ok := h.gateIntegrationMembers(w, r, id)
+	if !ok {
 		return
 	}
 	// Default to a wide window so even low-traffic integrations surface
 	// their attribute vocabulary.
 	tr := ParseRange(r, 24*time.Hour)
-	windowRows, err := h.Store.ListServices(r.Context(), tr.From, tr.To)
-	if err != nil {
-		h.Logger.Warn("attribute-keys: list services failed", "err", err)
-	}
-	candidates := make([]string, 0, len(windowRows))
-	for _, wrow := range windowRows {
-		candidates = append(candidates, wrow.ServiceName)
-	}
-	matched, err := h.Resolver.ServicesForIntegration(r.Context(), id, candidates)
-	if err != nil {
-		h.Logger.Warn("attribute-keys: resolve services failed", "err", err)
-	}
-	keys, err := h.Store.DistinctAttributeKeysScoped(r.Context(), matched, tr.From, tr.To, 2000, h.integrationGroups(r.Context(), id))
-	if err != nil {
-		h.Logger.Error("attribute-keys: distinct attribute keys failed", "err", err)
-		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
-		return
-	}
-	out := make([]AttributeKeyInfo, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, AttributeKeyInfo{Key: k.Key, Source: k.Source, UseCount: k.UseCount})
+	out, stored := h.storedAttributeKeys(r, id, members, tr)
+	if !stored {
+		keys, err := h.Store.DistinctAttributeKeysScoped(r.Context(), members, tr.From, tr.To, 2000, h.integrationGroups(r.Context(), id))
+		if err != nil {
+			h.Logger.Error("attribute-keys: distinct attribute keys failed", "err", err)
+			httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
+			return
+		}
+		out = make([]AttributeKeyInfo, 0, len(keys))
+		for _, k := range keys {
+			out = append(out, AttributeKeyInfo{Key: k.Key, Source: k.Source, UseCount: k.UseCount})
+		}
 	}
 	// Narrow and label by the integration's configured filter fields
 	// (issue #31). This is the endpoint the integration's Messages tab
@@ -1816,6 +1820,74 @@ func (h *Handlers) integrationAttributeKeys(w http.ResponseWriter, r *http.Reque
 	// same narrowing on /messages/fields serves the global search.
 	out = narrowToConfiguredFilters(out, integrations.AttributeFilters(full.MessageFilters))
 	httpserver.WriteJSON(w, http.StatusOK, map[string]any{"attribute_keys": out})
+}
+
+// maxAttributeKeys is how many keys the pickers are offered, most used
+// first, as the read from the spans has always returned.
+const maxAttributeKeys = 200
+
+// storedAttributeKeys answers integrationAttributeKeys from the days the
+// attribute-key job keeps. ok=false when it cannot: no job, or its mark for
+// this integration is missing or old, and then the caller reads the spans.
+//
+// An integration without conditions is all of its members' traffic and
+// reads their rows; one with conditions reads the rows the job read from
+// its own spans, because two integrations can share a service (one Node-RED
+// runtime, a flow each) and the service's keys would be the other flows'
+// too.
+//
+// A period longer than the job keeps (attrkeys.Horizon) is answered from
+// what it keeps: a key nobody has sent for a month is not one to offer.
+func (h *Handlers) storedAttributeKeys(r *http.Request, id uuid.UUID, members []string, tr TimeRange) ([]AttributeKeyInfo, bool) {
+	if h.AttributeKeys == nil || h.Catalog == nil {
+		return nil, false
+	}
+	ctx := r.Context()
+	orgID := middleware.OrgID(r)
+	matchers, err := h.Integrations.MatchersForIntegration(ctx, id)
+	if err != nil {
+		return nil, false
+	}
+	mode, err := h.Integrations.RuleMatchForIntegration(ctx, id)
+	if err != nil {
+		return nil, false
+	}
+	q := attrkeys.Query{Org: orgID, Services: members, From: tr.From, To: tr.To, InEnvironment: environmentFilter(r)}
+	mark := attrkeys.ServicesMark()
+	if integrations.SelectsSlice(matchers, mode) {
+		// The job names the slice after its whole membership, whatever
+		// part of it this caller may see.
+		all, err := h.Catalog.IntegrationServices(ctx, id)
+		if err != nil {
+			return nil, false
+		}
+		mark = attrkeys.SliceMark(id, all, AttrGroupsFromMatchers(matchers, mode))
+		q.Integration = id
+	}
+	at, err := h.AttributeKeys.Mark(ctx, orgID, mark)
+	if err != nil {
+		h.Logger.Warn("attribute-keys: read mark failed; reading the spans", "err", err)
+		return nil, false
+	}
+	if at.IsZero() || time.Since(at) > attrkeys.StaleAfter {
+		return nil, false
+	}
+	if oldest := time.Now().Add(-attrkeys.Horizon); q.From.Before(oldest) {
+		q.From = oldest
+	}
+	keys, err := h.AttributeKeys.Keys(ctx, q)
+	if err != nil {
+		h.Logger.Warn("attribute-keys: read stored keys failed; reading the spans", "err", err)
+		return nil, false
+	}
+	if len(keys) > maxAttributeKeys {
+		keys = keys[:maxAttributeKeys]
+	}
+	out := make([]AttributeKeyInfo, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, AttributeKeyInfo{Key: k.Key, Source: k.Source, UseCount: k.Spans})
+	}
+	return out, true
 }
 
 // narrowToConfiguredFilters restricts an attribute-key list to what the

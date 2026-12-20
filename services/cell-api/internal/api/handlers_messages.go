@@ -1104,9 +1104,13 @@ func rangeFromRelative(s string) TimeRange {
 
 // resolveIntegrationServices looks up the integration by name (the UI
 // stores names, not IDs, in the value pill) and resolves it to the
-// list of service names that match its matcher rules. Reuses the
-// same code path as the /search endpoint when given an integration ID.
-func (h *Handlers) resolveIntegrationServices(ctx context.Context, name string, tr TimeRange) ([]string, error) {
+// list of service names that match its matcher rules.
+//
+// The candidates are the catalog's services, not the services seen in the
+// period: that was a read of every span's service name over the period on
+// each page of results (a week on the Messages tab), to narrow a search
+// whose own read of the period finds nothing of a member that sent nothing.
+func (h *Handlers) resolveIntegrationServices(ctx context.Context, name string, _ TimeRange) ([]string, error) {
 	all, err := h.Integrations.List(ctx, middleware.OrgIDFromContext(ctx))
 	if err != nil {
 		return nil, err
@@ -1121,7 +1125,7 @@ func (h *Handlers) resolveIntegrationServices(ctx context.Context, name string, 
 	if target == nil {
 		return nil, nil
 	}
-	candidates, err := h.Store.DistinctServiceNames(ctx, tr.From, tr.To)
+	candidates, err := h.catalogServiceNames(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -338,10 +338,12 @@ export default function IntegrationMessagesPage() {
   // Org integrations are used by the FilterEditor's integration value
   // picker (for any *additional* integration row the user adds — they
   // shouldn't usually, but the editor's picker still expects this).
+  // Names and members only, so the Postgres read: without "defer" this
+  // counted every integration's traffic over the period on each open.
   const [integrations, setIntegrations] = useState<Integration[]>([]);
   useEffect(() => {
     api
-      .listIntegrations(windowVal)
+      .listIntegrations(windowVal, { stats: "defer" })
       .then((r) => setIntegrations(r.integrations ?? []))
       .catch(() => setIntegrations([]));
   }, [windowVal]);

@@ -25,6 +25,7 @@ import (
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/advisor"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/alerting"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/api/middleware"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/attrkeys"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/catalog"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/dashboards"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/demand"
@@ -133,8 +134,11 @@ type Handlers struct {
 	SchemaRegistries *schemas.RegistrySyncer
 	// SchemaSuggester proposes where a registry's schemas belong.
 	SchemaSuggester *schemas.Suggester
-	Maps            *maps.Store
-	Identity        *identity.Store
+	// AttributeKeys is the attribute keys the spans carried, kept per day
+	// by a background job. Nil reads them from the spans.
+	AttributeKeys *attrkeys.Store
+	Maps          *maps.Store
+	Identity      *identity.Store
 	// Settings is the cell-wide key/value store (retention policy and
 	// future global knobs). Nil-safe at the handler level — the cell-
 	// settings endpoints return 503 if it's not wired.

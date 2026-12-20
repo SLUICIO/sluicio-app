@@ -61,6 +61,7 @@ import (
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/alerting"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/api"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/api/middleware"
+	"github.com/sluicio/sluicio-app/services/cell-api/internal/attrkeys"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/catalog"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/collectorversion"
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/dashboards"
@@ -555,6 +556,28 @@ func main() {
 		logger.Warn("rollup tick shortened from the shipped default", "interval", d, "default", time.Minute)
 	}
 	go rollupWorker.Run(bgCtx)
+
+	// The attribute keys the spans carried, per day, so the pages that
+	// offer an integration's keys read days of keys instead of a week of
+	// spans per open (internal/attrkeys).
+	attrKeysStore := attrkeys.NewStore(pg)
+	handlers.AttributeKeys = attrKeysStore
+	attrKeysWorker := &attrkeys.Worker{
+		CH: chStore, Store: attrKeysStore, Org: integrations.DefaultOrgID, Log: logger,
+		Busy: imclickhouse.PagesBusy,
+		Slices: func(ctx context.Context) ([]attrkeys.Slice, error) {
+			selects, err := handlers.SlicedIntegrations(ctx, integrations.DefaultOrgID)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]attrkeys.Slice, 0, len(selects))
+			for _, sc := range selects {
+				out = append(out, attrkeys.Slice{ID: sc.ID, Services: sc.Services, Groups: sc.Groups})
+			}
+			return out, nil
+		},
+	}
+	go attrKeysWorker.Run(bgCtx)
 
 	// Message types in the spans become schemas, for the attributes the
 	// organization chose (#52). Does nothing until it has.
