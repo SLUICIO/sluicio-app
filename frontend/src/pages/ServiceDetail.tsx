@@ -39,6 +39,7 @@ import type {
   ExternalLink,
   AlertRule,
   RuleDelivery,
+  RuleState,
   CreateTagRequest,
   FlowEdge,
   FlowNode,
@@ -54,6 +55,7 @@ import type {
   Tag,
 } from "../api/types";
 import { alertCondition, alertRuleInput, alertSignalLabel } from "../lib/alertRule";
+import { checkStanding, sortChecks, type CheckStanding } from "../lib/checkOrder";
 import { SERVICE_TEMPLATE_KINDS, hasSystemTemplate, templateKindLabel } from "../lib/systemKinds";
 import { formatDurationMs, formatNumber, formatRelative } from "../lib/format";
 import { deliveredChannelIds } from "../lib/delivery";
@@ -124,6 +126,7 @@ export default function ServiceDetail() {
   }, [rules]);
 
   const [instances, setInstances] = useState<AlertInstance[]>([]);
+  const [ruleStates, setRuleStates] = useState<Record<string, RuleState>>({});
   const [ruleDelivery, setRuleDelivery] = useState<Record<string, RuleDelivery>>({});
   const [channels, setChannels] = useState<NotificationChannel[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -203,6 +206,7 @@ export default function ServiceDetail() {
       .listAlertRules({ service: name })
       .then((r) => {
         setRules(r.rules ?? []);
+        setRuleStates(r.states ?? {});
         setRuleDelivery(r.delivery ?? {});
       })
       .catch(() => setRules([]));
@@ -596,7 +600,7 @@ export default function ServiceDetail() {
               <div className="svc-grid">
                 <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
                   <GoldenSignals data={data} serviceName={name} mode={goldenMode} onModeChange={setGoldenMode} />
-                  <HealthChecksView rules={rules} firingByRule={firingByRule} failing={failing} openErrorCount={data?.open_error_count ?? 0} onEdit={() => setMode("edit")} onSelectCheck={setCheckDetail} serviceName={name} window={windowVal} />
+                  <HealthChecksView rules={rules} states={ruleStates} firingByRule={firingByRule} failing={failing} openErrorCount={data?.open_error_count ?? 0} onEdit={() => setMode("edit")} onSelectCheck={setCheckDetail} serviceName={name} window={windowVal} />
                   <Dependencies neighbors={neighbors} name={name} ownTraceCount={data?.stats.trace_count ?? 0} ownStatus={data?.status} />
                 </div>
                 <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
@@ -626,7 +630,7 @@ export default function ServiceDetail() {
             )}
 
             {tab === "health" && (
-              <HealthChecksView rules={rules} firingByRule={firingByRule} failing={failing} openErrorCount={data?.open_error_count ?? 0} onEdit={() => setMode("edit")} onSelectCheck={setCheckDetail} serviceName={name} window={windowVal} wide />
+              <HealthChecksView rules={rules} states={ruleStates} firingByRule={firingByRule} failing={failing} openErrorCount={data?.open_error_count ?? 0} onEdit={() => setMode("edit")} onSelectCheck={setCheckDetail} serviceName={name} window={windowVal} wide />
             )}
 
             {tab === "metrics" && <MetricsExplorer service={name} embedded />}
@@ -913,8 +917,16 @@ function GoldenSignals({
 }
 
 // ── health checks viewer ───────────────────────────────────────
+const STANDING_LOOK: Record<CheckStanding, { row: string; badge: string }> = {
+  firing: { row: "fail", badge: "Firing" },
+  no_data: { row: "warn", badge: "No data" },
+  passing: { row: "ok", badge: "Passing" },
+  off: { row: "muted", badge: "Off" },
+};
+
 function HealthChecksView({
   rules,
+  states,
   firingByRule,
   failing,
   openErrorCount,
@@ -925,6 +937,8 @@ function HealthChecksView({
   wide,
 }: {
   rules: AlertRule[];
+  // Where each rule stands by the last evaluation, by rule id.
+  states: Record<string, RuleState>;
   firingByRule: Map<string, AlertInstance>;
   failing: number;
   // Unacknowledged error traces behind the built-in "error span" check.
@@ -942,6 +956,7 @@ function HealthChecksView({
 }) {
   void win;
   void openErrorCount;
+  const noData = rules.filter((r) => checkStanding(r, firingByRule.has(r.id), states[r.id]) === "no_data").length;
   // Health is driven solely by configured health checks now — the old
   // built-in "error span detected" pseudo-check is gone, so a service with
   // error traces but no failing check reads healthy.
@@ -960,26 +975,30 @@ function HealthChecksView({
             {failing === 0
               ? rules.length === 0
                 ? "No health checks configured"
-                : "All checks passing"
+                : noData > 0
+                  ? "No checks failing"
+                  : "All checks passing"
               : `${failing} check${failing === 1 ? "" : "s"} failing`}
           </div>
           <div className="svc-health-summary-sub">
             {failing === 0
               ? rules.length === 0
                 ? "Add a check to define what makes this service unhealthy."
-                : "All evaluations are within their thresholds."
+                : noData > 0
+                  ? `${noData} check${noData === 1 ? " finds" : "s find"} no data, so ${noData === 1 ? "it" : "they"} cannot fire.`
+                  : "All evaluations are within their thresholds."
               : "Service is unhealthy — the failing checks below explain why."}
           </div>
         </div>
       </div>
       <div className="svc-checks">
-        {rules.map((r) => {
+        {sortChecks(rules, firingByRule, states).map((r) => {
           const inst = firingByRule.get(r.id);
-          const fail = !!inst;
+          const look = STANDING_LOOK[checkStanding(r, !!inst, states[r.id])];
           return (
             <div
               key={r.id}
-              className={`svc-check ${fail ? "fail" : "ok"}`}
+              className={`svc-check ${look.row}`}
               role="button"
               tabIndex={0}
               style={{ cursor: "pointer" }}
@@ -1000,7 +1019,7 @@ function HealthChecksView({
                 <div className="svc-check-cond mono">{alertCondition(r)}</div>
               </div>
               <div className="svc-check-status">
-                <span className="svc-check-badge">{fail ? "Firing" : "Passing"}</span>
+                <span className="svc-check-badge">{look.badge}</span>
                 <span className="svc-check-since">
                   {inst
                     ? `for ${formatRelative(inst.started_at).replace(" ago", "")}`

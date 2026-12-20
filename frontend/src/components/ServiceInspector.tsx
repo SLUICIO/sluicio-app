@@ -88,7 +88,8 @@ export default function ServiceInspector({ serviceName, window, scope }: Props) 
         setFailingChecks(
           (rr.rules ?? [])
             .filter((r) => firing.has(r.id))
-            .map((r) => ({ rule: r, inst: firing.get(r.id)! })),
+            .map((r) => ({ rule: r, inst: firing.get(r.id)! }))
+            .sort((a, b) => a.rule.name.localeCompare(b.rule.name)),
         );
       })
       .catch(() => {

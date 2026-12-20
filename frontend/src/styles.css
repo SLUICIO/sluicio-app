@@ -1713,6 +1713,10 @@ input[type="checkbox"][aria-invalid="true"] { outline: 2px solid var(--err); out
   background: var(--warn-soft); color: var(--warn-ink);
   border-color: color-mix(in oklab, var(--warn) 25%, transparent);
 }
+.svc-check.muted .svc-check-badge {
+  background: var(--surface-3); color: var(--muted);
+  border-color: var(--border);
+}
 .svc-check-since {
   font: 500 10.5px 'JetBrains Mono', monospace;
   color: var(--muted);

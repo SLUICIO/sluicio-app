@@ -37,6 +37,7 @@ import AttributeSuggest from "../logs/AttributeSuggest";
 import FilterChip from "../logs/FilterChip";
 import { AGG_LABELS, ALERT_AGGREGATIONS } from "../../lib/aggregations";
 import { alertCondition, alertSignalLabel } from "../../lib/alertRule";
+import { sortChecks } from "../../lib/checkOrder";
 import { windowRetentionWarning } from "../../lib/checkWindow";
 import { METRIC_WINDOWS, metricWindowSeconds } from "../../lib/metricWindows";
 import AmbiguousSeriesBanner from "../AmbiguousSeriesBanner";
@@ -504,7 +505,7 @@ export default function HealthChecks({
         ) : (
           rules.length > 0 && (
             <div className="m-existing">
-              {rules.map((rule) => (
+              {sortChecks(rules, firing, states).map((rule) => (
                 <div key={rule.id} className="m-existing-row">
                   <div className={`m-ex-bar ${barStateClass(rule, firing.has(rule.id))}`} />
                   <div className="m-ex-mid">

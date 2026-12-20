@@ -125,7 +125,7 @@ export default function SystemDetail() {
     return rules
       .filter((r) => r.service_name && memberNames.has(r.service_name) && firing.has(r.id))
       .map((r) => ({ rule: r, instance: firing.get(r.id) as AlertInstance }))
-      .sort((a, b) => (rank[b.rule.severity] ?? 0) - (rank[a.rule.severity] ?? 0));
+      .sort((a, b) => (rank[b.rule.severity] ?? 0) - (rank[a.rule.severity] ?? 0) || a.rule.name.localeCompare(b.rule.name));
   }, [rules, instances, memberNames]);
 
   // Health comes from the SERVER, which folds together member health and

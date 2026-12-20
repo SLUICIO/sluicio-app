@@ -24,6 +24,7 @@ import { useAccess } from "../lib/useAccess";
 import { useTimeWindow } from "../lib/useTimeWindow";
 import { formatRelative } from "../lib/format";
 import { alertCondition, alertRuleInput, alertSignalLabel } from "../lib/alertRule";
+import { sortChecks } from "../lib/checkOrder";
 import { useInstanceHighlight } from "../lib/useInstanceHighlight";
 import MaintenanceWindows from "../components/MaintenanceWindows";
 import NotificationProfiles from "../components/NotificationProfiles";
@@ -400,9 +401,8 @@ function HealthChecksColumn({
             (ruleScope(r)?.label ?? "").toLowerCase().includes(needle),
         )
       : rules;
-    // Firing checks float to the top so a problem is the first thing you see.
-    return [...base].sort((a, b) => (firingByRule.has(b.id) ? 1 : 0) - (firingByRule.has(a.id) ? 1 : 0));
-  }, [rules, q, firingByRule, ruleScope]);
+    return sortChecks(base, firingByRule, ruleStates);
+  }, [rules, q, firingByRule, ruleScope, ruleStates]);
 
   // name | actions: a right-aligned flex cell for the On/Off toggle and
   // delete, on the fixed grid the virtualized list shares across rows.
