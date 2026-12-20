@@ -146,7 +146,7 @@ export default function SchemaTopologyView() {
         <Legend state="observed">Seen in traces</Legend>
         <Legend state="assumed">Assumed</Legend>
         <Legend state="confirmed">Confirmed</Legend>
-        <Legend state="unknown">Sender unknown</Legend>
+        <Legend state="unknown">Sender or cause unknown</Legend>
       </div>
       {error && <div className="alert alert--error" role="alert" style={{ marginBottom: 8 }}>{error}</div>}
 

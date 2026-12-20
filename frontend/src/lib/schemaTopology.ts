@@ -5,7 +5,9 @@
 //
 // A service that turns A into B and C into D is drawn once for each. With one
 // box for both, the picture would say that A can become D, which never
-// happened. Messages that lead to the same ones share a box.
+// happened. Messages that lead to the same ones share a box. What a service
+// sends with no known cause goes out of the box it has, on a line that says
+// so; a second box looked like a mistake.
 
 import type { FlowEdge, FlowSchemaRef, SchemaDependency, SchemaTopology, TopologySchema } from "../api/types";
 import { formatNumber } from "./format";
@@ -20,8 +22,9 @@ export interface SchemaGraphNode {
 
 // How sure the line is. "step" is the service's own traffic. The others say
 // how a schema reached the service: "unknown" is received, with nothing to
-// show who sent it.
-export type SchemaEdgeState = "step" | "observed" | "confirmed" | "assumed" | "unknown";
+// show who sent it, and "alone" is sent, with nothing to show what led to it,
+// by a service that also receives.
+export type SchemaEdgeState = "step" | "alone" | "observed" | "confirmed" | "assumed" | "unknown";
 
 export interface SchemaGraphEdge {
   source: string;
@@ -93,9 +96,21 @@ export function buildSchemaGraph(t: SchemaTopology, showAssumed = true): SchemaG
       edges.set(`${schemaNodeId(s.id)}|${id}`, { source: schemaNodeId(s.id), target: id, ...received(deps) });
       for (const x of steps) sends(id, schemaNodeId(x.to_schema_id), x.count);
     }
+  }
+  const receiving = new Map(nodes.filter((n) => n.kind === "service").map((n) => [n.label, [] as string[]]));
+  for (const n of nodes) receiving.get(n.label)?.push(...(n.kind === "service" ? [n.id] : []));
+  for (const s of t.schemas) {
     for (const service of s.senders) {
       // Sent, but not while handling anything we know of.
-      if (!t.steps.some((x) => x.service === service && x.to_schema_id === s.id)) {
+      if (t.steps.some((x) => x.service === service && x.to_schema_id === s.id)) continue;
+      const own = receiving.get(service) ?? [];
+      if (own.length === 1) {
+        edges.set(`${own[0]}|${schemaNodeId(s.id)}`, {
+          source: own[0], target: schemaNodeId(s.id), state: "alone", count: 0,
+          label: "No known cause", title: `${service} sends it. No trace shows a received message that led to it.`,
+        });
+      } else {
+        // It receives nothing, or different things for different purposes.
         sends(box(service, "sends"), schemaNodeId(s.id), 0);
       }
     }
@@ -166,7 +181,8 @@ export function integrationSchemaGraph(
 }
 
 // related is everything a node can be reached from and everything it leads
-// to: the part of the picture that is about it.
+// to: the part of the picture that is about it. What a service sends with no
+// known cause has nothing to do with what it received.
 export function related(g: SchemaGraph, id: string): Set<string> {
   const out = new Set([id]);
   const walk = (from: (e: SchemaGraphEdge) => string, to: (e: SchemaGraphEdge) => string) => {
@@ -176,6 +192,15 @@ export function related(g: SchemaGraph, id: string): Set<string> {
       const cur = stack.pop()!;
       for (const e of g.edges) {
         if (from(e) !== cur || seen.has(to(e))) continue;
+        if (e.state === "alone") {
+          // Up to the service that sent it, not to what that received.
+          if (to(e) === e.source) {
+            out.add(to(e));
+            continue;
+          }
+          // Down only from the service itself.
+          if (cur !== id) continue;
+        }
         seen.add(to(e));
         out.add(to(e));
         stack.push(to(e));

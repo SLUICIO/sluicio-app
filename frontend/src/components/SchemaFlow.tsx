@@ -38,6 +38,7 @@ import { edgeTypes, labelsOnTop } from "./RoutedEdge";
 
 export const EDGE_DASH: Record<SchemaEdgeState, string | undefined> = {
   step: undefined,
+  alone: "2 4",
   observed: undefined,
   confirmed: "6 4",
   assumed: "6 4",
@@ -47,6 +48,7 @@ export const EDGE_DASH: Record<SchemaEdgeState, string | undefined> = {
 // easy to miss on a short line.
 export const EDGE_COLOR: Record<SchemaEdgeState, string> = {
   step: "var(--ink-2)",
+  alone: "var(--muted)",
   observed: "var(--ink-2)",
   confirmed: "var(--ok)",
   assumed: "var(--warn)",

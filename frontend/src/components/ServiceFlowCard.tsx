@@ -74,7 +74,7 @@ export default function ServiceFlowCard({ flow, onShowHistorical, selected, onSe
           </h2>
           <p className="text-xs text-muted">
             {mapped
-              ? "Click a schema to read it, a service to inspect. Dashed: no trace shows it. Dotted: sender unknown."
+              ? "Click a schema to read it, a service to inspect. Dashed: no trace shows it. Dotted: sender or cause unknown."
               : flow?.trace
               ? "Showing where one message got to. Node colour is that message's path, not service health."
               : flow?.historical

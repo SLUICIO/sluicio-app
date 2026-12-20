@@ -99,6 +99,35 @@ describe("the schema graph", () => {
     expect([...related(g, "schema:A")].sort()).toEqual(["schema:A", "service:s|A"]);
   });
 
+  it("keeps a service in one box when it also sends something on its own", () => {
+    const g = buildSchemaGraph(
+      topology({
+        schemas: [schema("Order", [], ["s"]), schema("Shipment", ["s"], []), schema("Stock", ["s"], ["plan"])],
+        steps: [step("Order", "Shipment", "s")],
+      }),
+    );
+    expect(g.nodes.filter((n) => n.label === "s")).toHaveLength(1);
+    expect(g.edges.find((e) => e.target === "schema:Stock")).toMatchObject({ state: "alone", label: "No known cause" });
+    expect(chains(g)).toHaveLength(1);
+    // An order never becomes a stock report.
+    const about = (id: string) => [...related(g, id)].map((x) => g.nodes.find((n) => n.id === x)!.label).sort();
+    expect(about("schema:Order")).toEqual(["Order", "Shipment", "s"]);
+    expect(about("schema:Stock")).toEqual(["Stock", "plan", "s"]);
+    expect(about(g.nodes.find((n) => n.label === "plan")!.id)).toEqual(["Stock", "plan", "s"]);
+    expect(about(g.nodes.find((n) => n.label === "s")!.id)).toEqual(["Order", "Shipment", "Stock", "plan", "s"]);
+  });
+
+  it("keeps it apart when the service has several boxes to choose from", () => {
+    const g = buildSchemaGraph(
+      topology({
+        schemas: [schema("A", [], ["s"]), schema("B", ["s"], []), schema("C", [], ["s"]), schema("D", ["s"], []), schema("E", ["s"], [])],
+        steps: [step("A", "B", "s"), step("C", "D", "s")],
+      }),
+    );
+    expect(g.nodes.filter((n) => n.label === "s")).toHaveLength(3);
+    expect(g.edges.some((e) => e.state === "alone")).toBe(false);
+  });
+
   it("finds what is one line away from a node, in both directions", () => {
     const g = buildSchemaGraph(
       topology({
@@ -162,8 +191,11 @@ describe("integrationSchemaGraph", () => {
 
   it("joins what is set by hand only when there is one way to", () => {
     expect(draw({ hub: [ref("A", "in", true), ref("B", "out", true)] }, []).lines).toEqual(["A -unknown-> hub", "hub -step-> B"]);
-    const two = draw({ hub: [ref("A", "in", true), ref("C", "in", true), ref("B", "out", true)] }, []).g;
-    expect(two.nodes.filter((n) => n.label === "hub").length).toBeGreaterThan(1);
+    expect(draw({ hub: [ref("A", "in", true), ref("C", "in", true), ref("B", "out", true)] }, []).lines).toEqual([
+      "A -unknown-> hub",
+      "C -unknown-> hub",
+      "hub -alone-> B",
+    ]);
   });
 
   it("leaves out a schema that is only handled", () => {
