@@ -1600,6 +1600,10 @@ export interface SearchResponse {
   // taking them from a separately-fetched integration could label a
   // column from a configuration the rows were not queried with.
   message_columns?: MessageColumn[];
+  // The steps one of which a trace needs to count as a message of the
+  // integration searched, from its trace-completion rules. Only such
+  // traces are listed unless all_traces was asked for.
+  start_spans?: string[];
 }
 
 // Global search (top-navbar "search everything", #28) ------------------
@@ -1799,6 +1803,8 @@ export interface MessageSearchRequest {
   payload_links?: boolean;
   /** And each result's schemas. */
   schemas?: boolean;
+  /** Also the traces an integration does not count as its messages. */
+  all_traces?: boolean;
 }
 
 // Identity, organizations, roles --------------------------------------

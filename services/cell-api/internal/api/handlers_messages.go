@@ -728,6 +728,7 @@ func (h *Handlers) searchMessages(w http.ResponseWriter, r *http.Request) {
 	var sliceClauses []string
 	var sliceArgs []any
 	var integID uuid.UUID
+	var startSpans, startServices []string
 	if plan.IntegrationName != "" {
 		names, err := h.resolveIntegrationServices(r.Context(), plan.IntegrationName, tr)
 		if err != nil {
@@ -741,6 +742,19 @@ func (h *Handlers) searchMessages(w http.ResponseWriter, r *http.Request) {
 		// traffic.
 		if id, ok := h.integrationIDByName(r.Context(), plan.IntegrationName); ok {
 			integID = id
+			// An integration whose trace-completion rules name a start
+			// span counts only the traces that have one. Its list holds
+			// the same messages, or it shows more than the dashboard says
+			// there are.
+			if h.TraceCompletion != nil {
+				rules, err := h.TraceCompletion.ListForIntegration(r.Context(), middleware.OrgID(r), id)
+				if err != nil {
+					h.Logger.Error("list completion rules for messages failed", "err", err)
+					httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
+					return
+				}
+				startSpans, startServices = startSpansOf(rules), names
+			}
 			if clause, cargs := store.SpanAttrGroupsClause(h.integrationGroups(r.Context(), id), tr.From, tr.To); clause != "" {
 				plan.Clauses = append(plan.Clauses, clause)
 				plan.Args = append(plan.Args, cargs...)
@@ -859,7 +873,13 @@ func (h *Handlers) searchMessages(w http.ResponseWriter, r *http.Request) {
 		plan.Args = subArgs
 	}
 
+	countedBy := startSpans
+	if req.AllTraces {
+		startSpans = nil
+	}
 	rows, err := h.Store.SearchMessages(r.Context(), store.MessagesSearchParams{
+		StartSpans:    startSpans,
+		StartServices: startServices,
 		From:          tr.From,
 		To:            tr.To,
 		Limit:         limit,
@@ -958,6 +978,7 @@ func (h *Handlers) searchMessages(w http.ResponseWriter, r *http.Request) {
 		Results:        results,
 		NextCursor:     nextMessageCursor(rows, limit),
 		MessageColumns: messageColumns,
+		StartSpans:     countedBy,
 	})
 }
 

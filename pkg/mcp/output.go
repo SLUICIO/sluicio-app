@@ -448,6 +448,7 @@ var (
 
 	searchTracesOut = outSchema(map[string]any{
 		"message_columns": arrOf("The columns the results were read with, in order: an integration's own, or the defaults.", messageColumnItem),
+		"start_spans":     strArr("With an integration whose trace-completion rules name a start span: the span names one of which a trace needs to count as its message. Only such traces are returned, as in the integration's message count, unless all_traces is set."),
 		"resolved_attributes": arrOf("Attribute keys given as a column label, and the key each was searched as.", map[string]any{
 			"given": strOut("What the call named the attribute, e.g. Invoice Id."),
 			"key":   strOut("The attribute key searched, e.g. iId."),

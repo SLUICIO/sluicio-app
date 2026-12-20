@@ -21,6 +21,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import MessageSchemaCell from "../components/MessageSchemaCell";
 import PayloadLinkCell from "../components/PayloadLinkCell";
+import CountedMessagesNotice from "../components/search/CountedMessagesNotice";
+import { useMessageSearch } from "../lib/useMessageSearch";
 import { useMessageSchemaFill } from "../lib/messageSchemas";
 import { payloadLinkLabel, usePayloadLinkFill } from "../lib/payloadLinks";
 import TraceDrawer from "../components/TraceDrawer";
@@ -34,7 +36,6 @@ import { StatusPip } from "../components/primitives";
 import VirtualInfiniteList from "../components/VirtualInfiniteList";
 import type {
   Integration,
-  MessageCursor,
   MessageFieldDescriptor,
   MessageFilter,
   MessageView,
@@ -174,16 +175,24 @@ export default function Search() {
     setDraftFilters(next);
   }, []);
 
-  const [results, setResults] = useState<TraceSearchResult[]>([]);
+  // The saved views decide what the page opens with (activeId), so nothing
+  // is searched for before they are here.
+  const wireFilters = useMemo(
+    () => (activeId === null ? null : filtersToWire(draftFilters)),
+    [activeId, draftFilters],
+  );
+  const resetFills = useRef(() => {});
+  const { results, startSpans, allTraces, setAllTraces, hasResults, hasMore, loading, loadingMore, error, setError, loadMore, refresh } =
+    useMessageSearch({ range: windowVal, filters: wireFilters, onFresh: resetFills });
 
   // Payload-link columns, filled after the list (see lib/payloadLinks).
-
   const payload = usePayloadLinkFill(results);
-
-  const resetPayloadLinks = payload.reset;
   // The schema column, filled the same way and shown when any message has one.
   const schemaFill = useMessageSchemaFill(results, true);
-  const resetSchemas = schemaFill.reset;
+  resetFills.current = () => {
+    payload.reset();
+    schemaFill.reset();
+  };
   // The clicked message opens in a right-side trace blade (like the
   // service- and integration-scoped message views), not a full-page nav.
   const [openTraceId, setOpenTraceId] = useState<string | null>(null);
@@ -191,13 +200,6 @@ export default function Search() {
   // that actually matched. Cleared with it — a stale list would mark
   // the wrong spans on the next trace opened.
   const [openMatchedSpans, setOpenMatchedSpans] = useState<string[] | undefined>();
-  const [hasResults, setHasResults] = useState(false);
-  const [nextCursor, setNextCursor] = useState<MessageCursor | undefined>(undefined);
-  const [hasMore, setHasMore] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const loadingRef = useRef(false);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
   const [streamLive, setStreamLive] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -286,7 +288,7 @@ export default function Search() {
     return () => {
       cancelled = true;
     };
-  }, [initialParams]);
+  }, [initialParams, setError]);
 
   const activeView = views.find((v) => v.id === activeId) ?? null;
 
@@ -295,60 +297,7 @@ export default function Search() {
     [draftFilters, activeView],
   );
 
-  const PAGE = 100;
 
-  const run = useCallback(() => {
-    setLoading(true);
-    setError(null);
-    api
-      .searchMessages({
-        range: windowVal,
-        filters: filtersToWire(draftFilters),
-        limit: PAGE,
-      })
-      .then((r) => {
-        resetPayloadLinks();
-        resetSchemas();
-        setResults(r.results ?? []);
-        setNextCursor(r.next_cursor);
-        setHasMore(!!r.next_cursor);
-        setHasResults(true);
-      })
-      .catch((e) => setError(String(e.message ?? e)))
-      .finally(() => setLoading(false));
-  }, [draftFilters, windowVal, resetPayloadLinks, resetSchemas]);
-
-  // Auto-run when the filter set changes; debounced so a flurry of
-  // pill edits doesn't hammer the API.
-  useEffect(() => {
-    const t = window.setTimeout(run, 350);
-    return () => window.clearTimeout(t);
-  }, [run]);
-
-  // loadMore appends the next keyset page; the ref guard stops the
-  // virtualized list firing it twice before state settles.
-  const loadMore = useCallback(() => {
-    if (!nextCursor || loadingRef.current) return;
-    loadingRef.current = true;
-    setLoadingMore(true);
-    api
-      .searchMessages({
-        range: windowVal,
-        filters: filtersToWire(draftFilters),
-        limit: PAGE,
-        cursor: nextCursor,
-      })
-      .then((r) => {
-        setResults((prev) => [...prev, ...(r.results ?? [])]);
-        setNextCursor(r.next_cursor);
-        setHasMore(!!r.next_cursor);
-      })
-      .catch((e) => setError(String(e.message ?? e)))
-      .finally(() => {
-        loadingRef.current = false;
-        setLoadingMore(false);
-      });
-  }, [nextCursor, draftFilters, windowVal]);
 
   // Export the whole filtered result set to CSV — paginates the same
   // /messages/search endpoint (up to CSV_EXPORT_CAP), not just loaded rows.
@@ -360,6 +309,7 @@ export default function Search() {
       const { rows, capped } = await fetchAllMessages({
         range: windowVal,
         filters: filtersToWire(draftFilters),
+        all_traces: allTraces || undefined,
       });
       if (rows.length === 0) {
         setError("Nothing to export for the current filters.");
@@ -376,7 +326,7 @@ export default function Search() {
     } finally {
       setExporting(false);
     }
-  }, [exporting, windowVal, draftFilters, payload.attributes]);
+  }, [exporting, windowVal, draftFilters, payload.attributes, setError, allTraces]);
 
   const selectView = (id: string) => {
     const v = views.find((v) => v.id === id);
@@ -626,6 +576,7 @@ export default function Search() {
             <div className="px-4 py-3 text-sm text-muted">Searching…</div>
           )}
 
+          <CountedMessagesNotice startSpans={startSpans} allTraces={allTraces} onChange={setAllTraces} />
           <div className="min-h-0 flex-1">
             <VirtualInfiniteList<TraceSearchResult>
               fill
@@ -745,7 +696,7 @@ export default function Search() {
                 className="hover:underline disabled:opacity-50"
                 disabled={loading}
                 title="Re-run the current search"
-                onClick={() => run()}
+                onClick={refresh}
               >
                 {loading ? "refreshing…" : "refresh"}
               </button>

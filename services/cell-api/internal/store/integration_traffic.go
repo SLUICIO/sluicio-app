@@ -69,10 +69,9 @@ func (s *Store) integrationTraffic(ctx context.Context, sl IntegrationSlice, sta
 func (s *Store) gatedTraffic(ctx context.Context, sl IntegrationSlice, startSpans []string, from, to time.Time, grid SeriesGrid) (SeriesStat, error) {
 	in := marks(len(startSpans))
 	args := append(anyStrings(startSpans), anyStrings(startSpans)...)
-	attrAgg, attrHaving := "", ""
+	inSlice := "1"
 	if clause, cargs := attrGroupsClause("SpanAttributes", sl.Groups, from, to); clause != "" {
-		attrAgg = ", countIf(" + clause + ") > 0 AS has_attr"
-		attrHaving = " AND has_attr"
+		inSlice = clause
 		args = append(args, cargs...)
 	}
 	args = append(args, from, to)
@@ -83,13 +82,16 @@ func (s *Store) gatedTraffic(ctx context.Context, sl IntegrationSlice, startSpan
 		       toUInt64(countIf(has_error)) AS failed
 		FROM (
 			SELECT TraceId,
-			       countIf(StatusCode = 'Error') > 0 AS has_error,
+			       countIf(in_slice AND StatusCode = 'Error') > 0 AS has_error,
 			       countIf(SpanName IN (`+in+`)) > 0 AS has_start,
-			       minIf(Timestamp, SpanName IN (`+in+`)) AS started`+attrAgg+`
-			FROM traces
-			WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (`+marks(len(sl.Services))+`)
+			       minIf(Timestamp, SpanName IN (`+in+`)) AS started
+			FROM (
+				SELECT TraceId, Timestamp, StatusCode, SpanName, `+inSlice+` AS in_slice
+				FROM traces
+				WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (`+marks(len(sl.Services))+`)
+			)
 			GROUP BY TraceId
-			HAVING has_start`+attrHaving+`
+			HAVING has_start AND countIf(in_slice) > 0
 		)
 		GROUP BY b`, args)
 }

@@ -631,6 +631,10 @@ type SearchResponse struct {
 	// took the headers from a separately-fetched integration could label
 	// them from a configuration the rows were not queried under.
 	MessageColumns []integrations.MessageColumn `json:"message_columns,omitempty"`
+	// StartSpans are the steps one of which a trace needs to count as a
+	// message of the integration searched, from its trace-completion rules.
+	// Only such traces are listed unless the request asks for all_traces.
+	StartSpans []string `json:"start_spans,omitempty"`
 }
 
 // LogEntry is one row in the service logs table. Attributes is the

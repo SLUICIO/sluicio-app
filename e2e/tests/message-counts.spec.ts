@@ -3,7 +3,8 @@
 // The number of messages is what everything else on the dashboard is read
 // against, so it is checked against the truth: traffic whose every message
 // is known here, counted by hand, next to what each integration's card, its
-// page, its traffic graph and the dashboard's total say. Over every range
+// page, its traffic graph, its message list read to the end and the
+// dashboard's total say. Over every range
 // the app offers, over chosen periods that ended earlier, and again after
 // telemetry arrived hours and days late.
 import { randomBytes } from "node:crypto";
@@ -109,6 +110,22 @@ test("every integration's count, and the dashboard's total, is what was sent", a
       // Every A starts its chain, so the whole chain is below it.
       select: (t: Span[]) => (t.some((s) => s.flow === "A") ? t : []),
     },
+    // A completion rule that names a start step: a trace without it is no
+    // message of the integration. The list showed it all the same, more
+    // than the card said there were.
+    {
+      name: "started-at-erp",
+      body: { matchers: [member(erp, 0)] },
+      start: "step 0",
+      select: (t: Span[]) => (of(erp)(t).some((s) => s.name === "step 0") ? of(erp)(t) : []),
+    },
+    // The failure of another flow on the same service is not this one's.
+    {
+      name: "flow-b-started",
+      body: { matchers: flow("B", false) },
+      start: "step 0",
+      select: (t: Span[]) => (of(rt)(t).some((s) => s.name === "step 0") ? t.filter((s) => s.flow === "B") : []),
+    },
   ];
   const truth = (select: (t: Span[]) => Span[], from: number, to: number): [number, number] => {
     const traces = new Map<string, Span[]>();
@@ -123,14 +140,32 @@ test("every integration's count, and the dashboard's total, is what was sent", a
     return [messages, failed];
   };
   const ids: string[] = [];
-  const says = async (id: string, range: string) => {
+  const says = async (id: string, name: string, range: string) => {
     const q = `range=${encodeURIComponent(range)}`;
     const json = async (path: string, r: APIRequestContext = api) => {
       const resp = await r.get(`/api/v1/${path}`);
       expect(resp.ok(), `${path}: ${resp.status()}`).toBeTruthy();
       return resp.json();
     };
-    const [list, detail, traffic] = await Promise.all([
+    const listed = async () => {
+      const seen = new Map<string, boolean>();
+      let rows = 0;
+      let cursor: unknown;
+      do {
+        const resp = await api.post(`/api/v1/messages/search?${q}`, {
+          data: { range, limit: 40, cursor, filters: [{ field: "integration", op: "is", value: name }] },
+        });
+        expect(resp.ok(), `messages of ${name}: ${resp.status()}`).toBeTruthy();
+        const body = await resp.json();
+        for (const r of body.results) seen.set(r.trace_id, r.has_error);
+        rows += body.results.length;
+        cursor = body.next_cursor;
+      } while (cursor);
+      expect(rows, "a message is listed once").toBe(seen.size);
+      return [rows, [...seen.values()].filter(Boolean).length];
+    };
+    const [messages, list, detail, traffic] = await Promise.all([
+      listed(),
       json(`integrations/stats?ids=${id}&${q}&series=1`),
       json(`integrations/${id}?${q}`),
       json(`integrations/${id}/traffic?${q}`),
@@ -140,6 +175,7 @@ test("every integration's count, and the dashboard's total, is what was sent", a
       card: [card.trace_count ?? 0, card.error_trace_count ?? 0],
       page: [detail.message_count, detail.error_message_count],
       graph: [traffic.messages, traffic.failed],
+      list: messages,
     };
   };
   const compare = async (ranges: [string, number, number][], timeout: number) => {
@@ -147,8 +183,8 @@ test("every integration's count, and the dashboard's total, is what was sent", a
       for (const [i, it] of integrations.entries()) {
         const want = truth(it.select, from, to);
         await expect
-          .poll(() => says(ids[i], range), { timeout, message: `${it.name} over ${range}`, intervals: [500, 1000, 2000] })
-          .toEqual({ card: want, page: want, graph: want });
+          .poll(() => says(ids[i], `Count ${it.name} ${run}`, range), { timeout, message: `${it.name} over ${range}`, intervals: [500, 1000, 2000] })
+          .toEqual({ card: want, page: want, graph: want, list: want });
       }
     }
   };
@@ -163,6 +199,20 @@ test("every integration's count, and the dashboard's total, is what was sent", a
       expect(resp.ok(), `create ${it.name}: ${resp.status()} ${await resp.text()}`).toBeTruthy();
       const made = await resp.json();
       ids.push(made.integration?.id ?? made.id);
+      if ("start" in it) {
+        const rule = await api.post(`/api/v1/integrations/${ids[ids.length - 1]}/completion-rules`, {
+          data: {
+            name: "done",
+            severity: "warning",
+            enabled: true,
+            start_span_name: it.start,
+            stages: [{ spans: [{ span_name: "step 9" }], require: "any" }],
+            default_timeout_seconds: 86400,
+            channel_ids: [],
+          },
+        });
+        expect(rule.ok(), `rule for ${it.name}: ${rule.status()} ${await rule.text()}`).toBeTruthy();
+      }
     }
     const now = Date.now();
     await compare(

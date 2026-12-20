@@ -52,7 +52,7 @@ func TestMessageSearchWithManyGrantsLive(t *testing.T) {
 		Clauses: []string{access}, Args: args,
 		SliceSummary: true, SliceClauses: []string{access}, SliceArgs: args,
 	}
-	if sql, _ := buildMessagesSearchSQL(p); len(sql) < 262144 {
+	if sql, _ := buildMessageDetailsSQL(p, []messageCandidate{{TraceID: "a", First: to}}); len(sql) < 262144 {
 		t.Fatalf("the statement is %d bytes, too short to test the limit", len(sql))
 	}
 	if _, err := (&Store{conn: conn}).SearchMessages(context.Background(), p); err != nil {

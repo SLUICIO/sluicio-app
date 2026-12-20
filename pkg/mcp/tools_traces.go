@@ -222,6 +222,9 @@ func (s *Server) searchTraces(a map[string]any) (string, error) {
 	if integ.ID != "" {
 		body["completion"] = true
 	}
+	if argBool(a, "all_traces", false) {
+		body["all_traces"] = true
+	}
 	raw, err := s.post("/api/v1/messages/search", q, body)
 	if err != nil {
 		return "", err

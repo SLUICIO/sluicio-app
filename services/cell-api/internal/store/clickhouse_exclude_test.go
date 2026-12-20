@@ -23,7 +23,7 @@ func excludeParams() MessagesSearchParams {
 }
 
 func TestNoAntiJoinWithoutNegatedRows(t *testing.T) {
-	sql, _ := buildMessagesSearchSQL(excludeParams())
+	sql, _ := candidatesSQL(excludeParams())
 	if strings.Contains(sql, "NOT IN (SELECT TraceId") {
 		t.Fatalf("an anti-join appeared with nothing to exclude:\n%s", sql)
 	}
@@ -39,7 +39,7 @@ func TestTheAntiJoinIsNotConstrainedByThePositiveRows(t *testing.T) {
 	p.Args = []any{"pickup_file"}
 	p.ExcludeClauses = []string{"SpanAttributes['rpc.service'] = ?"}
 	p.ExcludeArgs = []any{"abc"}
-	sql, args := buildMessagesSearchSQL(p)
+	sql, args := candidatesSQL(p)
 
 	sub := between(t, sql, "NOT IN (SELECT TraceId FROM traces WHERE", "))")
 	if strings.Contains(sub, "SpanName") {
@@ -68,7 +68,7 @@ func TestTheAntiJoinCarriesTheServiceScope(t *testing.T) {
 	p.ServiceFilter = []string{"checkout-api"}
 	p.ExcludeClauses = []string{"SpanAttributes['rpc.service'] = ?"}
 	p.ExcludeArgs = []any{"abc"}
-	sql, args := buildMessagesSearchSQL(p)
+	sql, args := candidatesSQL(p)
 
 	sub := between(t, sql, "NOT IN (SELECT TraceId FROM traces WHERE", "))")
 	if !strings.Contains(sub, "ServiceName IN (?)") {
@@ -90,7 +90,7 @@ func TestSeveralNegationsShareOneAntiJoin(t *testing.T) {
 	p := excludeParams()
 	p.ExcludeClauses = []string{"a = ?", "b = ?"}
 	p.ExcludeArgs = []any{"1", "2"}
-	sql, _ := buildMessagesSearchSQL(p)
+	sql, _ := candidatesSQL(p)
 
 	if n := strings.Count(sql, "NOT IN (SELECT TraceId"); n != 1 {
 		t.Fatalf("got %d anti-joins, want 1", n)

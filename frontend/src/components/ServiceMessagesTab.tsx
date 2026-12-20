@@ -12,7 +12,7 @@
 // field ("service" rather than "integration") and the saved-view scope
 // ({ serviceId } rather than { integrationId }).
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 import FilterEditor, { type Filter } from "./search/FilterEditor";
 import SaveAsViewDialog, { type SaveAsViewValues } from "./search/SaveAsViewDialog";
@@ -22,12 +22,13 @@ import { StatusPip } from "./primitives";
 import VirtualInfiniteList from "./VirtualInfiniteList";
 import MessageSchemaCell from "./MessageSchemaCell";
 import PayloadLinkCell from "./PayloadLinkCell";
+import CountedMessagesNotice from "./search/CountedMessagesNotice";
+import { useMessageSearch } from "../lib/useMessageSearch";
 import { useMessageSchemaFill, observedSchemaNames } from "../lib/messageSchemas";
 import { payloadLinkLabel, usePayloadLinkFill } from "../lib/payloadLinks";
 import TraceDrawer from "./TraceDrawer";
 import type {
   Integration,
-  MessageCursor,
   MessageFilter,
   MessageView,
   TraceSearchResult,
@@ -126,40 +127,6 @@ export default function ServiceMessagesTab({ serviceName, schemas }: Props) {
   const [showOpenSaved, setShowOpenSaved] = useState(false);
   const [showSaveDialog, setShowSaveDialog] = useState(false);
 
-  const [results, setResults] = useState<TraceSearchResult[]>([]);
-
-  // Payload-link columns, filled after the list (see lib/payloadLinks).
-
-  const payload = usePayloadLinkFill(results);
-
-  const resetPayloadLinks = payload.reset;
-  // The schema column, filled the same way and shown when any message has one.
-  const schemaFill = useMessageSchemaFill(results, true);
-  const resetSchemas = schemaFill.reset;
-  const [hasResults, setHasResults] = useState(false);
-  const [nextCursor, setNextCursor] = useState<MessageCursor | undefined>(
-    undefined,
-  );
-  const [hasMore, setHasMore] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const loadingRef = useRef(false);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [openTraceId, setOpenTraceId] = useState<string | null>(null);
-  // See Search.tsx — the matched spans travel with the open trace.
-  const [openMatchedSpans, setOpenMatchedSpans] = useState<string[] | undefined>();
-
-  const PAGE = 100;
-  // Org integrations feed the FilterEditor's integration value picker
-  // (for any extra integration row the user adds).
-  const [integrations, setIntegrations] = useState<Integration[]>([]);
-  useEffect(() => {
-    api
-      .listIntegrations(windowVal)
-      .then((r) => setIntegrations(r.integrations ?? []))
-      .catch(() => setIntegrations([]));
-  }, [windowVal]);
-
   const lockedFilter = useMemo<Filter>(
     () => makeLockedServiceFilter(serviceName),
     [serviceName],
@@ -169,6 +136,33 @@ export default function ServiceMessagesTab({ serviceName, schemas }: Props) {
     () => [lockedFilter, ...userFilters],
     [lockedFilter, userFilters],
   );
+
+  const wireFilters = useMemo(() => filtersToWire(composedFilters), [composedFilters]);
+  const resetFills = useRef(() => {});
+  const { results, startSpans, allTraces, setAllTraces, hasResults, hasMore, loading, loadingMore, error, setError, loadMore } =
+    useMessageSearch({ range: windowVal, filters: wireFilters, onFresh: resetFills });
+
+  // Payload-link columns, filled after the list (see lib/payloadLinks).
+  const payload = usePayloadLinkFill(results);
+  // The schema column, filled the same way and shown when any message has one.
+  const schemaFill = useMessageSchemaFill(results, true);
+  resetFills.current = () => {
+    payload.reset();
+    schemaFill.reset();
+  };
+  const [openTraceId, setOpenTraceId] = useState<string | null>(null);
+  // See Search.tsx — the matched spans travel with the open trace.
+  const [openMatchedSpans, setOpenMatchedSpans] = useState<string[] | undefined>();
+
+  // Org integrations feed the FilterEditor's integration value picker
+  // (for any extra integration row the user adds).
+  const [integrations, setIntegrations] = useState<Integration[]>([]);
+  useEffect(() => {
+    api
+      .listIntegrations(windowVal)
+      .then((r) => setIntegrations(r.integrations ?? []))
+      .catch(() => setIntegrations([]));
+  }, [windowVal]);
 
   // Load saved views — both views scoped to this service and global ones.
   useEffect(() => {
@@ -200,54 +194,6 @@ export default function ServiceMessagesTab({ serviceName, schemas }: Props) {
     }
   }, [userFilters]);
 
-  const run = useCallback(() => {
-    setLoading(true);
-    setError(null);
-    api
-      .searchMessages({
-        range: windowVal,
-        filters: filtersToWire(composedFilters),
-        limit: PAGE,
-      })
-      .then((r) => {
-        resetPayloadLinks();
-        resetSchemas();
-        setResults(r.results ?? []);
-        setNextCursor(r.next_cursor);
-        setHasMore(!!r.next_cursor);
-        setHasResults(true);
-      })
-      .catch((e) => setError(String(e.message ?? e)))
-      .finally(() => setLoading(false));
-  }, [composedFilters, windowVal, resetPayloadLinks, resetSchemas]);
-
-  useEffect(() => {
-    const t = window.setTimeout(run, 350);
-    return () => window.clearTimeout(t);
-  }, [run]);
-
-  const loadMore = useCallback(() => {
-    if (!nextCursor || loadingRef.current) return;
-    loadingRef.current = true;
-    setLoadingMore(true);
-    api
-      .searchMessages({
-        range: windowVal,
-        filters: filtersToWire(composedFilters),
-        limit: PAGE,
-        cursor: nextCursor,
-      })
-      .then((r) => {
-        setResults((prev) => [...prev, ...(r.results ?? [])]);
-        setNextCursor(r.next_cursor);
-        setHasMore(!!r.next_cursor);
-      })
-      .catch((e) => setError(String(e.message ?? e)))
-      .finally(() => {
-        loadingRef.current = false;
-        setLoadingMore(false);
-      });
-  }, [nextCursor, composedFilters, windowVal]);
 
   const onFiltersChange = (next: Filter[]) => {
     setUserFilters(next.filter((f) => !f.locked));
@@ -424,6 +370,7 @@ export default function ServiceMessagesTab({ serviceName, schemas }: Props) {
           <div className="px-4 py-3 text-sm text-muted">Searching…</div>
         )}
 
+        <CountedMessagesNotice startSpans={startSpans} allTraces={allTraces} onChange={setAllTraces} />
         <div className="min-h-0 flex-1">
           <VirtualInfiniteList<TraceSearchResult>
             items={results}

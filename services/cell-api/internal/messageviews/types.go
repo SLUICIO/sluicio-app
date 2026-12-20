@@ -298,6 +298,10 @@ type SearchRequest struct {
 	PayloadLinks bool `json:"payload_links,omitempty"`
 	// Schemas asks for the types of message in each trace, likewise.
 	Schemas bool `json:"schemas,omitempty"`
+	// AllTraces lists every trace of the integration, also those that do
+	// not count as its messages: without a start span where its
+	// trace-completion rules name one.
+	AllTraces bool `json:"all_traces,omitempty"`
 }
 
 // SearchCursor is the keyset position for the next page of results.

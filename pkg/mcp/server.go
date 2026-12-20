@@ -598,6 +598,7 @@ func buildTools(s *Server) []tool {
 			"window":        strProp("Time window, e.g. 1h, 24h, 48h, 7d. Default 24h."),
 			"environment":   envProp,
 			"errors_only":   map[string]any{"type": "boolean", "description": "Only failed/error traces. Default true for a plain search, false when an integration, attributes or a schema are given, since a lookup is usually of a message that went through."},
+			"all_traces":    map[string]any{"type": "boolean", "description": "With an integration whose completion rules name a start span, only the traces containing it are returned, as only those count as its messages (start_spans names it). Set true to search its other traces too, when a lookup finds nothing. Default false."},
 			"include_spans": map[string]any{"type": "boolean", "description": "Attach every span of the first 10 results (as sluicio_get_trace returns them, limited to the integration's slice when one is given). Default false."},
 			"limit":         map[string]any{"type": "integer", "description": "Max traces to return (1-1000). Default 100."},
 		}),

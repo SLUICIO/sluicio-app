@@ -33,13 +33,14 @@ import MessageColumnsEditor from "../components/integrations/MessageColumnsEdito
 import TraceDrawer from "../components/TraceDrawer";
 import MessageSchemaCell from "../components/MessageSchemaCell";
 import PayloadLinkCell from "../components/PayloadLinkCell";
+import CountedMessagesNotice from "../components/search/CountedMessagesNotice";
+import { restrictsSearch, useMessageSearch } from "../lib/useMessageSearch";
 import { memberSchemaNames, useMessageSchemaFill } from "../lib/messageSchemas";
 import { payloadLinkLabel, usePayloadLinkFill } from "../lib/payloadLinks";
 import type {
   Integration,
   MessageAttributeKey,
   MessageColumn,
-  MessageCursor,
   MessageFilter,
   MessageView,
   TraceSearchResult,
@@ -238,11 +239,43 @@ export default function IntegrationMessagesPage() {
   const [showOpenSaved, setShowOpenSaved] = useState(false);
   const [showSaveDialog, setShowSaveDialog] = useState(false);
 
-  const [results, setResults] = useState<TraceSearchResult[]>([]);
+  const integrationName = detail?.integration.name ?? "";
+  const lockedFilter = useMemo<Filter | null>(
+    () => (integrationName ? makeLockedIntegrationFilter(integrationName) : null),
+    [integrationName],
+  );
+
+  // The composed filter list handed to FilterEditor / search. The
+  // locked filter is always added on top regardless of URL state.
+  const composedFilters: Filter[] = useMemo(
+    () => (lockedFilter ? [lockedFilter, ...userFilters] : userFilters),
+    [lockedFilter, userFilters],
+  );
+
+  // Nothing to search for until the integration's name is known.
+  const wireFilters = useMemo(
+    () => (lockedFilter ? filtersToWire(composedFilters) : null),
+    [composedFilters, lockedFilter],
+  );
+  const resetFills = useRef(() => {});
+  const {
+    results,
+    columns: messageColumns,
+    setColumns: setMessageColumns,
+    startSpans,
+    allTraces,
+    setAllTraces,
+    hasResults,
+    hasMore,
+    loading,
+    loadingMore,
+    error,
+    setError,
+    loadMore,
+  } = useMessageSearch({ range: windowVal, filters: wireFilters, viewId: activeView?.id, onFresh: resetFills });
   // The column set this result set was queried under (issue #23). Empty
   // only before the first response has landed; the server resolves the
   // default, so the client never has to know what it is.
-  const [messageColumns, setMessageColumns] = useState<MessageColumn[]>([]);
   const [showColumns, setShowColumns] = useState(false);
   const columns = messageColumns.length > 0 ? messageColumns : DEFAULT_COLUMNS_WHILE_LOADING;
   // The completion column is filled after the list has rendered, by its
@@ -285,17 +318,16 @@ export default function IntegrationMessagesPage() {
   // Payload links: one column per link attribute a message on the page
   // carries, filled after the list like the completion column.
   const payload = usePayloadLinkFill(results, id);
-  const resetPayloadLinks = payload.reset;
   const showSchema = columns.some((c) => c.kind === "builtin" && c.key === "schema");
   const schemaFill = useMessageSchemaFill(results, showSchema, id);
-  const resetSchemas = schemaFill.reset;
-  const [hasResults, setHasResults] = useState(false);
-  const [nextCursor, setNextCursor] = useState<MessageCursor | undefined>(undefined);
-  const [hasMore, setHasMore] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const loadingRef = useRef(false);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  resetFills.current = () => {
+    // Completion is read afresh too: a message waiting a minute ago may
+    // be complete now.
+    completionAsked.current = new Set();
+    setCompletion({});
+    payload.reset();
+    schemaFill.reset();
+  };
   const [streamLive, setStreamLive] = useState(false);
   const [exporting, setExporting] = useState(false);
   // The trace whose waterfall + attributes are shown in the drawer.
@@ -303,7 +335,6 @@ export default function IntegrationMessagesPage() {
   // See Search.tsx — the matched spans travel with the open trace.
   const [openMatchedSpans, setOpenMatchedSpans] = useState<string[] | undefined>();
 
-  const PAGE = 100;
   // Org integrations are used by the FilterEditor's integration value
   // picker (for any *additional* integration row the user adds — they
   // shouldn't usually, but the editor's picker still expects this).
@@ -436,24 +467,10 @@ export default function IntegrationMessagesPage() {
     [delayedInstances, id, reloadFirings],
   );
 
-  const integrationName = detail?.integration.name ?? "";
-
   usePageTitle(
     detail?.integration.name
       ? `Messages · ${detail.integration.name}`
       : "Messages",
-  );
-
-  const lockedFilter = useMemo<Filter | null>(
-    () => (integrationName ? makeLockedIntegrationFilter(integrationName) : null),
-    [integrationName],
-  );
-
-  // The composed filter list handed to FilterEditor / search. The
-  // locked filter is always added on top regardless of URL state.
-  const composedFilters: Filter[] = useMemo(
-    () => (lockedFilter ? [lockedFilter, ...userFilters] : userFilters),
-    [lockedFilter, userFilters],
   );
 
   // Load saved views. We surface both views scoped to this integration
@@ -488,75 +505,6 @@ export default function IntegrationMessagesPage() {
     }
   }, [userFilters]);
 
-  // Run the search whenever composedFilters changes — but only once
-  // we have a locked filter (i.e. the integration name is known).
-  const run = useCallback(() => {
-    if (!lockedFilter) return;
-    setLoading(true);
-    setError(null);
-    api
-      .searchMessages({
-        range: windowVal,
-        filters: filtersToWire(composedFilters),
-        limit: PAGE,
-        // Names the view so the SERVER resolves its columns. Sending
-        // the columns themselves would let a stale client label a
-        // heading the rows were not queried under.
-        viewId: activeView?.id,
-      })
-      .then((r) => {
-        // A new search reads completion afresh: a message waiting a
-        // minute ago may be complete now.
-        completionAsked.current = new Set();
-        setCompletion({});
-        resetPayloadLinks();
-        resetSchemas();
-        setResults(r.results ?? []);
-        setNextCursor(r.next_cursor);
-        setHasMore(!!r.next_cursor);
-        setHasResults(true);
-        // Headers come from the same response as the values, so a
-        // configuration change between requests can never label a
-        // column with a heading the rows were not queried under.
-        setMessageColumns(r.message_columns ?? []);
-      })
-      .catch((e) => setError(String(e.message ?? e)))
-      .finally(() => setLoading(false));
-    // activeView is a dependency for the COLUMNS, not the rows: two
-    // views can carry identical filters and different column sets, and
-    // without this switching between them would leave the table showing
-    // the previous view's headings.
-  }, [composedFilters, lockedFilter, windowVal, activeView?.id, resetPayloadLinks, resetSchemas]);
-
-  useEffect(() => {
-    const t = window.setTimeout(run, 350);
-    return () => window.clearTimeout(t);
-  }, [run]);
-
-  const loadMore = useCallback(() => {
-    if (!nextCursor || loadingRef.current) return;
-    loadingRef.current = true;
-    setLoadingMore(true);
-    api
-      .searchMessages({
-        range: windowVal,
-        filters: filtersToWire(composedFilters),
-        limit: PAGE,
-        cursor: nextCursor,
-        viewId: activeView?.id,
-      })
-      .then((r) => {
-        setResults((prev) => [...prev, ...(r.results ?? [])]);
-        setNextCursor(r.next_cursor);
-        setHasMore(!!r.next_cursor);
-      })
-      .catch((e) => setError(String(e.message ?? e)))
-      .finally(() => {
-        loadingRef.current = false;
-        setLoadingMore(false);
-      });
-  }, [nextCursor, composedFilters, windowVal, activeView?.id]);
-
   // Export the whole filtered result set to CSV. Paginates the same
   // /messages/search endpoint the table uses (up to CSV_EXPORT_CAP) so the
   // file isn't limited to the rows currently loaded into the table.
@@ -568,6 +516,7 @@ export default function IntegrationMessagesPage() {
       const { rows, capped } = await fetchAllMessages({
         range: windowVal,
         filters: filtersToWire(composedFilters),
+        all_traces: allTraces || undefined,
       });
       if (rows.length === 0) {
         setError("Nothing to export for the current filters.");
@@ -584,7 +533,7 @@ export default function IntegrationMessagesPage() {
     } finally {
       setExporting(false);
     }
-  }, [exporting, windowVal, composedFilters, integrationName, payload.attributes]);
+  }, [exporting, windowVal, composedFilters, integrationName, payload.attributes, setError, allTraces]);
 
   // Filter changes are dispatched from FilterEditor as a full list; we
   // strip the locked row (which the editor keeps but doesn't let the
@@ -712,9 +661,15 @@ export default function IntegrationMessagesPage() {
     loadMore,
   ]);
 
-  const loadedLabel = `${visibleResults.length}${hasMore ? "+" : ""} result${
-    visibleResults.length === 1 ? "" : "s"
-  }`;
+  // How many there are in all, so the scrollbar's length means something.
+  // The stored count the overview shows, hence only while nothing but the
+  // integration itself decides what is listed.
+  const total =
+    !delayedOnly && !allTraces && !wireFilters?.some((f) => !f.locked && restrictsSearch(f)) ? detail?.message_count : undefined;
+  const loadedLabel =
+    hasMore && total !== undefined && total > visibleResults.length
+      ? `${visibleResults.length.toLocaleString()} of ${total.toLocaleString()} messages`
+      : `${visibleResults.length}${hasMore ? "+" : ""} result${visibleResults.length === 1 ? "" : "s"}`;
 
 
   return (
@@ -947,6 +902,7 @@ export default function IntegrationMessagesPage() {
           <div className="px-4 py-3 text-sm text-muted">Searching…</div>
         )}
 
+        <CountedMessagesNotice startSpans={startSpans} allTraces={allTraces} onChange={setAllTraces} />
         <div className="min-h-0 flex-1">
           <VirtualInfiniteList<TraceSearchResult>
             items={visibleResults}

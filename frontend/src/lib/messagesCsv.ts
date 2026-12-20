@@ -100,6 +100,7 @@ export function downloadCsv(filename: string, csv: string): void {
 export async function fetchAllMessages(req: {
   range?: string;
   filters: MessageFilter[];
+  all_traces?: boolean;
 }): Promise<{ rows: TraceSearchResult[]; capped: boolean }> {
   const rows: TraceSearchResult[] = [];
   let cursor: MessageCursor | undefined;
@@ -109,6 +110,7 @@ export async function fetchAllMessages(req: {
     const res = await api.searchMessages({
       range: req.range,
       filters: req.filters,
+      all_traces: req.all_traces,
       limit: EXPORT_PAGE,
       cursor,
       payload_links: true,

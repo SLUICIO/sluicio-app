@@ -25,7 +25,7 @@
 // itself. `height` stays the fallback for callers that genuinely sit in
 // a page that scrolls, where there is no container height to measure.
 
-import { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FixedSizeList, ListChildComponentProps } from "react-window";
 
 interface Props<T> {
@@ -56,23 +56,18 @@ interface Props<T> {
   onRowClick?: (item: T, index: number) => void;
 }
 
-export default function VirtualInfiniteList<T>({
-  items,
-  hasMore,
-  loadingMore,
-  loadMore,
-  gridTemplate,
-  header,
-  renderRow,
-  itemKey,
-  rowHeight = 36,
-  height = 560,
-  fill = false,
-  empty,
-  rowClassName,
-  onRowClick,
-}: Props<T>) {
-  const Row = ({ index, style }: ListChildComponentProps) => (
+// How many rows before the last loaded one the next page is asked for:
+// enough that it has arrived when an ordinary scroll gets there.
+const PREFETCH_ROWS = 60;
+
+type RowProps<T> = Pick<Props<T>, "items" | "gridTemplate" | "renderRow" | "rowClassName" | "onRowClick">;
+
+// Declared here and not inside the list: there it was a new component on
+// every render of the page around it, so React threw away each visible row
+// and built it again, at every answer, tick and keystroke.
+function Row({ index, style, data }: ListChildComponentProps) {
+  const { items, gridTemplate, renderRow, rowClassName, onRowClick } = data as RowProps<unknown>;
+  return (
     <div
       className={rowClassName ? rowClassName(items[index], index) : undefined}
       onClick={onRowClick ? () => onRowClick(items[index], index) : undefined}
@@ -89,6 +84,28 @@ export default function VirtualInfiniteList<T>({
     >
       {renderRow(items[index], index)}
     </div>
+  );
+}
+
+export default function VirtualInfiniteList<T>({
+  items,
+  hasMore,
+  loadingMore,
+  loadMore,
+  gridTemplate,
+  header,
+  renderRow,
+  itemKey,
+  rowHeight = 36,
+  height = 560,
+  fill = false,
+  empty,
+  rowClassName,
+  onRowClick,
+}: Props<T>) {
+  const rowProps = useMemo<RowProps<T>>(
+    () => ({ items, gridTemplate, renderRow, rowClassName, onRowClick }),
+    [items, gridTemplate, renderRow, rowClassName, onRowClick],
   );
 
   // In fill mode this tracks the measured body height. It starts at the
@@ -138,12 +155,18 @@ export default function VirtualInfiniteList<T>({
 
   const listHeight = fill ? measured : height;
 
-  const onItemsRendered = ({ visibleStopIndex }: { visibleStopIndex: number }) => {
-    // Prefetch a little before the very end for a smooth scroll.
-    if (hasMore && !loadingMore && visibleStopIndex >= items.length - 10) {
+  const lastVisible = useRef(0);
+  const prefetch = () => {
+    if (hasMore && !loadingMore && lastVisible.current >= items.length - PREFETCH_ROWS) {
       loadMore();
     }
   };
+  // Asked again when rows arrive: the list reports a range only when it
+  // changes, so a reader already at the end would be left there. Not when
+  // loading ends, which after a failure would ask again for ever.
+  const firstKey = items.length > 0 ? itemKey(items[0], 0) : "";
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(prefetch, [items.length, firstKey]);
 
   return (
     <div
@@ -184,7 +207,11 @@ export default function VirtualInfiniteList<T>({
             itemCount={items.length}
             itemSize={rowHeight}
             width="100%"
-            onItemsRendered={onItemsRendered}
+            itemData={rowProps}
+            onItemsRendered={({ visibleStopIndex }) => {
+              lastVisible.current = visibleStopIndex;
+              prefetch();
+            }}
             itemKey={(index) => itemKey(items[index], index)}
           >
             {Row}

@@ -125,6 +125,18 @@ func TestSearchTracesByColumnLabelInAnIntegration(t *testing.T) {
 	}
 }
 
+// all_traces is handed on, and left out unless asked for.
+func TestSearchTracesCanAskForEveryTrace(t *testing.T) {
+	seen, _ := callRecording(t, "sluicio_search_traces", map[string]any{"integration": "invoices", "all_traces": true}, invoiceReplies)
+	if b := searchBody(t, seen); b["all_traces"] != true {
+		t.Errorf("body = %v, want all_traces", b)
+	}
+	seen, _ = callRecording(t, "sluicio_search_traces", map[string]any{"integration": "invoices"}, invoiceReplies)
+	if _, ok := searchBody(t, seen)["all_traces"]; ok {
+		t.Error("all_traces was sent unasked")
+	}
+}
+
 // An attribute key the telemetry carries is used as it is, and a plain
 // search keeps the triage default of errors only.
 func TestSearchTracesKeepsKeysAndTheTriageDefault(t *testing.T) {

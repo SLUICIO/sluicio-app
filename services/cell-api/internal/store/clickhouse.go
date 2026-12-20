@@ -826,8 +826,10 @@ func (s *Store) CountTracesMatchingAttrs(ctx context.Context, serviceNames []str
 // that contain at least one of the given start spans — the start-span
 // gate of a trace-completion rule ("only traces that begin with 'Start'
 // are this integration's messages"). When startSpans is empty it is
-// equivalent to DistinctTraceCounts. Errored = the gated subset whose
-// at-least-one span ended with status Error.
+// equivalent to DistinctTraceCounts. Errored = the gated subset with a
+// span of the integration's slice that ended with status Error, as it is
+// without a gate and in the message list: another flow's failure on a
+// shared service is not this integration's.
 func (s *Store) DistinctTraceCountsGated(ctx context.Context, serviceNames, startSpans []string, from, to time.Time, attrGroups [][]LogAttrFilter) (total uint64, errored uint64, err error) {
 	if len(serviceNames) == 0 {
 		return 0, 0, nil
@@ -836,9 +838,9 @@ func (s *Store) DistinctTraceCountsGated(ctx context.Context, serviceNames, star
 		return s.DistinctTraceCounts(ctx, serviceNames, from, to, attrGroups)
 	}
 	// Arg order must follow the order the placeholders appear in the SQL
-	// string: the start-span IN-list (in the SELECT) first, then any
-	// attribute-matcher aggregates (also in the SELECT), then the
-	// Timestamp bounds, then the ServiceName IN-list (both in WHERE).
+	// string: the start-span IN-list (in the SELECT) first, then the
+	// attribute matchers (in the inner SELECT), then the Timestamp bounds,
+	// then the ServiceName IN-list (both in WHERE).
 	svcPlaceholders := make([]string, len(serviceNames))
 	for i := range serviceNames {
 		svcPlaceholders[i] = "?"
@@ -851,13 +853,11 @@ func (s *Store) DistinctTraceCountsGated(ctx context.Context, serviceNames, star
 	for _, name := range startSpans {
 		args = append(args, name)
 	}
-	// The integration's DNF attribute predicate becomes a single per-trace
-	// "has a span matching the predicate" aggregate that must hold (HAVING).
-	attrAgg := ""
-	attrHaving := ""
+	// Whether a span is in the integration's slice, decided once per span;
+	// the trace needs one that is.
+	inSlice := "1"
 	if clause, cargs := attrGroupsClause("SpanAttributes", attrGroups, from, to); clause != "" {
-		attrAgg = ",\n\t\t\t\tcountIf(" + clause + ") > 0 AS has_attr"
-		attrHaving = " AND has_attr"
+		inSlice = clause
 		args = append(args, cargs...)
 	}
 	args = append(args, from, to)
@@ -871,13 +871,16 @@ func (s *Store) DistinctTraceCountsGated(ctx context.Context, serviceNames, star
 		FROM (
 			SELECT
 				TraceId,
-				countIf(StatusCode = 'Error') > 0 AS has_error,
-				countIf(SpanName IN (` + strings.Join(startPlaceholders, ",") + `)) > 0 AS has_start` + attrAgg + `
-			FROM traces
-			WHERE Timestamp >= ? AND Timestamp <= ?
-			  AND ServiceName IN (` + strings.Join(svcPlaceholders, ",") + `)
+				countIf(in_slice AND StatusCode = 'Error') > 0 AS has_error,
+				countIf(SpanName IN (` + strings.Join(startPlaceholders, ",") + `)) > 0 AS has_start
+			FROM (
+				SELECT TraceId, StatusCode, SpanName, ` + inSlice + ` AS in_slice
+				FROM traces
+				WHERE Timestamp >= ? AND Timestamp <= ?
+				  AND ServiceName IN (` + strings.Join(svcPlaceholders, ",") + `)
+			)
 			GROUP BY TraceId
-			HAVING has_start` + attrHaving + `
+			HAVING has_start AND countIf(in_slice) > 0
 		)`
 	if err := s.conn.QueryRow(ctx, q, args...).Scan(&total, &errored); err != nil {
 		return 0, 0, fmt.Errorf("gated distinct trace counts: %w", err)
@@ -1369,6 +1372,12 @@ type MessagesSearchParams struct {
 	SliceSummary bool
 	SliceClauses []string
 	SliceArgs    []any
+	// StartSpans is the integration's start-span gate: only traces with a
+	// span of one of these names, in StartServices (its members), are its
+	// messages. The same question DistinctTraceCountsGated answers, so the
+	// list holds what the card counts. Empty lists every trace.
+	StartSpans    []string
+	StartServices []string
 }
 
 // promotedColumnSQL builds the aggregate expressions that resolve
@@ -1412,40 +1421,6 @@ func promotedColumnSQL(keys []string) (selects string, args []any) {
 	return b.String(), args
 }
 
-// SearchMessages is the structured-filter trace search. Behaves like
-// SearchTraces but instead of one free-text needle it takes a list of
-// already-built ClickHouse predicate fragments plus their arguments.
-// Returns the same SearchTraceRow shape so the API layer is uniform.
-//
-// When the filter list is empty the result set is "every trace in the
-// window" capped at limit, ordered most-recent-first — the UI uses
-// this for the empty Messages view.
-// buildMessagesSearchSQL compiles the message search into SQL + binds.
-//
-// Two aggregation passes rather than one, and the reason is memory. The
-// single-pass version carried argMax(ResourceAttributes) and
-// argMax(SpanAttributes) - two whole maps - in the aggregation state of
-// EVERY TraceId in the window, and only then applied the LIMIT. A day of
-// traffic on a busy service is millions of groups each holding a copy of
-// both maps, which is how a customer's message search became
-// "Memory limit (for query) exceeded" rather than a slow page.
-//
-// candidates aggregates only what the ordering and the filters need: a
-// timestamp and an error flag, about sixteen bytes per trace. matching
-// then reads the attributes for the survivors alone, so the expensive
-// state exists for at most `limit` groups instead of the whole window.
-//
-// The predicates appear in both passes because matched_* must describe
-// the spans that MATCHED, not every span in the trace - the same
-// distinction matchedSpanIDsExpr encodes. Their binds are therefore
-// repeated, and the order below is the order the statement reads them.
-//
-// argMax orders on (Timestamp, SpanId), not Timestamp alone. Spans in one
-// trace routinely share a timestamp, and argMax then picks among the tied
-// rows arbitrarily - which row depends on the read order, so the same
-// search could report a different span on every reload. promotedColumnSQL
-// already broke ties this way; these columns did not, and splitting the
-// query is what made the two disagree in a test.
 // exceptionTypeExpr and exceptionMessageExpr read a span's exception:
 // the event it recorded (#42) first, then the exception.* span
 // attributes some instrumentations set instead.
@@ -1453,216 +1428,6 @@ const (
 	exceptionTypeExpr    = "if(ExceptionType != '', ExceptionType, SpanAttributes['exception.type'])"
 	exceptionMessageExpr = "if(ExceptionType != '', ExceptionMessage, SpanAttributes['exception.message'])"
 )
-
-func buildMessagesSearchSQL(p MessagesSearchParams) (string, []any) {
-	// The SCOPE - window and service allow-list - is kept separate from
-	// the row predicates, because the exclusion subquery needs the scope
-	// without them. It is also what keeps a message's absence explicable:
-	// the anti-join looks only at spans the reader could have seen on
-	// this page, so nothing disappears because of a step outside it.
-	scopeClauses := []string{"Timestamp >= ? AND Timestamp <= ?"}
-	scopeArgs := []any{p.From, p.To}
-	if len(p.ServiceFilter) > 0 {
-		placeholders := make([]string, len(p.ServiceFilter))
-		for i, name := range p.ServiceFilter {
-			placeholders[i] = "?"
-			scopeArgs = append(scopeArgs, name)
-		}
-		scopeClauses = append(scopeClauses, "ServiceName IN ("+strings.Join(placeholders, ",")+")")
-	}
-	scope := strings.Join(scopeClauses, " AND ")
-
-	where := strings.Join(append([]string{scope}, p.Clauses...), " AND ")
-	whereArgs := append(append([]any{}, scopeArgs...), p.Args...)
-
-	// The exclusion is a TRACE-level filter, so it belongs to the
-	// candidate pass alone. The attribute pass is already restricted to
-	// the candidates that survived it; repeating it there would
-	// re-evaluate the subquery to remove nothing.
-	//
-	// One anti-join covers every negated row: excluding traces that have
-	// a span matching A OR B is exactly "no span has A" AND "no span has
-	// B", at one pass instead of one per row.
-	candidateWhere := where
-	candidateArgs := append([]any{}, whereArgs...)
-	if len(p.ExcludeClauses) > 0 {
-		candidateWhere += fmt.Sprintf(
-			" AND TraceId NOT IN (SELECT TraceId FROM traces WHERE %s AND (%s))",
-			scope, strings.Join(p.ExcludeClauses, " OR "))
-		candidateArgs = append(candidateArgs, scopeArgs...)
-		candidateArgs = append(candidateArgs, p.ExcludeArgs...)
-	}
-
-	// The status filter (err only / ok only) and the keyset cursor both
-	// go in the candidate pass's HAVING so they apply BEFORE the LIMIT. A
-	// post-JOIN status filter (an older design) shrinks a page below the
-	// limit, which both hides matches beyond the first candidate window
-	// and makes keyset pagination stop early. has_error is computed over
-	// the matched spans and reused for display, so the filter and the
-	// row's status pill always agree.
-	havingConds := []string{}
-	cursorArgs := []any{}
-	switch {
-	case p.OnlyFailed:
-		havingConds = append(havingConds, "has_error = 1")
-	case p.StatusOK:
-		havingConds = append(havingConds, "has_error = 0")
-	}
-	if p.Before != nil {
-		havingConds = append(havingConds, "(toUnixTimestamp64Nano(first_match) < ? OR (toUnixTimestamp64Nano(first_match) = ? AND TraceId < ?))")
-		cursorArgs = append(cursorArgs, p.Before.FirstMatchNano, p.Before.FirstMatchNano, p.Before.TraceID)
-	}
-	having := ""
-	if len(havingConds) > 0 {
-		having = "HAVING " + strings.Join(havingConds, " AND ")
-	}
-
-	promotedSelects, promotedArgs := promotedColumnSQL(p.PromotedKeys)
-	promotedOuter := ""
-	for i := range p.PromotedKeys {
-		promotedOuter += fmt.Sprintf(",\n\t\t    s.promoted_%d", i)
-	}
-
-	args := []any{}
-	args = append(args, candidateArgs...) // candidates, incl. any exclusion
-	args = append(args, cursorArgs...)    // candidates HAVING
-	args = append(args, p.Limit)          // candidates LIMIT
-	args = append(args, whereArgs...)     // matching, the same row predicates
-	args = append(args, promotedArgs...)  // summary SELECT
-
-	// The summary reads the page's messages from an hour before the
-	// earliest to a day after the latest. Unbounded it looked the hundred
-	// trace ids up in every stored day of the services: on a 2-CPU cell at
-	// 120M spans 22M rows and up to 10 s for an hour's page of an
-	// integration's messages, where the bound reads 0.4M. A trace that runs
-	// longer than a day shows the part inside it. OrNull: with no
-	// candidates min() is the epoch, and an hour before it overflowed
-	// (Convert overflow), failing every search that found nothing.
-	summaryWhere := "TraceId IN (SELECT TraceId FROM candidates)" +
-		" AND Timestamp >= (SELECT minOrNull(first_match) FROM candidates) - INTERVAL 1 HOUR" +
-		" AND Timestamp <= (SELECT maxOrNull(first_match) FROM candidates) + INTERVAL 1 DAY"
-	if p.SliceSummary {
-		if len(p.ServiceFilter) > 0 {
-			summaryWhere += " AND ServiceName IN (" + strings.TrimSuffix(strings.Repeat("?,", len(p.ServiceFilter)), ",") + ")"
-			for _, name := range p.ServiceFilter {
-				args = append(args, name)
-			}
-		}
-		for _, c := range p.SliceClauses {
-			summaryWhere += " AND (" + c + ")"
-		}
-		args = append(args, p.SliceArgs...)
-	}
-
-	sql := fmt.Sprintf(`
-		WITH candidates AS (
-		    -- first_match is when this message started in the slice being
-		    -- searched: the earliest span that satisfied the query, inside
-		    -- the window and the services the reader may see. It is both
-		    -- the sort key and the time the row shows, because a list
-		    -- ordered by one number while displaying another reads as a
-		    -- broken sort, and was one.
-		    SELECT TraceId,
-		           min(Timestamp)                    AS first_match,
-		           countIf(StatusCode = 'Error') > 0 AS has_error
-		    FROM traces
-		    WHERE %s
-		    GROUP BY TraceId
-		    %s
-		    ORDER BY first_match DESC, TraceId DESC
-		    LIMIT ?
-		),
-		matching AS (
-		    SELECT TraceId,
-		           argMax(ServiceName, (Timestamp, SpanId))        AS matched_service,
-		           argMax(SpanName, (Timestamp, SpanId))           AS matched_span_name,
-		           argMax(ResourceAttributes, (Timestamp, SpanId)) AS matched_resource_attrs,
-		           argMax(SpanAttributes, (Timestamp, SpanId))     AS matched_span_attrs,
-		           %s                                              AS matched_span_ids,
-		           -- What failed (#42): the first exception an ERRORING
-		           -- span recorded. The same spans has_error is computed
-		           -- over (scope and predicates), so a message never names
-		           -- an exception from a step the reader cannot see. Here
-		           -- rather than in candidates, which must not touch the
-		           -- attribute maps.
-		           argMinIf(`+exceptionTypeExpr+`, Timestamp,
-		                    StatusCode = 'Error' AND `+exceptionTypeExpr+` != '') AS exception_type,
-		           argMinIf(`+exceptionMessageExpr+`, Timestamp,
-		                    StatusCode = 'Error' AND `+exceptionTypeExpr+` != '') AS exception_message
-		    FROM traces
-		    WHERE TraceId IN (SELECT TraceId FROM candidates) AND %s
-		    GROUP BY TraceId
-		),
-		summary AS (
-		    SELECT TraceId,
-		           min(Timestamp)                                                                                     AS span_start,
-		           (max(toUnixTimestamp64Nano(Timestamp) + DurationNs) - min(toUnixTimestamp64Nano(Timestamp))) / 1000000 AS duration_ms,
-		           toUInt64(count())                                                                                  AS total_spans,
-		           toUInt64(length(arrayDistinct(groupArray(ServiceName))))                                           AS service_count%s
-		    FROM traces
-		    WHERE %s
-		    GROUP BY TraceId
-		)
-		SELECT
-		    s.TraceId,
-		    c.first_match AS trace_start,
-		    s.duration_ms,
-		    c.has_error,
-		    s.total_spans,
-		    s.service_count,
-		    m.matched_service,
-		    m.matched_span_name,
-		    m.matched_resource_attrs,
-		    m.matched_span_attrs,
-		    m.matched_span_ids,
-		    m.exception_type,
-		    m.exception_message,
-		    c.first_match%s
-		FROM summary AS s
-		INNER JOIN matching AS m ON s.TraceId = m.TraceId
-		INNER JOIN candidates AS c ON s.TraceId = c.TraceId
-		ORDER BY c.first_match DESC, c.TraceId DESC
-	`, candidateWhere, having, matchedSpanIDsExpr(len(p.Clauses) > 0), where, promotedSelects, summaryWhere, promotedOuter)
-
-	return sql, args
-}
-
-func (s *Store) SearchMessages(ctx context.Context, p MessagesSearchParams) ([]SearchTraceRow, error) {
-	sql, args := buildMessagesSearchSQL(p)
-
-	rows, err := s.conn.Query(ctx, sql, args...)
-	if err != nil {
-		return nil, fmt.Errorf("search messages: %w", err)
-	}
-	defer rows.Close()
-
-	var out []SearchTraceRow
-	for rows.Next() {
-		var r SearchTraceRow
-		// The promoted values are scanned into a slice sized to the
-		// request, then addressed positionally — the query built one
-		// column per key in the same order, so index i is key i.
-		promoted := make([]string, len(p.PromotedKeys))
-		dest := []any{
-			&r.TraceID, &r.TraceStart, &r.DurationMs, &r.HasError,
-			&r.TotalSpans, &r.ServiceCount,
-			&r.MatchedService, &r.MatchedSpanName,
-			&r.MatchedResourceAttrs, &r.MatchedSpanAttrs,
-			&r.MatchedSpanIDs,
-			&r.ExceptionType, &r.ExceptionMessage,
-			&r.FirstMatch,
-		}
-		for i := range promoted {
-			dest = append(dest, &promoted[i])
-		}
-		if err := rows.Scan(dest...); err != nil {
-			return nil, err
-		}
-		r.Promoted = promoted
-		out = append(out, r)
-	}
-	return out, rows.Err()
-}
 
 // AttributeKeysRow is one entry in the attribute-key catalog. Source is
 // either "span" or "resource" — useful for the UI to badge each key
