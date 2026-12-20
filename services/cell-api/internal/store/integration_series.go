@@ -179,9 +179,9 @@ func (s *Store) IntegrationSeries(ctx context.Context, slices []IntegrationSlice
 	out := make(map[string]SeriesStat, len(slices))
 	now := time.Now()
 	window := to.Sub(from).Round(time.Second)
-	keyOf := func(sl IntegrationSlice) string {
-		return fmt.Sprintf("%s|%s|%d|%d|%s|%q|%s", imclickhouse.TableFilterKey(ctx), sharedWindowKey(from, to, now), grid.Start.Unix(), grid.N, sl.Key, strings.Join(sl.Services, "\x00"), groupsKey(sl.Groups))
-	}
+	keyOf := keysOnce(func(sl IntegrationSlice) string {
+		return fmt.Sprintf("%d|%s|%s|%d|%d|%s|%q|%s", lateRecounts.of(sl.Services, now), imclickhouse.TableFilterKey(ctx), sharedWindowKey(from, to, now), grid.Start.Unix(), grid.N, sl.Key, strings.Join(sl.Services, "\x00"), groupsKey(sl.Groups))
+	})
 	var todo []IntegrationSlice
 	for _, sl := range slices {
 		if len(sl.Services) == 0 {
@@ -317,7 +317,7 @@ func (c *sliceStatCache) store(key string, stat SliceStat, ttl time.Duration, no
 func (s *Store) SliceTraceStatsShared(ctx context.Context, slices []IntegrationSlice, q SliceQuery) (map[string]SliceStat, error) {
 	now := time.Now()
 	window := q.To.Sub(q.From).Round(time.Second)
-	keyOf := func(sl IntegrationSlice) string { return sliceStatKey(ctx, now, q, sl) }
+	keyOf := keysOnce(func(sl IntegrationSlice) string { return sliceStatKey(ctx, now, q, sl) })
 	out := make(map[string]SliceStat, len(slices))
 	var todo []IntegrationSlice
 	for _, sl := range slices {
@@ -416,7 +416,7 @@ func sliceStatKey(ctx context.Context, now time.Time, q SliceQuery, sl Integrati
 			fmt.Fprintf(&acks, "%s=%d,", n, w.UnixNano())
 		}
 	}
-	return fmt.Sprintf("%s|%s|%t|%s|%q|%s|%s", imclickhouse.TableFilterKey(ctx), sharedWindowKey(q.From, q.To, now), q.ErrorsOnly, sl.Key,
+	return fmt.Sprintf("%d|%s|%s|%t|%s|%q|%s|%s", lateRecounts.of(sl.Services, now), imclickhouse.TableFilterKey(ctx), sharedWindowKey(q.From, q.To, now), q.ErrorsOnly, sl.Key,
 		strings.Join(sl.Services, "\x00"), groupsKey(sl.Groups), acks.String())
 }
 
@@ -448,7 +448,7 @@ func ackedWithin(services []string, q SliceQuery) bool {
 func (s *Store) DistinctTraceCountsGatedShared(ctx context.Context, serviceNames, startSpans []string, from, to time.Time, attrGroups [][]LogAttrFilter) (total, errored uint64, err error) {
 	now := time.Now()
 	window := to.Sub(from).Round(time.Second)
-	key := fmt.Sprintf("gated|%s|%s|%q|%q|%s", imclickhouse.TableFilterKey(ctx), sharedWindowKey(from, to, now),
+	key := fmt.Sprintf("gated|%d|%s|%s|%q|%q|%s", lateRecounts.of(serviceNames, now), imclickhouse.TableFilterKey(ctx), sharedWindowKey(from, to, now),
 		strings.Join(serviceNames, "\x00"), strings.Join(startSpans, "\x00"), groupsKey(attrGroups))
 	if st, ok := s.sliceStats.lookup(key, now); ok {
 		return st.Traces, st.ErrorTraces, nil

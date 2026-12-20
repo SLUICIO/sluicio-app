@@ -138,12 +138,16 @@ func (w *Worker) rollLate(ctx context.Context, org string, work []*pending, star
 			from, to time.Time
 			roll     func(context.Context, string, string, string, []string, [][]store.LogAttrFilter, time.Time, time.Time) error
 		}
+		rolled := false
 		for _, s := range []step{
 			{d.minutes, time.Minute, minuteBackfillStep, p.st.MinutesFrom, p.st.MinutesUntil, w.CH.RollUpMinutes},
 			{d.hours, time.Hour, 24 * time.Hour, p.st.From, p.st.Until, w.CH.RollUpHours},
 		} {
 			for _, r := range lateRanges(s.set, s.unit, s.max, s.from, s.to) {
 				if !w.waitForGap(ctx, started, budget/2) {
+					if rolled {
+						store.NoteRecounted(p.sc.Services)
+					}
 					return true
 				}
 				if err := s.roll(ctx, org, p.sc.ID.String(), p.def, p.sc.Services, p.sc.Groups, r[0], r[1]); err != nil {
@@ -154,8 +158,12 @@ func (w *Worker) rollLate(ctx context.Context, org string, work []*pending, star
 				for t := r[0]; t.Before(r[1]); t = t.Add(s.unit) {
 					delete(s.set, t)
 				}
+				rolled = true
 			}
 		}
+		// The cards show it now, not when their shared answers expire,
+		// also where the rollups do not reach and the spans are read.
+		store.NoteRecounted(p.sc.Services)
 		if len(d.hours) == 0 && len(d.minutes) == 0 {
 			delete(w.late.due, p.sc.ID)
 		}

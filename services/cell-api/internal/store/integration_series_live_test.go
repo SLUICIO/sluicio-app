@@ -110,7 +110,7 @@ func TestIntegrationSeriesLive(t *testing.T) {
 	}
 	if _, ok := s.series.lookup(func() string {
 		g := SparklineGrid(to.Add(-time.Hour), to)
-		return fmt.Sprintf("|1h0m0s|%d|%d|plain|", g.Start.Unix(), g.N) + `"` + top[0] + `\x00` + top[1] + `"` + "|null"
+		return fmt.Sprintf("0||1h0m0s|%d|%d|plain|", g.Start.Unix(), g.N) + `"` + top[0] + `\x00` + top[1] + `"` + "|null"
 	}(), time.Now()); !ok {
 		t.Error("the read was not shared")
 	}

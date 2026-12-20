@@ -688,7 +688,7 @@ func (s *Store) readAllRollups(ctx context.Context, g rollupGrain, from, to time
 	}
 	start := from.UTC().Truncate(time.Minute)
 	end := to.UTC().Truncate(time.Minute)
-	key := fmt.Sprintf("%s|%s|%d|%d|%d|%s|%d|%t", imclickhouse.TableFilterKey(ctx), g.table, start.Unix(), end.Unix(), grid.Start.Unix(), grid.Step, grid.N, grid.Failed)
+	key := fmt.Sprintf("%d|%s|%s|%d|%d|%d|%s|%d|%t", lateRecounts.any(), imclickhouse.TableFilterKey(ctx), g.table, start.Unix(), end.Unix(), grid.Start.Unix(), grid.Step, grid.N, grid.Failed)
 	now := time.Now()
 	c := &s.rolledAll
 	c.mu.Lock()

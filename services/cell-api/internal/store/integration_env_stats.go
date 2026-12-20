@@ -24,7 +24,7 @@ import (
 func (s *Store) SliceTraceStatsByEnvironmentShared(ctx context.Context, slices []IntegrationSlice, q SliceQuery) (map[string]map[string]SliceStat, error) {
 	now := time.Now()
 	window := q.To.Sub(q.From).Round(time.Second)
-	keyOf := func(sl IntegrationSlice) string { return "env|" + sliceStatKey(ctx, now, q, sl) }
+	keyOf := keysOnce(func(sl IntegrationSlice) string { return "env|" + sliceStatKey(ctx, now, q, sl) })
 	out := make(map[string]map[string]SliceStat, len(slices))
 	var todo []IntegrationSlice
 	for _, sl := range slices {

@@ -28,7 +28,7 @@ interface Span {
 }
 
 test("every integration's count, and the dashboard's total, is what was sent", async ({ page, request }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(300_000);
   const run = Date.now().toString(36);
   const svc = (n: string) => `e2e-count-${n}-${run}`;
   const [shop, erp, bank, rt] = ["shop", "erp", "bank", "rt"].map(svc);
@@ -248,9 +248,13 @@ test("every integration's count, and the dashboard's total, is what was sent", a
     stats = new Map();
 
     // A collector comes back from an outage: five hours and a day and a
-    // half late. The stored counts were made long ago and must follow.
+    // half late. The stored counts were made long ago and must follow: the
+    // job's next tick, and a minute at most until a shared answer is renewed.
+    // Read before, so that there is an answer to renew.
+    const late = [period(hour - 40 * HOUR, hour - HOUR), period(hour - 9 * HOUR, hour - 4 * HOUR)];
+    await Promise.all(late.flatMap(([range]) => integrations.map((it, i) => says(ids[i], `Count ${it.name} ${run}`, range))));
     await send([...batch(hour - 5 * HOUR + 30 * MIN + 20_000), ...batch(hour - 36 * HOUR + 30 * MIN + 20_000)]);
-    await compare([period(hour - 40 * HOUR, hour - HOUR), period(hour - 9 * HOUR, hour - 4 * HOUR)], 100_000);
+    await compare(late, 150_000);
   } finally {
     for (const id of ids) await api.delete(`/api/v1/integrations/${id}`);
   }
