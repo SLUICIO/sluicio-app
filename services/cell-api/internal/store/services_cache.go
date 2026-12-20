@@ -10,7 +10,7 @@ import (
 )
 
 // servicesCache shares one ListServicesIn read between every reader of
-// the same window length, environments and table filter, for
+// the same window, environments and table filter, for
 // sharedReadTTL of the window.
 //
 // The services list counts every service's traces over the window, and
@@ -31,7 +31,7 @@ type servicesEntry struct {
 }
 
 func servicesKey(filter string, from, to time.Time, envs []string) string {
-	return fmt.Sprintf("%s|%s|%q", filter, to.Sub(from).Round(time.Second), strings.Join(envs, "\x00"))
+	return fmt.Sprintf("%s|%s|%q", filter, sharedWindowKey(from, to, time.Now()), strings.Join(envs, "\x00"))
 }
 
 func (c *servicesCache) lookup(key string, now time.Time) ([]ServiceRow, bool) {

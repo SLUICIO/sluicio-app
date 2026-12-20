@@ -24,7 +24,7 @@ import (
 func (s *Store) SliceTraceStatsByEnvironmentShared(ctx context.Context, slices []IntegrationSlice, q SliceQuery) (map[string]map[string]SliceStat, error) {
 	now := time.Now()
 	window := q.To.Sub(q.From).Round(time.Second)
-	keyOf := func(sl IntegrationSlice) string { return "env|" + sliceStatKey(ctx, window, q, sl) }
+	keyOf := func(sl IntegrationSlice) string { return "env|" + sliceStatKey(ctx, now, q, sl) }
 	out := make(map[string]map[string]SliceStat, len(slices))
 	var todo []IntegrationSlice
 	for _, sl := range slices {
@@ -99,10 +99,8 @@ func (s *Store) SliceTraceStatsByEnvironmentShared(ctx context.Context, slices [
 
 // rolledStatsByEnvironment reads the traces and error traces of each slice
 // whose rollups cover [from, to], per environment: the stored
-// environment, aliased as the spans' environment is. A day or more reads
-// the hourly rows and the current hour from the minute rows; a slice whose
-// minute rows do not reach the current hour, or whose rollups do not cover
-// the window, is returned in rest for the caller to read from spans.
+// environment, aliased as the spans' environment is. A slice whose rollups
+// do not cover all of the window (planRollups) is returned in rest for the caller to read from spans.
 func (s *Store) rolledStatsByEnvironment(ctx context.Context, slices []IntegrationSlice, from, to time.Time) (map[string]map[string]SliceStat, []IntegrationSlice, error) {
 	out := map[string]map[string]SliceStat{}
 	g, ok := grainFor(to.Sub(from))
@@ -115,29 +113,18 @@ func (s *Store) rolledStatsByEnvironment(ctx context.Context, slices []Integrati
 		inner []string
 		args  []any
 	)
-	part := func(gr rollupGrain, key, def string, from, until time.Time) {
-		inner = append(inner, fmt.Sprintf(`
-		    SELECT toString(?) AS k, %[3]s AS env, Traces AS t, ErrorTraces AS e
-		    FROM %[2]s FINAL
-		    WHERE IntegrationId = ? AND Definition = ? AND %[1]s >= ? AND %[1]s < ?`, gr.column, gr.table, env))
-		args = append(args, key, key, def, from, until)
-	}
 	for _, sl := range slices {
-		def, start, liveFrom, ok := rollupWindow(g, sl, from, to)
-		if !ok {
+		plan, ok := rollupWindow(g, sl, from, to)
+		if !ok || plan.live != nil {
 			rest = append(rest, sl)
 			continue
 		}
-		if g == hourGrain {
-			mcov, ok := coverageFor(minuteGrain.coverage, sl.Key)
-			if !ok || mcov.Definition != def || mcov.From.After(liveFrom) || to.Sub(mcov.Until) > minuteRollupMaxLag {
-				rest = append(rest, sl)
-				continue
-			}
-			part(hourGrain, sl.Key, def, start, liveFrom)
-			part(minuteGrain, sl.Key, def, liveFrom, mcov.Until)
-		} else {
-			part(g, sl.Key, def, start, liveFrom)
+		for _, p := range plan.parts {
+			inner = append(inner, fmt.Sprintf(`
+		    SELECT toString(?) AS k, %[3]s AS env, Traces AS t, ErrorTraces AS e
+		    FROM %[2]s FINAL
+		    WHERE IntegrationId = ? AND Definition = ? AND %[1]s >= ? AND %[1]s < ?`, p.grain.column, p.grain.table, env))
+			args = append(args, sl.Key, sl.Key, plan.def, p.from, p.until)
 		}
 		// Covered: a slice with no rows had no traffic in any environment.
 		out[sl.Key] = map[string]SliceStat{}

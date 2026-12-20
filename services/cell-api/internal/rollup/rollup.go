@@ -5,7 +5,10 @@
 // dashboard can show a day or a week without reading every span in it.
 //
 // Each tick rolls up the hours that have closed since the last one, and
-// rolls the two before them again for spans that arrived late. It also
+// rolls the two before them again for spans that arrived late. Telemetry
+// that came later than that (a collector replaying its buffer after an
+// outage) names its minutes in late_spans, and those minutes and their hours
+// are rolled again as it comes (late.go). It also
 // works backwards a day at a time until the history reaches the retention,
 // at most MaxHistory. An integration whose members, conditions or the
 // cell's environment key changed has a new definition: its coverage starts
@@ -40,7 +43,10 @@ const lateHours = 2
 
 // lateMinutes is how many closed minutes each roll writes again. Spans
 // usually land within seconds of their timestamp; a collector batching or
-// retrying can hold them for a few minutes.
+// retrying can hold them for a few minutes. An hour is closed only this long
+// after it ended, so it is rolled with them; the readers take its minutes
+// until then. Ingest records spans later than eight minutes (late_spans),
+// so together they miss none.
 const lateMinutes = 10
 
 // minuteBackfillStep is how much minute history one backfill step
@@ -84,8 +90,10 @@ const failedStepHold = 10 * time.Minute
 // the member traces; 3: the calls between members; 4: the hand-offs between
 // members, and calls read through the span that delivered them), so when a state's shape is behind, CompleteFrom
 // moves to the newest hour, the hours before it are rebuilt backwards and
-// the minutes start over. Bump it with every new rollup column.
-const RowShape = 4
+// the minutes start over. Bump it with every new rollup column. 5 has the
+// columns of 4: hours written before late_spans existed lack the spans that
+// came late, and those of a trace spread wider than one roll.
+const RowShape = 5
 
 // Scope is one integration as the rollups read it.
 type Scope struct {
@@ -135,7 +143,12 @@ type Worker struct {
 	// Busy reports that pages are being read (clickhouse.PagesBusy); a
 	// backfill step waits for a gap before it starts. Nil never waits.
 	Busy func() bool
-	now  func() time.Time
+	// Late names the minutes spans reached late (store.Store.LateMinutes)
+	// and Marks keeps how far it was read. Nil counts no late spans.
+	Late  func(ctx context.Context, org string, since time.Time) ([]store.LateMinute, error)
+	Marks Watermarks
+	late  lateQueue
+	now   func() time.Time
 	// rounds overrides maxBackfillRounds (tests).
 	rounds int
 	// turn is where the next tick's backfill turns start, so a budget that
@@ -213,7 +226,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 	}
 	started := w.clock()
 	now := started.UTC()
-	current := now.Truncate(time.Hour)
+	current := now.Add(-lateMinutes * time.Minute).Truncate(time.Hour)
 	currentMinute := now.Truncate(time.Minute)
 	oldestMinute := currentMinute.Add(-store.MinuteRollupHistory)
 	history := MaxHistory
@@ -232,6 +245,11 @@ func (w *Worker) Tick(ctx context.Context) error {
 		}
 		p := &pending{sc: sc, def: store.RollupDefinition(sc.Services, sc.Groups)}
 		st, ok := states[sc.ID]
+		if ok && w.Late != nil && now.Sub(st.Until) > lateKept {
+			// The record of late spans does not reach back to the last
+			// roll: the hours are rebuilt.
+			st.CompleteFrom = st.Until
+		}
 		if !ok || st.Definition != p.def {
 			// New, or changed: the old rows are another definition's and
 			// are never read again; start over at the current hour.
@@ -280,7 +298,10 @@ func (w *Worker) Tick(ctx context.Context) error {
 		}
 	}
 
+	w.readLate(ctx, org, work)
+	behind := w.rollLate(ctx, org, work, started)
 	w.backfill(ctx, org, work, started, oldest, oldestMinute)
+	w.backlog = w.backlog || behind
 
 	live := make(map[uuid.UUID]State, len(work))
 	for _, p := range work {
@@ -312,6 +333,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 		live[p.sc.ID] = *st
 	}
 	w.publish(live)
+	w.saveLateMark(ctx)
 	return nil
 }
 

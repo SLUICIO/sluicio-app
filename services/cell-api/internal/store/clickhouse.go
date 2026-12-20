@@ -248,6 +248,40 @@ func (s *Store) LateDays(ctx context.Context, since, before time.Time) ([]time.T
 	return out, rows.Err()
 }
 
+// LateMinute is a minute a service's spans reached late (late_spans), and
+// when they last did.
+type LateMinute struct {
+	Service string
+	Minute  time.Time
+	Arrived time.Time
+}
+
+// LateMinutes returns the minutes of an organization's traces that spans
+// reached late, after since: more than eight minutes behind their own
+// timestamp, as ingest recorded it. It names the rows the rollups must
+// count again.
+func (s *Store) LateMinutes(ctx context.Context, org string, since time.Time) ([]LateMinute, error) {
+	rows, err := s.conn.Query(ctx, `
+		SELECT toString(ServiceName), Minute, max(ArrivedAt)
+		FROM late_spans
+		WHERE OrganizationId = ? AND ArrivedAt > toDateTime64(?, 3, 'UTC')
+		GROUP BY ServiceName, Minute`, org, since.UTC().Format("2006-01-02 15:04:05.000"))
+	if err != nil {
+		return nil, fmt.Errorf("late minutes: %w", err)
+	}
+	defer rows.Close()
+	var out []LateMinute
+	for rows.Next() {
+		var m LateMinute
+		if err := rows.Scan(&m.Service, &m.Minute, &m.Arrived); err != nil {
+			return nil, err
+		}
+		m.Minute, m.Arrived = m.Minute.UTC(), m.Arrived.UTC()
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
 // ServiceAttribute is one (service, key, value) tuple observed in the
 // recent telemetry window. Used by the catalog reconciler to feed
 // service_resource_attributes — the local snapshot the policy

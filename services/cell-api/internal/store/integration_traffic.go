@@ -29,7 +29,7 @@ func (s *Store) IntegrationTraffic(ctx context.Context, sl IntegrationSlice, sta
 	}
 	now := time.Now()
 	window := to.Sub(from).Round(time.Second)
-	key := fmt.Sprintf("traffic|%s|%s|%d|%d|%s|%q|%q|%s", imclickhouse.TableFilterKey(ctx), window, grid.Start.Unix(), grid.N,
+	key := fmt.Sprintf("traffic|%s|%s|%d|%d|%s|%q|%q|%s", imclickhouse.TableFilterKey(ctx), sharedWindowKey(from, to, now), grid.Start.Unix(), grid.N,
 		sl.Key, strings.Join(sl.Services, "\x00"), strings.Join(startSpans, "\x00"), groupsKey(sl.Groups))
 	if st, ok := s.series.lookup(key, now); ok {
 		return st, nil

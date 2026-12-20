@@ -231,7 +231,7 @@ func TestRollupLive(t *testing.T) {
 	// A reader whose member list differs (one who may see only some
 	// members) has another definition and reads spans.
 	partial := IntegrationSlice{Key: slices[0].Key, Services: []string{"hub"}}
-	if _, _, _, ok := rollupWindow(hourGrain, partial, from, now); ok {
+	if _, ok := rollupWindow(hourGrain, partial, from, now); ok {
 		t.Error("a partial member list was read from the rollups")
 	}
 	// Nor do the rollups' member counts, calls or the shared read answer
@@ -295,7 +295,7 @@ func TestRollupLive(t *testing.T) {
 	}
 	// A minute coverage far behind the current minute is not used.
 	SetMinuteRollupCoverage(map[string]RollupCoverage{slices[0].Key: {Definition: minuteCov[slices[0].Key].Definition, From: minuteCov[slices[0].Key].From, Until: currentMinute.Add(-time.Hour)}})
-	if _, _, _, ok := rollupWindow(minuteGrain, slices[0], now.Add(-6*time.Hour), now); ok {
+	if _, ok := rollupWindow(minuteGrain, slices[0], now.Add(-6*time.Hour), now); ok {
 		t.Error("a minute coverage an hour behind was read")
 	}
 }
@@ -392,7 +392,7 @@ func compareRolled(t *testing.T, s *Store, ctx, octx context.Context, org string
 		SetMinuteRollupCoverage(minuteCov)
 		s.series, s.sliceStats, s.rolledAll = seriesCache{}, sliceStatCache{}, rolledAllCache{}
 		for _, sl := range read {
-			if _, _, _, ok := rollupWindow(g, sl, from, now); !ok {
+			if _, ok := rollupWindow(g, sl, from, now); !ok {
 				t.Fatalf("%s %s: not read from the rollups", name, sl.Key)
 			}
 		}
@@ -604,11 +604,11 @@ func hammerRollups(t *testing.T, addr, db, org string, slices []IntegrationSlice
 	SetMinuteRollupCoverage(minuteCov)
 	reads := []func(context.Context) error{
 		func(ctx context.Context) error {
-			_, err := s.readAllRollupsOnce(ctx, hourGrain, hourCov, now.Add(-48*time.Hour).Truncate(time.Hour), now, SparklineGrid(now.Add(-48*time.Hour), now))
+			_, err := s.readAllRollupsOnce(ctx, hourGrain, hourCov, now.Add(-48*time.Hour), now, SparklineGrid(now.Add(-48*time.Hour), now))
 			return err
 		},
 		func(ctx context.Context) error {
-			_, err := s.readAllRollupsOnce(ctx, minuteGrain, minuteCov, now.Add(-time.Hour).Truncate(time.Minute), now, SparklineGrid(now.Add(-time.Hour), now))
+			_, err := s.readAllRollupsOnce(ctx, minuteGrain, minuteCov, now.Add(-time.Hour), now, SparklineGrid(now.Add(-time.Hour), now))
 			return err
 		},
 		func(ctx context.Context) error {

@@ -60,4 +60,21 @@ func TestLateDaysLive(t *testing.T) {
 	if days, err := s.LateDays(ctx, time.Now().Add(time.Hour), now.Truncate(24*time.Hour)); err != nil || len(days) != 0 {
 		t.Errorf("late days with nothing written since: %v (err %v)", days, err)
 	}
+
+	// The same span names its minute, for its organization only; a span on
+	// time names none.
+	if err := conn.Exec(ctx, `INSERT INTO traces (Timestamp, TraceId, SpanId, SpanName, ServiceName, StatusCode, OrganizationId)
+		VALUES (now64(9), 'late-probe-on-time', 's', 'op', 'late-probe-svc', 'Ok', 'o')`); err != nil {
+		t.Fatal(err)
+	}
+	minutes, err := s.LateMinutes(ctx, "o", since.Add(-time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(minutes) != 1 || minutes[0].Service != "late-probe-svc" || !minutes[0].Minute.Equal(late.Truncate(time.Minute)) || minutes[0].Arrived.Before(since.Add(-time.Second)) {
+		t.Errorf("late minutes %+v, want the span's own (%s)", minutes, late.Truncate(time.Minute))
+	}
+	if other, err := s.LateMinutes(ctx, "another", since.Add(-time.Second)); err != nil || len(other) != 0 {
+		t.Errorf("another organization's late minutes: %v %v", other, err)
+	}
 }
