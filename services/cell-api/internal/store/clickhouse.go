@@ -3275,11 +3275,17 @@ type traceScope struct {
 	args []any
 }
 
-func (t traceScope) and() (string, []any) {
+// prewhere renders the scope as the PREWHERE of a read of traces, so the
+// read opens its other columns (the attribute maps of a condition) only
+// in the granules that hold a trace in scope. Left in the WHERE, the
+// server may test the maps first: for a week of an integration with a
+// handful of failures, the anchor lookup of the descendant walk read
+// every member span's attributes to keep a few hundred of them.
+func (t traceScope) prewhere() (string, []any) {
 	if t.sql == "" {
 		return "", nil
 	}
-	return " AND TraceId IN (" + t.sql + ")", t.args
+	return " PREWHERE TraceId IN (" + t.sql + ")", t.args
 }
 
 // attrGroupsClauseWithin is attrGroupsClause whose trace-level lookups are
@@ -3550,21 +3556,21 @@ func allGroupsClause(primaryMap string, groups []string, args [][]any, members [
 		}
 		having = append(having, "("+strings.Join(alts, " OR ")+")")
 	}
-	scopeSQL, scopeArgs := scope.and()
+	scopeSQL, scopeArgs := scope.prewhere()
 	// The WHERE narrows to the spans that satisfy SOME group before the
 	// grouping, so the pass reads the integration's own traffic rather
 	// than every span in the window.
 	sql := fmt.Sprintf(`TraceId IN (
-		SELECT TraceId FROM traces
-		WHERE Timestamp >= ? AND Timestamp <= ? AND (%s)%s
+		SELECT TraceId FROM traces%s
+		WHERE Timestamp >= ? AND Timestamp <= ? AND (%s)
 		GROUP BY TraceId
 		HAVING %s
-	)`, strings.Join(groups, " OR "), scopeSQL, strings.Join(having, " AND "))
-	out := []any{from, to}
+	)`, scopeSQL, strings.Join(groups, " OR "), strings.Join(having, " AND "))
+	out := append([]any{}, scopeArgs...)
+	out = append(out, from, to)
 	for _, a := range args {
 		out = append(out, a...)
 	}
-	out = append(out, scopeArgs...)
 	out = append(out, havingArgs...)
 	return sql, out
 }
@@ -3610,7 +3616,7 @@ func subtreeClause(anchor string, anchorArgs []any, from, to time.Time) (string,
 // it read nearly the whole table; a read that only counts some traces (the
 // open-error scan counts traces with an error) gathers those alone.
 func subtreeClauseWithin(anchor string, anchorArgs []any, from, to time.Time, scope traceScope) (string, []any) {
-	scopeSQL, scopeArgs := scope.and()
+	scopeSQL, scopeArgs := scope.prewhere()
 	sql := fmt.Sprintf(`(TraceId, SpanId) IN (
 		SELECT TraceId, arrayJoin(arrayDistinct(arrayFold(
 		    (acc, _) -> (
@@ -3623,15 +3629,16 @@ func subtreeClauseWithin(anchor string, anchorArgs []any, from, to time.Time, sc
 		           groupArrayIf(SpanId, %[2]s)        AS anchors
 		    FROM traces
 		    WHERE Timestamp >= ? AND Timestamp <= ?
-		      AND TraceId IN (SELECT TraceId FROM traces WHERE Timestamp >= ? AND Timestamp <= ? AND %[2]s%[3]s)
+		      AND TraceId IN (SELECT TraceId FROM traces%[3]s WHERE Timestamp >= ? AND Timestamp <= ? AND %[2]s)
 		    GROUP BY TraceId
 		)
 	)`, subtreeDepthCap, anchor, scopeSQL)
 	args := make([]any, 0, 2*len(anchorArgs)+4+len(scopeArgs))
 	args = append(args, anchorArgs...)
-	args = append(args, from, to, from, to)
-	args = append(args, anchorArgs...)
+	args = append(args, from, to)
 	args = append(args, scopeArgs...)
+	args = append(args, from, to)
+	args = append(args, anchorArgs...)
 	return sql, args
 }
 
@@ -5408,20 +5415,6 @@ func (s *Store) MetricAggregateGrouped(ctx context.Context, metricName string, a
 
 // ── Error attribution by dimension (issue #12) ───────────────────────
 
-// ErrorDimension names what an error breakdown groups by. Spelled as a
-// type rather than a bare string so a caller cannot pass an arbitrary
-// column name into the query builder.
-type ErrorDimension struct {
-	// AttributeKey groups by the value of one span/resource attribute.
-	// Empty means group by span name instead.
-	AttributeKey string
-	// Exception groups by what failed rather than where: the type of
-	// the exception the erroring span recorded (#42), else an
-	// exception.type attribute. Spans that recorded neither are left out.
-	// Takes precedence over AttributeKey.
-	Exception bool
-}
-
 // ErrorBucket is one row of an error breakdown: a dimension value and
 // how many of the integration's failing traces carry it.
 type ErrorBucket struct {
@@ -5429,159 +5422,150 @@ type ErrorBucket struct {
 	Errors uint64
 }
 
-// ErrorTracesByDimension groups an integration's FAILING traces by
-// something more specific than the service they ran on.
+// ErrorAttribution splits an integration's FAILING traces by something
+// more specific than the service they ran on, every way the integration
+// page asks at once.
 //
-// Membership is per-trace and matches ServiceTraceCountsFiltered exactly:
-// a trace belongs to the integration when some span on some member
-// service satisfies the attribute predicate. Any other definition would
-// disagree with the counts rendered beside this breakdown, which was the
-// substance of the bug 3f91fcd fixed.
-//
-// The bucket is taken from the ERRORING span, not from the trace, because
+// A bucket is taken from the ERRORING span, not from the trace, because
 // the question is "where did it fail", not "what was this trace about".
 // A trace that failed in two different flows therefore counts in both,
-// so the buckets can sum to more than the trace total. That is the
-// honest arithmetic for this question and the caller must not present
-// the sum as a total.
-func (s *Store) ErrorTracesByDimension(
+// so the buckets can sum to more than Total. That is the honest
+// arithmetic for this question, and Total is the number to show as one.
+type ErrorAttribution struct {
+	// Total is the distinct failing traces.
+	Total uint64
+	// Spans groups by the erroring span's name.
+	Spans []ErrorBucket
+	// Attribute groups by the value of one span or resource attribute,
+	// looked up on the span first and the resource second as a payload
+	// filter resolves it. Only when an attribute key was asked for.
+	Attribute []ErrorBucket
+	// Exceptions groups by what failed rather than where: the type of
+	// the exception the erroring span recorded (#42), else an
+	// exception.type attribute. Spans that recorded neither are left out.
+	Exceptions []ErrorBucket
+}
+
+// ErrorAttributionIn answers ErrorAttribution for a slice over [from,
+// to], with at most limit buckets per dimension.
+//
+// Membership is per trace and matches ServiceTraceCountsFiltered: a trace
+// belongs to the integration when some span on some member service
+// satisfies the attribute predicate. Any other definition would disagree
+// with the counts rendered beside this breakdown, which was the substance
+// of the bug 3f91fcd fixed.
+//
+// One pass over the failing spans, and the predicate's lookups gather the
+// traces with a failing member span alone (traceScope). It used to be a
+// read per dimension and one for the total, each walking every trace of
+// the members in the window: on a week of a busy integration with
+// descendant rules, four reads of 3.4 GiB for one panel.
+func (s *Store) ErrorAttributionIn(
 	ctx context.Context,
 	services []string,
 	from, to time.Time,
 	attrGroups [][]LogAttrFilter,
-	dim ErrorDimension,
+	attributeKey string,
 	limit int,
-) ([]ErrorBucket, error) {
+) (ErrorAttribution, error) {
+	out := ErrorAttribution{Spans: []ErrorBucket{}, Exceptions: []ErrorBucket{}}
 	if len(services) == 0 {
-		return nil, nil
+		return out, nil
 	}
 	if limit <= 0 {
 		limit = 50
 	}
+	in := strings.TrimSuffix(strings.Repeat("?,", len(services)), ",")
 
-	placeholders := make([]string, len(services))
-	for i := range services {
-		placeholders[i] = "?"
-	}
-	in := strings.Join(placeholders, ",")
+	// The failing spans of the members, the only rows counted: the
+	// membership lookups below need gather no other trace.
+	failing := "Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (" + in + ") AND StatusCode = 'Error'"
+	failingArgs := append([]any{from, to}, anyStrings(services)...)
 
-	// The grouping expression. An attribute is looked up on the span
-	// first and the resource second, matching how a payload filter
-	// resolves it, so a breakdown agrees with the search that produced
-	// the integration.
-	group := "SpanName"
-	var groupArgs []any
-	switch {
-	case dim.Exception:
-		group = "if(ExceptionType != '', ExceptionType, SpanAttributes['exception.type'])"
-	case dim.AttributeKey != "":
-		group = "coalesce(nullIf(SpanAttributes[?], ''), ResourceAttributes[?])"
-		groupArgs = []any{dim.AttributeKey, dim.AttributeKey}
+	// The dimensions, as (kind, value) pairs each failing span is counted
+	// under. The total is a dimension of one value.
+	dims := []string{
+		"('" + errorKindTotal + "', '')",
+		"('" + errorKindSpan + "', toString(SpanName))",
+		"('" + errorKindException + "', toString(if(ExceptionType != '', ExceptionType, SpanAttributes['exception.type'])))",
+	}
+	var args []any
+	if attributeKey != "" {
+		dims = append(dims, "('"+errorKindAttribute+"', ifNull(nullIf(SpanAttributes[?], ''), ResourceAttributes[?]))")
+		args = append(args, attributeKey, attributeKey)
+	}
+	args = append(args, failingArgs...)
+
+	// With no predicate every failing member span is the integration's,
+	// and asking which traces hold a member span would read them all to
+	// say yes.
+	member := ""
+	scope := traceScope{sql: "SELECT TraceId FROM traces WHERE " + failing, args: failingArgs}
+	if attrSQL, attrArgs := attrGroupsClauseWithin("SpanAttributes", attrGroups, from, to, scope); attrSQL != "" {
+		scopeSQL, scopeArgs := scope.prewhere()
+		member = `
+		      AND TraceId IN (
+		          SELECT TraceId FROM traces` + scopeSQL + `
+		          WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (` + in + `)
+		            AND ` + attrSQL + `
+		      )`
+		args = append(args, scopeArgs...)
+		args = append(args, from, to)
+		args = append(args, anyStrings(services)...)
+		args = append(args, attrArgs...)
 	}
 
-	args := []any{}
-	args = append(args, groupArgs...)
-	args = append(args, from, to)
-	for _, n := range services {
-		args = append(args, n)
-	}
-	// Membership subquery: same window, same services, same predicate.
-	args = append(args, from, to)
-	for _, n := range services {
-		args = append(args, n)
-	}
-	attrSQL := ""
-	if clause, cargs := attrGroupsClause("SpanAttributes", attrGroups, from, to); clause != "" {
-		attrSQL = " AND " + clause
-		args = append(args, cargs...)
-	}
-
+	// The pairs are built from columns read in a subquery of their own:
+	// built over the table itself, the map lookups beside arrayJoin are
+	// refused (24.8: "Not found column ResourceAttributes in block").
 	q := `
-		SELECT ` + group + ` AS dim,
-		       toUInt64(uniqExact(TraceId)) AS errors
-		FROM traces
-		WHERE Timestamp >= ? AND Timestamp <= ?
-		  AND ServiceName IN (` + in + `)
-		  AND StatusCode = 'Error'
-		  AND TraceId IN (
-		      SELECT TraceId FROM traces
-		      WHERE Timestamp >= ? AND Timestamp <= ?
-		        AND ServiceName IN (` + in + `)` + attrSQL + `
-		  )
-		GROUP BY dim
-		HAVING dim != ''
-		ORDER BY errors DESC
-		LIMIT ` + strconv.Itoa(limit)
+		SELECT kv.1 AS kind, kv.2 AS dim, toUInt64(uniqExact(TraceId)) AS errors
+		FROM (
+		    SELECT TraceId, [` + strings.Join(dims, ", ") + `] AS kvs
+		    FROM traces
+		    WHERE ` + failing + member + `
+		)
+		ARRAY JOIN kvs AS kv
+		WHERE kind = '` + errorKindTotal + `' OR dim != ''
+		GROUP BY kind, dim
+		ORDER BY kind, errors DESC, dim
+		LIMIT ` + strconv.Itoa(limit) + ` BY kind`
 
 	rows, err := s.conn.Query(ctx, q, args...)
 	if err != nil {
-		return nil, fmt.Errorf("error traces by dimension: %w", err)
+		return out, fmt.Errorf("error attribution: %w", err)
 	}
 	defer rows.Close()
-	out := []ErrorBucket{}
+	if attributeKey != "" {
+		out.Attribute = []ErrorBucket{}
+	}
 	for rows.Next() {
+		var kind string
 		var b ErrorBucket
-		if err := rows.Scan(&b.Value, &b.Errors); err != nil {
-			return nil, err
+		if err := rows.Scan(&kind, &b.Value, &b.Errors); err != nil {
+			return out, err
 		}
-		out = append(out, b)
+		switch kind {
+		case errorKindTotal:
+			out.Total = b.Errors
+		case errorKindSpan:
+			out.Spans = append(out.Spans, b)
+		case errorKindException:
+			out.Exceptions = append(out.Exceptions, b)
+		case errorKindAttribute:
+			out.Attribute = append(out.Attribute, b)
+		}
 	}
 	return out, rows.Err()
 }
 
-// ErrorTraceTotalFiltered counts an integration's DISTINCT failing
-// traces across all its member services.
-//
-// Exists because the breakdown's buckets must not be summed to get a
-// total: a trace that failed on two dimension values is counted in both
-// buckets, deliberately, so adding them up overcounts. The total is
-// therefore its own question with its own query.
-func (s *Store) ErrorTraceTotalFiltered(
-	ctx context.Context,
-	services []string,
-	from, to time.Time,
-	attrGroups [][]LogAttrFilter,
-) (uint64, error) {
-	if len(services) == 0 {
-		return 0, nil
-	}
-	placeholders := make([]string, len(services))
-	for i := range services {
-		placeholders[i] = "?"
-	}
-	in := strings.Join(placeholders, ",")
-
-	args := []any{from, to}
-	for _, n := range services {
-		args = append(args, n)
-	}
-	args = append(args, from, to)
-	for _, n := range services {
-		args = append(args, n)
-	}
-	attrSQL := ""
-	if clause, cargs := attrGroupsClause("SpanAttributes", attrGroups, from, to); clause != "" {
-		attrSQL = " AND " + clause
-		args = append(args, cargs...)
-	}
-
-	q := `
-		SELECT toUInt64(uniqExact(TraceId))
-		FROM traces
-		WHERE Timestamp >= ? AND Timestamp <= ?
-		  AND ServiceName IN (` + in + `)
-		  AND StatusCode = 'Error'
-		  AND TraceId IN (
-		      SELECT TraceId FROM traces
-		      WHERE Timestamp >= ? AND Timestamp <= ?
-		        AND ServiceName IN (` + in + `)` + attrSQL + `
-		  )`
-	var n uint64
-	if err := s.conn.QueryRow(ctx, q, args...).Scan(&n); err != nil {
-		return 0, fmt.Errorf("error trace total filtered: %w", err)
-	}
-	return n, nil
-}
+// The dimensions of ErrorAttributionIn's one read.
+const (
+	errorKindTotal     = "total"
+	errorKindSpan      = "span"
+	errorKindException = "exception"
+	errorKindAttribute = "attribute"
+)
 
 // LinksRecordedSince returns when this cell began storing span links,
 // or the zero time if it never has.
