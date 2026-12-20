@@ -262,14 +262,16 @@ test("a message says which schemas it carried", async ({ page, request, browser 
 
     // Each step says what it did with which.
     await rowOf(both).click();
-    await page.getByText("publish shipment").last().click();
+    // In the message's own panel: the row under it says the same.
+    const message = page.getByRole("dialog", { name: "Trace detail" });
+    await message.getByText("publish shipment").first().click();
     await expect(page.locator(".kv__section").filter({ hasText: "Schema" })).toBeVisible();
     await page.locator(".kvtable__v").getByRole("button", { name: booked, exact: true }).first().click();
     await expect(page.getByRole("dialog", { name: booked })).toBeVisible();
     // Escape closes the schema and leaves the message open.
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog", { name: booked })).toHaveCount(0);
-    await expect(page.getByText("publish shipment").last()).toBeVisible();
+    await expect(message.getByText("publish shipment").first()).toBeVisible();
 
     await page.goto(`/search?q=${encodeURIComponent(`@schema~is:${booked}`)}`);
     await expect(rowOf(both).getByRole("button", { name: placed })).toBeVisible({ timeout: 30_000 });
