@@ -3,6 +3,7 @@
 package api
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/store"
@@ -30,5 +31,28 @@ func TestServiceEnvironmentStatuses(t *testing.T) {
 	}
 	if !ranIn(vols, []string{"staging"}) || ranIn(vols, []string{"dev"}) {
 		t.Error("ranIn")
+	}
+}
+
+// An integration's logs and metrics are read only where its members ran
+// and it sent no message: a shared service's other environments, once.
+func TestEnvironmentsWithoutMessages(t *testing.T) {
+	byService := map[string][]string{
+		"api":    {"production", "test"},
+		"worker": {"production", "staging", "test"},
+		"other":  {"qa"}, // not a member
+	}
+	known := []EnvironmentStatus{
+		{Environment: "production", TraceCount: 12},
+		{Environment: "test"}, // declared, no messages: still read
+	}
+	got := environmentsWithoutMessages([]string{"api", "worker"}, byService, known)
+	if want := []string{"test", "staging"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if got := environmentsWithoutMessages([]string{"api"}, byService, []EnvironmentStatus{
+		{Environment: "production", TraceCount: 1}, {Environment: "test", TraceCount: 1},
+	}); len(got) != 0 {
+		t.Errorf("messages everywhere it ran, nothing to read: %v", got)
 	}
 }

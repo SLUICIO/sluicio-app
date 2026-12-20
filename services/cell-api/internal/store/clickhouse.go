@@ -32,6 +32,7 @@ type Store struct {
 	envStats     sharedCache[map[string]SliceStat]
 	linkEdges    sharedCache[[]ServiceEdgeRow]
 	serviceEnvs  sharedCache[map[string][]EnvironmentVolume]
+	signalVols   sharedCache[[]EnvironmentVolume]
 	attrKeys     sharedCache[[]AttributeKeysRow]
 	services     servicesCache
 	rolledAll    rolledAllCache

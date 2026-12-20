@@ -38,6 +38,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1270,7 +1271,7 @@ func (a *environmentListerAdapter) IntegrationEnvironments(ctx context.Context, 
 				set[e] = true
 			}
 			if !cached || time.Since(c.signalsAt) >= environmentSignalsTTL {
-				if next.signals, err = a.s.SignalEnvironments(ctx, svcs, groups, from, now); err != nil {
+				if next.signals, err = a.signalEnvironments(ctx, svcs, groups, from, now, set); err != nil {
 					return nil, err
 				}
 				next.signalsAt = now
@@ -1303,6 +1304,38 @@ func (a *environmentListerAdapter) IntegrationEnvironments(ctx context.Context, 
 	a.cache[id] = next
 	a.mu.Unlock()
 	return envs, nil
+}
+
+// signalEnvironments returns the environments the slice's logs and
+// metrics came from in [from, to] that known does not hold yet. Only the
+// environments its members ran in otherwise, as the catalog keeps them,
+// are read, and none when there are none: the logs and metrics of an
+// integration nearly always come from where its spans do, and reading
+// them in every environment opened every log record's attributes of the
+// day for each integration every half hour. One that stops sending spans
+// to an environment it still logs in is read again with the next refresh.
+func (a *environmentListerAdapter) signalEnvironments(ctx context.Context, svcs []string, groups [][]store.LogAttrFilter, from, to time.Time, known map[string]bool) ([]string, error) {
+	byService, err := a.catalog.ServiceEnvironments(ctx, integrations.DefaultOrgID, from, to)
+	if err != nil {
+		return nil, err
+	}
+	var envs []string
+	for _, svc := range svcs {
+		for _, e := range byService[svc] {
+			if !known[e] && !slices.Contains(envs, e) {
+				envs = append(envs, e)
+			}
+		}
+	}
+	vols, err := a.s.SignalVolumesIn(ctx, svcs, groups, from, to, envs)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(vols))
+	for _, v := range vols {
+		out = append(out, v.Environment)
+	}
+	return out, nil
 }
 
 // metricEvaluatorAdapter lets the alerting engine evaluate metric rules

@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -352,44 +353,102 @@ func (s *Store) EnvironmentsIn(ctx context.Context, services []string, groups []
 	return out, nil
 }
 
-// SignalEnvironments returns the environments a slice's logs and metrics
-// came from in [from, to]: names only, for a caller that needs to know
-// where an integration runs rather than how much it sent there.
-func (s *Store) SignalEnvironments(ctx context.Context, services []string, groups [][]LogAttrFilter, from, to time.Time) ([]string, error) {
-	if len(services) == 0 {
-		return nil, nil
+// SignalVolumesIn is what a slice's logs and metrics hold in each of envs
+// over [from, to], and nothing for any other environment: the part of
+// EnvironmentsIn a caller still needs when it knows where the slice's
+// messages ran, for the environments its members ran in otherwise.
+//
+// Read over every environment, the slice's conditions opened the
+// attribute maps of every log record of the members in the window, and
+// for a descendant condition walked every trace of them: a week of one
+// integration's logs read 4 GiB on every page of it, to learn that its
+// logs came from where its traces did. Here the environment is the
+// PREWHERE, from columns, so the maps of the other environments are never
+// opened, and the walk gathers only the traces of the logs it may count.
+// No environment, no read.
+//
+// The answer is shared for sharedReadTTL of the window by every reader of
+// the same slice, environments and table filter, as ServiceEnvironments'
+// is: every page of an integration asks, and a week of logs does not
+// change in ten minutes in a way this says anything about.
+func (s *Store) SignalVolumesIn(ctx context.Context, services []string, groups [][]LogAttrFilter, from, to time.Time, envs []string) ([]EnvironmentVolume, error) {
+	if len(services) == 0 || len(envs) == 0 {
+		return []EnvironmentVolume{}, nil
 	}
+	sorted := slices.Sorted(slices.Values(envs))
+	members := slices.Sorted(slices.Values(services))
+	key := fmt.Sprintf("%s|%s|%q|%s|%q", imclickhouse.TableFilterKey(ctx), sharedWindowKey(from, to, time.Now()),
+		strings.Join(members, "\x00"), groupsKey(groups), strings.Join(sorted, "\x00"))
+	now := time.Now()
+	clone := func(v []EnvironmentVolume) []EnvironmentVolume { return append([]EnvironmentVolume{}, v...) }
+	if vols, ok := s.signalVols.lookup(key, now, clone); ok {
+		return vols, nil
+	}
+	vols, err := s.signalVolumesIn(ctx, services, groups, from, to, envs)
+	if err != nil {
+		return nil, err
+	}
+	s.signalVols.store(key, vols, sharedReadTTL(to.Sub(from)), now, clone)
+	return vols, nil
+}
+
+func (s *Store) signalVolumesIn(ctx context.Context, services []string, groups [][]LogAttrFilter, from, to time.Time, envs []string) ([]EnvironmentVolume, error) {
+	out := []EnvironmentVolume{}
 	in := strings.TrimSuffix(strings.Repeat("?,", len(services)), ",")
-	seen := map[string]bool{}
-	for _, t := range []struct{ table, primary string }{{"logs", "LogAttributes"}, {"metrics", "MetricAttributes"}} {
-		args := []any{from, to}
-		for _, n := range services {
-			args = append(args, n)
-		}
+	lits := make([]string, len(envs))
+	for i, e := range envs {
+		lits[i] = sqlString(e)
+	}
+	byEnv := map[string]*EnvironmentVolume{}
+	for _, t := range []struct {
+		table, primary string
+		set            func(*EnvironmentVolume, uint64)
+	}{
+		{"logs", LogsPrimaryMap, func(v *EnvironmentVolume, n uint64) { v.LogRecords = n }},
+		{"metrics", MetricsPrimaryMap, func(v *EnvironmentVolume, n uint64) { v.MetricRows = n }},
+	} {
+		env := EnvironmentExprIn(t.primary)
+		pre := " PREWHERE " + env + " IN (" + strings.Join(lits, ", ") + ")"
 		where := "Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (" + in + ")"
-		if clause, cargs := attrGroupsClause(t.primary, groups, from, to); clause != "" {
+		args := append([]any{from, to}, anyStrings(services)...)
+		var scope traceScope
+		if t.table == "logs" {
+			// Every record counted is in one of envs, so the trace-level
+			// lookups need gather only the traces those records belong to.
+			scope = traceScope{sql: "SELECT TraceId FROM logs" + pre + " WHERE " + where + " AND TraceId != ''", args: args}
+		}
+		if clause, cargs := attrGroupsClauseWithin(t.primary, groups, from, to, scope); clause != "" {
 			where += " AND " + clause
 			args = append(args, cargs...)
 		}
-		rows, err := s.conn.Query(ctx, `SELECT DISTINCT `+EnvironmentExprIn(t.primary)+` AS env FROM `+t.table+` WHERE `+where, args...)
+		rows, err := s.conn.Query(ctx, `SELECT `+env+` AS env, toUInt64(count()) FROM `+t.table+pre+` WHERE `+where+` GROUP BY env`, args...)
 		if err != nil {
 			return nil, fmt.Errorf("environments: %s: %w", t.table, err)
 		}
 		for rows.Next() {
 			var e string
-			if err := rows.Scan(&e); err != nil {
+			var n uint64
+			if err := rows.Scan(&e, &n); err != nil {
 				rows.Close()
 				return nil, err
 			}
-			seen[e] = true
+			v, ok := byEnv[e]
+			if !ok {
+				v = &EnvironmentVolume{Environment: e}
+				byEnv[e] = v
+			}
+			t.set(v, n)
 		}
+		err = rows.Err()
 		rows.Close()
+		if err != nil {
+			return nil, err
+		}
 	}
-	out := make([]string, 0, len(seen))
-	for e := range seen {
-		out = append(out, e)
+	for _, v := range byEnv {
+		out = append(out, *v)
 	}
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool { return out[i].Environment < out[j].Environment })
 	return out, nil
 }
 
