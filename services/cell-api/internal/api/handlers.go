@@ -3084,14 +3084,16 @@ func (h *Handlers) serviceDetail(w http.ResponseWriter, r *http.Request) {
 	// Bucketed golden-signal series for the sparklines. Non-fatal: a
 	// failure just omits the series and the sparklines render flat.
 	var statsSeries *ServiceStatsSeries
-	if ser, sErr := h.Store.ServiceStatsSeries(r.Context(), name, tr.From, tr.To, 24); sErr != nil {
+	if ser, sErr := h.Store.ServiceStatsSeries(r.Context(), name, tr.From, tr.To); sErr != nil {
 		h.Logger.Warn("service stats series failed", "err", sErr, "service", name)
 	} else {
 		statsSeries = &ServiceStatsSeries{
-			Traces:    ser.Traces,
-			ErrorRate: ser.ErrorRate,
-			P50Ms:     ser.P50Ms,
-			P95Ms:     ser.P95Ms,
+			Start:       ser.Grid.Start,
+			StepSeconds: int64(ser.Grid.Step.Seconds()),
+			Traces:      ser.Traces,
+			ErrorRate:   ser.ErrorRate,
+			P50Ms:       ser.P50Ms,
+			P95Ms:       ser.P95Ms,
 		}
 	}
 

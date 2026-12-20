@@ -890,11 +890,11 @@ func (s *Store) ServiceStats(ctx context.Context, service string, from, to time.
 }
 
 // ServiceStatsSeriesResult holds the per-bucket time series behind the
-// service's golden-signal sparklines. All slices are the same length
-// (buckets) and zero-filled, so an empty window draws a flat line
-// rather than a fabricated shape. ErrorRate is a fraction (0..1) to
+// service-detail golden-signal sparklines. All slices are Grid.N long and
+// zero-filled for empty buckets. ErrorRate is a fraction (0..1) to
 // match ServiceStatsRow; latencies are in milliseconds.
 type ServiceStatsSeriesResult struct {
+	Grid      SeriesGrid
 	Traces    []int
 	ErrorRate []float64
 	P50Ms     []float64
@@ -902,28 +902,21 @@ type ServiceStatsSeriesResult struct {
 }
 
 // ServiceStatsSeries returns the bucketed golden signals for a service
-// over [from,to]: distinct traces, error rate, and p50/p95 latency per
-// bucket. One pass over `traces`, mirroring IntegrationTrafficSeries's
-// bucket alignment so a bucket timestamp maps cleanly to an index.
-func (s *Store) ServiceStatsSeries(ctx context.Context, service string, from, to time.Time, buckets int) (ServiceStatsSeriesResult, error) {
-	if buckets <= 0 {
-		buckets = 24
-	}
+// over [from,to): distinct traces, error rate, and p50/p95 latency per
+// bucket, on the grid of the dashboard's sparklines, so the line can name
+// the time under the pointer the same way. One pass over `traces`.
+func (s *Store) ServiceStatsSeries(ctx context.Context, service string, from, to time.Time) (ServiceStatsSeriesResult, error) {
+	grid := SparklineGrid(from, to)
 	res := ServiceStatsSeriesResult{
-		Traces:    make([]int, buckets),
-		ErrorRate: make([]float64, buckets),
-		P50Ms:     make([]float64, buckets),
-		P95Ms:     make([]float64, buckets),
+		Grid:      grid,
+		Traces:    make([]int, grid.N),
+		ErrorRate: make([]float64, grid.N),
+		P50Ms:     make([]float64, grid.N),
+		P95Ms:     make([]float64, grid.N),
 	}
-	totalSec := int64(to.Sub(from).Seconds())
-	if totalSec <= 0 {
+	if !to.After(from) {
 		return res, nil
 	}
-	step := totalSec / int64(buckets)
-	if step < 1 {
-		step = 1
-	}
-	alignedFrom := from.Unix() - (from.Unix() % step)
 
 	q := fmt.Sprintf(`
 		SELECT toStartOfInterval(Timestamp, INTERVAL %d SECOND) AS bucket,
@@ -932,9 +925,9 @@ func (s *Store) ServiceStatsSeries(ctx context.Context, service string, from, to
 		       quantile(0.5)(DurationNs) AS p50,
 		       quantile(0.95)(DurationNs) AS p95
 		FROM traces
-		WHERE ServiceName = ? AND Timestamp >= ? AND Timestamp <= ?
+		WHERE ServiceName = ? AND Timestamp >= ? AND Timestamp < ?
 		GROUP BY bucket
-		ORDER BY bucket ASC`, step)
+		ORDER BY bucket ASC`, int64(grid.Step.Seconds()))
 	rows, err := s.conn.Query(ctx, q, service, from, to)
 	if err != nil {
 		return res, fmt.Errorf("service stats series: %w", err)
@@ -947,13 +940,7 @@ func (s *Store) ServiceStatsSeries(ctx context.Context, service string, from, to
 		if err := rows.Scan(&bucket, &traces, &errTraces, &p50, &p95); err != nil {
 			return res, err
 		}
-		idx := int((bucket.Unix() - alignedFrom) / step)
-		if idx < 0 {
-			idx = 0
-		}
-		if idx >= buckets {
-			idx = buckets - 1
-		}
+		idx := grid.index(bucket)
 		res.Traces[idx] = int(traces)
 		if traces > 0 {
 			res.ErrorRate[idx] = float64(errTraces) / float64(traces)

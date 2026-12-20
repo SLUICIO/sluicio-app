@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 //
 // ServiceInspector: the quick look at one service beside a graph, before
-// going to its page. Its stats, why it is unhealthy, throughput, recent
+// going to its page. Its stats, why it is unhealthy, its traffic, recent
 // errors and integrations. It reads them itself, so every graph with
 // services on it (an integration's flow, the topology) shows the same.
 
@@ -14,12 +14,10 @@ import type {
   AlertRule,
   ServiceDetailResponse,
   ServiceStatus,
-  ServiceWidgetsResponse,
   SpanSummary,
-  TimePointData,
-  WidgetResult,
 } from "../api/types";
 import { formatDurationMs, formatNumber } from "../lib/format";
+import { SparklineCursorContext, createSparklineCursor } from "../lib/sparklineCursor";
 import { alertCondition, alertSignalLabel } from "../lib/alertRule";
 
 interface Props {
@@ -43,26 +41,15 @@ interface Props {
 
 export default function ServiceInspector({ serviceName, window, scope }: Props) {
   const [read, setRead] = useState<ServiceDetailResponse | null>(null);
-  const [widgets, setWidgets] = useState<WidgetResult[]>([]);
+  const [cursor] = useState(createSparklineCursor);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!serviceName) return;
     let cancelled = false;
     setError(null);
-    Promise.all([
-      api.serviceDetail(serviceName, window),
-      api
-        .serviceWidgets(serviceName, window)
-        // Widgets from every facet in a single list: this is a quick look,
-        // not the full per-facet dashboard of /services/{name}.
-        .then((r: ServiceWidgetsResponse) => r.facets.flatMap((f) => f.widgets))
-        .catch(() => []),
-    ])
-      .then(([d, w]) => {
-        if (cancelled) return;
-        setRead(d);
-        setWidgets(w);
-      })
+    api
+      .serviceDetail(serviceName, window)
+      .then((d) => !cancelled && setRead(d))
       .catch((e) => !cancelled && setError(String((e as Error).message ?? e)));
     return () => {
       cancelled = true;
@@ -114,11 +101,15 @@ export default function ServiceInspector({ serviceName, window, scope }: Props) 
   const stats = detail?.stats;
   const recentErrors: SpanSummary[] =
     detail?.recent_spans.filter((s) => s.status_code === "Error").slice(0, 5) ?? [];
-  const throughputWidget = widgets.find((w) => w.kind === "throughput");
-  const throughputSeries =
-    detail && throughputWidget && Array.isArray(throughputWidget.data)
-      ? (throughputWidget.data as TimePointData[]).map((p) => p.value)
-      : undefined;
+  const series = detail?.stats_series;
+  // Only contrast the two scopes when they actually differ. On a
+  // service-only integration the slice IS the service, and an "across all
+  // traffic" line saying the same numbers twice is noise that makes the
+  // page look like it disagrees with itself.
+  const narrowed =
+    stats !== undefined &&
+    scope !== undefined &&
+    (scope.traceCount !== stats.trace_count || scope.errorTraceCount !== stats.error_trace_count);
 
   // Health is driven solely by configured health checks (backend status):
   // a service is unhealthy iff a check is firing. Raw trace errors no longer
@@ -211,15 +202,6 @@ export default function ServiceInspector({ serviceName, window, scope }: Props) 
       {stats && (
         <>
           {(() => {
-            // Only contrast the two scopes when they actually differ.
-            // On a service-only integration the slice IS the service, and
-            // an "across all traffic" line saying the same numbers twice
-            // is noise that makes the page look like it disagrees with
-            // itself.
-            const narrowed =
-              scope !== undefined &&
-              (scope.traceCount !== stats.trace_count ||
-                scope.errorTraceCount !== stats.error_trace_count);
             if (!narrowed) {
               return (
                 <div className="grid grid-cols-2 gap-3">
@@ -281,16 +263,23 @@ export default function ServiceInspector({ serviceName, window, scope }: Props) 
             );
           })()}
 
-          <div>
-            <div className="mb-1 text-xs text-muted">throughput · window</div>
-            <Sparkline
-              data={throughputSeries}
-              seed={hashString(serviceName) || 1}
-              width={300}
-              height={56}
-              tone="default"
-            />
-          </div>
+          {series && (
+            <div>
+              {/* The service's own line, also beside an integration that
+                  takes only some of its traffic. */}
+              <div className="mb-1 text-xs text-muted">{narrowed ? "traces over time · all traffic" : "traces over time"}</div>
+              <SparklineCursorContext.Provider value={cursor}>
+                <Sparkline
+                  data={series.traces}
+                  start={series.start}
+                  stepSeconds={series.step_seconds}
+                  unit="traces"
+                  height={56}
+                  stretch
+                />
+              </SparklineCursorContext.Provider>
+            </div>
+          )}
 
           <div>
             <div className="mb-1 text-xs text-muted">recent error traces</div>
@@ -388,13 +377,4 @@ function timeShort(iso: string): string {
     minute: "2-digit",
     second: "2-digit",
   });
-}
-
-function hashString(s: string): number {
-  let h = 0;
-  for (let i = 0; i < s.length; i++) {
-    h = (h << 5) - h + s.charCodeAt(i);
-    h |= 0;
-  }
-  return Math.abs(h);
 }

@@ -199,6 +199,9 @@ export interface ServiceStats {
 // ServiceStatsSeries — bucketed time series behind the golden-signal
 // sparklines. error_rate is a fraction (0..1); latencies are ms.
 export interface ServiceStatsSeries {
+  // Bucket i starts at start + i * step_seconds.
+  start: string;
+  step_seconds: number;
   traces: number[];
   error_rate: number[];
   p50_ms: number[];

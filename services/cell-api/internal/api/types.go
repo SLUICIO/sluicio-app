@@ -450,12 +450,14 @@ type ServiceStats struct {
 // ServiceStatsSeries is the per-bucket time series behind the golden-
 // signal sparklines. All arrays are the same length and zero-filled;
 // error_rate is a fraction (0..1, matching ServiceStats.ErrorRate),
-// latencies are milliseconds.
+// latencies are milliseconds. Bucket i starts at Start + i*StepSeconds.
 type ServiceStatsSeries struct {
-	Traces    []int     `json:"traces"`
-	ErrorRate []float64 `json:"error_rate"`
-	P50Ms     []float64 `json:"p50_ms"`
-	P95Ms     []float64 `json:"p95_ms"`
+	Start       time.Time `json:"start"`
+	StepSeconds int64     `json:"step_seconds"`
+	Traces      []int     `json:"traces"`
+	ErrorRate   []float64 `json:"error_rate"`
+	P50Ms       []float64 `json:"p50_ms"`
+	P95Ms       []float64 `json:"p95_ms"`
 }
 
 // SpanSummary is a compact span representation suitable for lists.
