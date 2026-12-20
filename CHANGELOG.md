@@ -3,8 +3,20 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.259 — 2026-12-20
+
+- fix(alerting): a low-traffic check counts the integration's messages (5920cb8)
+- fix(integrations): a card follows late telemetry as soon as it is counted (3e9b44f)
+- test(schemas): pick the step in the message's own panel (1ba4e89)
+- fix(schemas): hiding what is assumed says what is left (6a0a2cc)
+- fix(catalog): days with late telemetry take turns being read (5da77b0)
+- fix(messages): an integration's list holds what its card counts, and pages fast (22b8fe7)
+- feat(traces): the Steps view reads in the order things ran (009ca6f)
+- fix(integrations): message counts follow late telemetry and chosen periods (6c7ef1c)
+
 ## v0.11.258 — 2026-12-20
 
+- release v0.11.258 - refresh internal changelog (89c9bcc)
 - feat(services): the service page's signals name the time and value under the pointer (2f12904)
 - feat(integrations): the failed messages and services tiles open what they count (b224b77)
 - feat(services): the service details beside a flow name the time and value under the pointer (60b1531)
