@@ -148,12 +148,12 @@ func TestExceptionsLive(t *testing.T) {
 	})
 
 	t.Run("the breakdown splits by exception", func(t *testing.T) {
-		b, err := s.ErrorTracesByDimension(ctx, []string{svc}, from, to, nil, ErrorDimension{Exception: true}, 10)
+		b, err := s.ErrorAttributionIn(ctx, []string{svc}, from, to, nil, "", 10)
 		if err != nil {
 			t.Fatal(err)
 		}
 		got := map[string]uint64{}
-		for _, x := range b {
+		for _, x := range b.Exceptions {
 			got[x.Value] = x.Errors
 		}
 		if got[exType] != 1 || got["TimeoutException"] != 1 || len(got) != 2 {

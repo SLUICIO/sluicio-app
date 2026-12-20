@@ -32,8 +32,51 @@ import (
 // status and traffic, and whether logs or metrics came from it too.
 type IntegrationEnvironment struct {
 	EnvironmentStatus
+	// LogRecords and MetricRows say that the slice runs in an environment
+	// no message of it came from. Where messages did, an integration's
+	// are not counted and read 0: its messages already say so (see
+	// otherSignalVolumes). A service's are always counted.
 	LogRecords uint64 `json:"log_records"`
 	MetricRows uint64 `json:"metric_rows"`
+}
+
+// otherSignalVolumes is what a slice's logs and metrics hold in the
+// environments its messages did not come from (known, by trace count),
+// among those its members ran in as the catalog keeps them.
+//
+// The environments of an integration are slowly changing facts, and its
+// logs and metrics nearly always come from where its traces do. Read
+// over every environment, the slice's conditions opened every log
+// record's attributes of the members in the window on every page of the
+// integration (a week of them: 4 GiB). A catalog that cannot be read
+// reads every environment, as before.
+func (h *Handlers) otherSignalVolumes(ctx context.Context, orgID uuid.UUID, members []string, groups [][]store.LogAttrFilter, tr TimeRange, known []EnvironmentStatus) ([]store.EnvironmentVolume, error) {
+	byService, err := h.Catalog.ServiceEnvironments(ctx, orgID, tr.From, tr.To)
+	if err != nil {
+		h.Logger.Warn("integration environments: catalog environments failed; reading every environment", "err", err)
+		return h.Store.EnvironmentsIn(ctx, members, groups, tr.From, tr.To)
+	}
+	return h.Store.SignalVolumesIn(ctx, members, groups, tr.From, tr.To, environmentsWithoutMessages(members, byService, known))
+}
+
+// environmentsWithoutMessages is where the members ran (byService, as the
+// catalog keeps it) and the slice sent no message (known), each once.
+func environmentsWithoutMessages(members []string, byService map[string][]string, known []EnvironmentStatus) []string {
+	seen := map[string]bool{}
+	for _, e := range known {
+		if e.TraceCount > 0 {
+			seen[e.Environment] = true
+		}
+	}
+	var envs []string
+	for _, m := range members {
+		for _, e := range byService[m] {
+			if !seen[e] && !slices.Contains(envs, e) {
+				envs = append(envs, e)
+			}
+		}
+	}
+	return envs
 }
 
 // integrationEnvironments: GET /api/v1/integrations/{id}/environments
@@ -86,7 +129,7 @@ func (h *Handlers) integrationEnvironments(w http.ResponseWriter, r *http.Reques
 		tr, h.errorAcks(ctx, orgID), false)
 
 	// Logs and metrics can come from an environment no trace did.
-	volumes, err := h.Store.EnvironmentsIn(ctx, visible, groups, tr.From, tr.To)
+	volumes, err := h.otherSignalVolumes(ctx, orgID, visible, groups, tr, sum[0].Environments)
 	if err != nil {
 		h.Logger.Warn("integration environments: volumes failed", "err", err)
 	}

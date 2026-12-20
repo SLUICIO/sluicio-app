@@ -2222,6 +2222,10 @@ type ErrorBreakdownResponse struct {
 	Exceptions []ErrorBreakdownBucket `json:"exceptions"`
 }
 
+// maxExceptionBuckets is how many exception types the breakdown lists:
+// fewer than the places a failure can be, as the panel shows them second.
+const maxExceptionBuckets = 20
+
 // integrationErrorBreakdown: GET /api/v1/integrations/{id}/error-breakdown
 func (h *Handlers) integrationErrorBreakdown(w http.ResponseWriter, r *http.Request) {
 	id, err := uuid.Parse(r.PathValue("id"))
@@ -2265,34 +2269,26 @@ func (h *Handlers) integrationErrorBreakdown(w http.ResponseWriter, r *http.Requ
 	// Whether the defining attribute actually discriminates is a
 	// question about the DATA, not about the matchers: an `equals`
 	// matcher pins one value while a regex or an `in` list can match
-	// many. Asked only when it could change the answer.
-	discriminates := false
-	var attrBuckets []store.ErrorBucket
+	// many. Asked only when it could change the answer, and in the same
+	// read as every other split of the failures.
+	attrKey := ""
 	if len(memberNames) == 1 && len(definingAttrs) > 0 {
-		attrBuckets, err = h.Store.ErrorTracesByDimension(
-			r.Context(), memberNames, tr.From, tr.To, attrGroups,
-			store.ErrorDimension{AttributeKey: definingAttrs[0]}, 50)
-		if err != nil {
-			h.Logger.Warn("attribute error breakdown failed", "err", err)
-		}
-		discriminates = len(attrBuckets) > 1
+		attrKey = definingAttrs[0]
 	}
-
-	choice := ChooseErrorDimension(len(memberNames), definingAttrs, discriminates)
+	att, err := h.Store.ErrorAttributionIn(r.Context(), memberNames, tr.From, tr.To, attrGroups, attrKey, 50)
+	if err != nil {
+		h.Logger.Error("error breakdown failed", "err", err)
+		httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
+		return
+	}
+	choice := ChooseErrorDimension(len(memberNames), definingAttrs, len(att.Attribute) > 1)
 
 	var buckets []store.ErrorBucket
 	switch choice.Kind {
 	case ErrorDimAttribute:
-		buckets = attrBuckets // already fetched to answer `discriminates`
+		buckets = att.Attribute
 	case ErrorDimSpan:
-		buckets, err = h.Store.ErrorTracesByDimension(
-			r.Context(), memberNames, tr.From, tr.To, attrGroups,
-			store.ErrorDimension{}, 50)
-		if err != nil {
-			h.Logger.Error("span error breakdown failed", "err", err)
-			httpserver.WriteError(w, http.StatusInternalServerError, "query failed")
-			return
-		}
+		buckets = att.Spans
 	}
 	// ErrorDimService is left to the per-service summaries the page
 	// already has: re-deriving them here would be a second source of
@@ -2302,21 +2298,12 @@ func (h *Handlers) integrationErrorBreakdown(w http.ResponseWriter, r *http.Requ
 	for _, b := range buckets {
 		out = append(out, ErrorBreakdownBucket{Value: b.Value, Errors: b.Errors})
 	}
-
-	exceptions := []ErrorBreakdownBucket{}
-	if exb, err := h.Store.ErrorTracesByDimension(
-		r.Context(), memberNames, tr.From, tr.To, attrGroups,
-		store.ErrorDimension{Exception: true}, 20); err != nil {
-		h.Logger.Warn("exception error breakdown failed", "err", err)
-	} else {
-		for _, b := range exb {
-			exceptions = append(exceptions, ErrorBreakdownBucket{Value: b.Value, Errors: b.Errors})
+	exceptions := make([]ErrorBreakdownBucket, 0, len(att.Exceptions))
+	for i, b := range att.Exceptions {
+		if i == maxExceptionBuckets {
+			break
 		}
-	}
-
-	total, tErr := h.Store.ErrorTraceTotalFiltered(r.Context(), memberNames, tr.From, tr.To, attrGroups)
-	if tErr != nil {
-		h.Logger.Warn("error trace total failed", "err", tErr)
+		exceptions = append(exceptions, ErrorBreakdownBucket{Value: b.Value, Errors: b.Errors})
 	}
 
 	httpserver.WriteJSON(w, http.StatusOK, ErrorBreakdownResponse{
@@ -2325,7 +2312,7 @@ func (h *Handlers) integrationErrorBreakdown(w http.ResponseWriter, r *http.Requ
 		AttributeKey: choice.AttributeKey,
 		Reason:       choice.Reason,
 		Buckets:      out,
-		ErrorTraces:  total,
+		ErrorTraces:  att.Total,
 		Exceptions:   exceptions,
 	})
 }
