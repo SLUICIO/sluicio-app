@@ -100,6 +100,14 @@ describe("concurrency", () => {
     expect(g.nodes.find((n) => n.name === "try")!.overlapping).toBe(false);
   });
 
+  it("reads time finer than a millisecond", () => {
+    const g = buildSpanGraph([
+      span({ span_id: "a", timestamp: "2026-08-09T12:00:00.000100Z", duration_ms: 0.3 }),
+      span({ span_id: "b", timestamp: "2026-08-09T12:00:00.000500Z", duration_ms: 0.3 }),
+    ]);
+    expect(g.nodes[0].overlapping).toBe(false);
+  });
+
   it("spans the full range of the folded work", () => {
     const g = buildSpanGraph([
       span({ span_id: "a", span_name: "w", timestamp: at(0), duration_ms: 10 }),

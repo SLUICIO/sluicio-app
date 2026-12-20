@@ -1,97 +1,60 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
-//
-// The connector geometry, which is invisible in code review and obvious
-// on screen. A narrow card wraps after every column, and then the source
-// and the target of an edge share an x - the case the lane routing was
-// never written for.
 
-import { describe, expect, it } from "vitest";
-import { crossesABox, detour, sideRoute } from "./SpanGraph";
+import { render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import type { SpanSummary } from "../api/types";
 
-describe("detour", () => {
-  // The reported symptom: between two vertically stacked steps the line
-  // vanished and two arrowheads pointed at each other. The path was
-  // going left eight pixels, back right sixteen, then up - a squiggle in
-  // the gap rather than a connector.
-  it("drops straight down when the target is in the same column", () => {
-    const d = detour({ x: 300, y: 100 }, { x: 300, y: 200 }, 150);
-    expect(d).toBe("M300,100 V200");
-    expect(d).not.toContain("H");
-    expect(d).not.toContain("Q");
-  });
+vi.mock("../lib/useProductName", () => ({ useProductName: () => "Sluicio" }));
+const { default: SpanGraph } = await import("./SpanGraph");
 
-  // Sub-pixel drift from the layout maths must not resurrect the jog.
-  it("treats a sub-pixel difference as the same column", () => {
-    expect(detour({ x: 300, y: 100 }, { x: 300.4, y: 200 }, 150)).toBe("M300,100 V200");
-  });
-
-  // A real carriage return still routes under the row: down, across the
-  // lane, up. Collapsing that one would draw a diagonal through every
-  // box between the two ends.
-  it("routes through the lane when the target is in another column", () => {
-    const d = detour({ x: 700, y: 100 }, { x: 120, y: 200 }, 150);
-    expect(d).toContain("M700,100");
-    expect(d).toContain("V142"); // down to the lane, less the corner radius
-    expect(d).toContain("H128"); // across it
-    expect(d).toContain("V200"); // up into the target
-    expect(d).toContain("Q"); // rounded corners, so it reads as one line
-  });
-
-  it("routes left to right as well", () => {
-    const d = detour({ x: 120, y: 100 }, { x: 700, y: 200 }, 150);
-    expect(d).toContain("H692");
-  });
+const span = (span_id: string, span_name: string, o: Partial<SpanSummary> = {}): SpanSummary => ({
+  timestamp: "2026-08-09T12:00:00.000Z",
+  trace_id: "t",
+  span_id,
+  span_name,
+  service_name: "orders-documentation-transfer",
+  span_kind: "Internal",
+  status_code: "Unset",
+  duration_ms: 10,
+  ...o,
 });
+// Every text of the boxes, as read on screen.
+const texts = (c: HTMLElement) => [...c.querySelectorAll("svg g text")].map((t) => t.textContent);
 
-describe("crossesABox", () => {
-  // The reported symptom: three connectors leaving one step all started
-  // at the same point and ran collinear straight down through every box
-  // between, so the arrowheads scattered along the line read as arrows
-  // pointing in both directions.
-  const NODE_W = 168;
-  const NODE_H = 46;
-  const box = (x: number, y: number) => ({ x, y });
-
-  it("sees a box standing in the way of a straight drop", () => {
-    const src = { x: 100 + NODE_W / 2, y: 100 + NODE_H };
-    const dst = { x: 100 + NODE_W / 2, y: 300 };
-    expect(crossesABox(src, dst, [box(100, 200)])).toBe(true);
+describe("SpanGraph", () => {
+  // Reported: every box repeated the same shortened service name, and the
+  // step's own name was cut to make room.
+  it("says a single service once, and the steps' names in full", () => {
+    const long = "Pipeline.orders-documentation-transfer.Outbound";
+    const { container } = render(<SpanGraph spans={[span("a", long), span("b", "Step.Enqueue", { parent_span_id: "a" })]} />);
+    expect(screen.getByText("orders-documentation-transfer")).toBeTruthy();
+    expect(texts(container)).toEqual([long, "10 ms", "Step.Enqueue", "10 ms"]);
   });
 
-  it("lets the next step down through", () => {
-    const src = { x: 100 + NODE_W / 2, y: 100 + NODE_H };
-    const dst = { x: 100 + NODE_W / 2, y: 200 };
-    expect(crossesABox(src, dst, [box(100, 300)])).toBe(false);
+  it("names the service where it changes", () => {
+    const { container } = render(
+      <SpanGraph
+        spans={[
+          span("a", "receive"),
+          span("b", "send", { parent_span_id: "a" }),
+          span("c", "store", { parent_span_id: "b", service_name: "archive", status_code: "Error" }),
+        ]}
+      />,
+    );
+    expect(texts(container)).toEqual([
+      "receive",
+      "in orders-documentation-transfer · 10 ms",
+      "send",
+      "10 ms",
+      "store",
+      "failed · in archive · 10 ms",
+    ]);
   });
 
-  it("ignores a box in another column", () => {
-    const src = { x: 100 + NODE_W / 2, y: 100 + NODE_H };
-    const dst = { x: 100 + NODE_W / 2, y: 300 };
-    expect(crossesABox(src, dst, [box(400, 200)])).toBe(false);
-  });
-
-  it("does not fire when the ends are not aligned", () => {
-    const src = { x: 100 + NODE_W / 2, y: 100 + NODE_H };
-    const dst = { x: 400 + NODE_W / 2, y: 300 };
-    expect(crossesABox(src, dst, [box(100, 200)])).toBe(false);
-  });
-});
-
-describe("sideRoute", () => {
-  it("runs down the lane it is given and arrives from above", () => {
-    const d = sideRoute({ x: 300, y: 100 }, { x: 300, y: 300 }, 380);
-    expect(d.startsWith("M300,100")).toBe(true);
-    expect(d).toContain("H372");
-    expect(d.endsWith("V300")).toBe(true);
-  });
-
-  // The lane sits outside the column, so the layout has to measure the
-  // box wide enough to hold it. It used to be routed at render time and
-  // the viewBox cut the detour off at the edge of the card.
-  it("stays on the side of the lane, never crossing back over the source", () => {
-    const d = sideRoute({ x: 300, y: 100 }, { x: 300, y: 300 }, 380);
-    const xs = [...d.matchAll(/[MHQ](-?\d+(?:\.\d+)?)/g)].map((m) => Number(m[1]));
-    expect(Math.min(...xs)).toBeGreaterThanOrEqual(300);
-    expect(Math.max(...xs)).toBeLessThanOrEqual(380);
+  it("names another message and which way it went", () => {
+    const head = { trace_id: "t2", service_name: "billing", span_name: "invoice", started_at: "", span_count: 3, has_error: false };
+    const { container } = render(<SpanGraph spans={[span("a", "receive")]} continuedInto={[{ ...head, from_span_id: "a" }]} />);
+    expect(texts(container)).toContain("went on to billing ▶");
+    expect(container.querySelectorAll("path[stroke-dasharray]")).toHaveLength(1);
   });
 });
