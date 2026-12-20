@@ -107,7 +107,7 @@ export function buildSchemaGraph(t: SchemaTopology, showAssumed = true): SchemaG
       if (own.length === 1) {
         edges.set(`${own[0]}|${schemaNodeId(s.id)}`, {
           source: own[0], target: schemaNodeId(s.id), state: "alone", count: 0,
-          label: "No known cause", title: `${service} sends it. No trace shows a received message that led to it.`,
+          label: "Sent on its own", title: `${service} sends it. No trace shows a received message that led to it.`,
         });
       } else {
         // It receives nothing, or different things for different purposes.

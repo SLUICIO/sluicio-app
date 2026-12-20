@@ -107,7 +107,7 @@ describe("the schema graph", () => {
       }),
     );
     expect(g.nodes.filter((n) => n.label === "s")).toHaveLength(1);
-    expect(g.edges.find((e) => e.target === "schema:Stock")).toMatchObject({ state: "alone", label: "No known cause" });
+    expect(g.edges.find((e) => e.target === "schema:Stock")).toMatchObject({ state: "alone", label: "Sent on its own" });
     expect(chains(g)).toHaveLength(1);
     // An order never becomes a stock report.
     const about = (id: string) => [...related(g, id)].map((x) => g.nodes.find((n) => n.id === x)!.label).sort();
