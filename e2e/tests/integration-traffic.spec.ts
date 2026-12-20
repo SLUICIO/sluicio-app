@@ -109,6 +109,28 @@ test("the Traffic tile opens the messages over time", async ({ page, request }) 
       await line.hover({ position: { x: area.width * 0.9, y: area.height / 2 } });
       await page.screenshot({ path: `${process.env.E2E_SHOTS}/inspector-hover.png` });
     }
+
+    // The service's own page: pointing at one signal marks the time on all
+    // four, and a bucket nothing ran in has no latency rather than zero.
+    await page.goto(`/services/${svc}?range=1h`);
+    const signal = (name: string) => page.locator(".svc-signal").filter({ hasText: name });
+    const traces = signal("Traces").locator(".sparkline");
+    const p95 = signal("p95 latency").locator(".sparkline");
+    const width = (await p95.boundingBox())!.width;
+    await p95.hover({ position: { x: 1, y: 16 } });
+    await expect(page.getByRole("tooltip")).toContainText("no traces");
+    await expect(page.locator(".svc-signal .sparkline__marker")).toHaveCount(4);
+    const read = new Set<string>();
+    for (let x = width / 2; x < width; x += width / 40) {
+      await p95.hover({ position: { x, y: 16 } });
+      read.add((await page.getByRole("tooltip").innerText()).split("\n").pop()!.trim());
+    }
+    expect([...read].some((v) => / ms$/.test(v)), [...read].join()).toBe(true);
+    expect(read).not.toContain("0 ms");
+    if (process.env.E2E_SHOTS) {
+      await traces.hover({ position: { x: width * 0.9, y: 16 } });
+      await page.screenshot({ path: `${process.env.E2E_SHOTS}/service-hover.png` });
+    }
   } finally {
     await api.delete(`/api/v1/integrations/${id}`);
   }

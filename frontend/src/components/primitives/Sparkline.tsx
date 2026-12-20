@@ -37,6 +37,9 @@ interface Props {
   stepSeconds?: number;
   // What a value counts, after the number in the hover ("12 messages").
   unit?: string;
+  // Writes the number in the hover itself, for a value that is not a count
+  // (a duration, a share). i is the bucket.
+  format?: (value: number, i: number) => string;
 }
 
 const TONE_COLOR: Record<NonNullable<Props["tone"]>, string> = {
@@ -59,6 +62,7 @@ export default function Sparkline({
   start,
   stepSeconds,
   unit,
+  format,
 }: Props) {
   const [cursor, at] = useSparklineCursor();
   const box = useRef<HTMLDivElement>(null);
@@ -175,7 +179,7 @@ export default function Sparkline({
             <div className="sparkline__tip-time">{formatBucket(series.start + i * series.step, series.step)}</div>
             <div className="sparkline__tip-value">
               <span className="sparkline__tip-swatch" style={{ background: color }} />
-              {formatNumber(values[i])}
+              {format ? format(values[i], i) : formatNumber(values[i])}
               {unit ? ` ${unit}` : ""}
             </div>
           </div>,

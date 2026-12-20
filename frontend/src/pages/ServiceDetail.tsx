@@ -33,7 +33,8 @@ import TagPicker from "../components/tags/TagPicker";
 import ExternalLinks from "../components/links/ExternalLinks";
 import LinksEditor from "../components/links/LinksEditor";
 import { cleanLinks, linksChanged } from "../lib/externalLinks";
-import Sparkline from "../components/metrics/Sparkline";
+import { Sparkline } from "../components/primitives";
+import { SparklineCursorContext, createSparklineCursor } from "../lib/sparklineCursor";
 import type {
   AlertInstance,
   ExternalLink,
@@ -816,13 +817,17 @@ function GoldenSignals({
 }) {
   const s = data.stats;
   // Real bucketed series from the backend (traces / error rate / p50 /
-  // p95 per bucket). Absent series → empty array → flat sparkline.
+  // p95 per bucket). Absent series → no line.
   const ser = data.stats_series;
+  const [cursor] = useState(createSparklineCursor);
+  // A bucket nothing ran in has no rate and no latency, rather than zero.
+  const ifTraces = (write: (v: number) => string) => (v: number, i: number) =>
+    ser?.traces[i] ? write(v) : "no traces";
   const traceSignals = [
-    { k: "Traces", v: formatNumber(s.trace_count), u: "in window", spark: ser?.traces ?? [] },
-    { k: "Error rate", v: (s.error_rate * 100).toFixed(2), u: "%", breach: s.error_rate > 0.01, spark: (ser?.error_rate ?? []).map((r) => r * 100) },
-    { k: "p95 latency", v: formatDurationMs(s.p95_duration_ms), u: "", spark: ser?.p95_ms ?? [] },
-    { k: "p50 latency", v: formatDurationMs(s.p50_duration_ms), u: "", spark: ser?.p50_ms ?? [] },
+    { k: "Traces", v: formatNumber(s.trace_count), u: "in window", spark: ser?.traces, format: (v: number) => `${formatNumber(v)} traces` },
+    { k: "Error rate", v: (s.error_rate * 100).toFixed(2), u: "%", breach: s.error_rate > 0.01, spark: ser?.error_rate, format: ifTraces((v) => `${(v * 100).toFixed(2)}%`) },
+    { k: "p95 latency", v: formatDurationMs(s.p95_duration_ms), u: "", spark: ser?.p95_ms, format: ifTraces(formatDurationMs) },
+    { k: "p50 latency", v: formatDurationMs(s.p50_duration_ms), u: "", spark: ser?.p50_ms, format: ifTraces(formatDurationMs) },
   ];
 
   // Metric-check readings — only fetched when the metric view is active.
@@ -874,20 +879,33 @@ function GoldenSignals({
       </div>
 
       {mode === "trace" ? (
-        <div className="svc-signals">
-          {traceSignals.map((sig, i) => (
-            <div key={i} className="svc-signal">
-              <span className="svc-signal-k">{sig.k}</span>
-              <div className="svc-signal-row">
-                <span className={`svc-signal-v ${sig.breach ? "br" : ""}`}>{sig.v}</span>
-                {sig.u && <span className="svc-signal-u">{sig.u}</span>}
+        // One cursor, so pointing at one line marks the time on all four.
+        <SparklineCursorContext.Provider value={cursor}>
+          <div className="svc-signals">
+            {traceSignals.map((sig, i) => (
+              <div key={i} className="svc-signal">
+                <span className="svc-signal-k">{sig.k}</span>
+                <div className="svc-signal-row">
+                  <span className={`svc-signal-v ${sig.breach ? "br" : ""}`}>{sig.v}</span>
+                  {sig.u && <span className="svc-signal-u">{sig.u}</span>}
+                </div>
+                <div className="svc-signal-spark">
+                  {ser && (
+                    <Sparkline
+                      data={sig.spark}
+                      start={ser.start}
+                      stepSeconds={ser.step_seconds}
+                      format={sig.format}
+                      tone={sig.breach ? "err" : "default"}
+                      height={32}
+                      stretch
+                    />
+                  )}
+                </div>
               </div>
-              <div className="svc-signal-spark">
-                <Sparkline data={sig.spark} color={sig.breach ? "var(--err)" : "var(--primary)"} />
-              </div>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+        </SparklineCursorContext.Provider>
       ) : readingsLoaded && readings.length === 0 ? (
         <div className="muted" style={{ fontSize: 13, padding: "8px 2px" }}>
           No metric health checks are set to show on this service. Mark a metric
