@@ -3,8 +3,32 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.258 — 2026-12-20
+
+- feat(services): the service page's signals name the time and value under the pointer (2f12904)
+- feat(integrations): the failed messages and services tiles open what they count (b224b77)
+- feat(services): the service details beside a flow name the time and value under the pointer (60b1531)
+- fix(topology): the schema map no longer goes blank now and then (fd98209)
+- feat(integrations): the Traffic tile opens the messages over time (4c0113b)
+- feat(health): what is wrong comes first in every list of health checks (ddc153b)
+- fix(topology): say "Sent on its own" instead of "No known cause" (263d08d)
+- fix(topology): a service that also sends on its own keeps one box (f0adba6)
+- feat(flow): show an integration's schemas in its service flow (d7df8f0)
+- feat(topology): picking a schema moves the picture to it (aba6be0)
+- feat(flow): a quick look at a service in the topology, and the flow over the whole window (4962dd1)
+- feat(integrations): the Services tab opens a service's details beside the flow (924154d)
+- feat(integrations): draw the service flow under the list on the Services tab (1071f09)
+- feat(schemas): line numbers beside a schema's content (f624472)
+- fix(flow): names that differ only in the middle no longer read the same (3b42c9c)
+- feat(metadata): show which integrations have which value of a field (2f83463)
+- fix(topology): the canvas stays in the window beside a long panel (180df04)
+- fix(flow): long names are cut where they are alike, not where they differ (90780a5)
+- feat(flow): open a schema from where the service flow names it (5bae335)
+- fix(demo): a reseed from an older snapshot no longer leaves cell-api unable to start (2f5c073)
+
 ## v0.11.257 — 2026-12-18
 
+- release v0.11.257 - refresh internal changelog (eb496db)
 - fix(flow): a label sits by the line it belongs to, and a version apart from the name (ef0dcbf)
 - fix(flow): lines go around the boxes between their ends (cefeaae)
 - feat(schemas): suggest where a registry's schemas belong (#44) (6355301)
