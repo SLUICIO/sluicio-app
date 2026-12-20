@@ -5,7 +5,7 @@
 // IntegrationFlow. Solid lines are what the spans show, dashed ones a
 // dependency no trace joins.
 
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import ReactFlow, {
   Background,
   BackgroundVariant,
@@ -20,7 +20,7 @@ import ReactFlow, {
   type NodeProps,
 } from "reactflow";
 import "reactflow/dist/style.css";
-import { chains, related, type SchemaEdgeState, type SchemaGraph, type SchemaGraphEdge, type SchemaGraphNode } from "../lib/schemaTopology";
+import { chains, nearby, related, type SchemaEdgeState, type SchemaGraph, type SchemaGraphEdge, type SchemaGraphNode } from "../lib/schemaTopology";
 import { LOOP_OFFSET, placeLabels, routeAround, routeKey, type Point, type Route } from "../lib/flowRoute";
 import {
   EDGE_LABEL_PX,
@@ -216,10 +216,36 @@ function Inner({ graph, selected, onSelect }: Props) {
   // What is not about the selected one goes under what is, labels too.
   const edges = [true, false].flatMap((dim) => labelsOnTop(graph.edges.filter((e) => dimmedEdge(e) === dim).map(draw), places));
 
+  // A selection made beside the graph (the list, the panel, a link) moves the
+  // picture to it. One made in the graph does not: it is already in view, and
+  // the picture must not move under the pointer. null is no click, "" the
+  // empty canvas.
+  const clicked = useRef<string | null>(null);
+  const drawn = useRef(false);
+  const selection = selected.join("\n");
   useEffect(() => {
-    const t = window.setTimeout(() => rf.fitView({ padding: 0.15, maxZoom: 1.05 }), 0);
+    const ids = selection ? selection.split("\n") : [];
+    const click = clicked.current;
+    clicked.current = null;
+    if (click !== null && (click === "" ? ids.length === 0 : ids.includes(click))) return;
+    const t = window.setTimeout(() => {
+      rf.fitView({
+        padding: 0.15,
+        maxZoom: 1.05,
+        duration: drawn.current ? 300 : 0,
+        ...(ids.length > 0 ? { nodes: [...nearby(graph, ids)].map((id) => ({ id })) } : {}),
+      });
+      drawn.current = true;
+    }, 0);
     return () => window.clearTimeout(t);
-  }, [rf, graph.nodes.length, graph.edges.length]);
+    // Only a graph of another size moves the picture, not every read of it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rf, graph.nodes.length, graph.edges.length, selection]);
+
+  const pick = (node: SchemaGraphNode | null) => {
+    clicked.current = node?.id ?? "";
+    onSelect(node);
+  };
 
   return (
     <ReactFlow
@@ -227,8 +253,8 @@ function Inner({ graph, selected, onSelect }: Props) {
       edges={edges}
       nodeTypes={nodeTypes}
       edgeTypes={edgeTypes}
-      onNodeClick={(_, n: Node<NodeData>) => onSelect(graph.nodes.find((x) => x.id === n.id) ?? null)}
-      onPaneClick={() => onSelect(null)}
+      onNodeClick={(_, n: Node<NodeData>) => pick(graph.nodes.find((x) => x.id === n.id) ?? null)}
+      onPaneClick={() => pick(null)}
       proOptions={{ hideAttribution: true }}
       nodesDraggable={false}
       nodesConnectable={false}

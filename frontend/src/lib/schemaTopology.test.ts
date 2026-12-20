@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { SchemaDependency, SchemaTopology } from "../api/types";
-import { buildSchemaGraph, chains, related } from "./schemaTopology";
+import { buildSchemaGraph, chains, nearby, related } from "./schemaTopology";
 
 const at = "2026-12-18T12:00:00Z";
 const schema = (id: string, senders: string[], receivers: string[]) => ({ id, name: id, senders, receivers });
@@ -97,6 +97,19 @@ describe("the schema graph", () => {
       topology({ schemas: [schema("A", ["s"], ["s"])], steps: [step("A", "A", "s")], dependencies: [] }),
     );
     expect([...related(g, "schema:A")].sort()).toEqual(["schema:A", "service:s|A"]);
+  });
+
+  it("finds what is one line away from a node, in both directions", () => {
+    const g = buildSchemaGraph(
+      topology({
+        schemas: [schema("A", ["from"], ["s"]), schema("B", ["s"], ["t"])],
+        steps: [step("A", "B", "s")],
+      }),
+    );
+    const labels = (ids: string[]) => g.nodes.filter((n) => nearby(g, ids).has(n.id)).map((n) => n.label).sort();
+    expect(labels(["schema:A"])).toEqual(["A", "from", "s"]);
+    expect(labels(["schema:A", "schema:B"])).toEqual(["A", "B", "from", "s", "t"]);
+    expect(labels([])).toEqual([]);
   });
 
   it("keeps chains that have nothing in common apart, the largest first", () => {

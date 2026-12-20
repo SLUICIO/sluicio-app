@@ -125,6 +125,17 @@ export function related(g: SchemaGraph, id: string): Set<string> {
   return out;
 }
 
+// nearby is the nodes asked for and what one line joins them to: little
+// enough to be read when the picture moves to it.
+export function nearby(g: SchemaGraph, ids: string[]): Set<string> {
+  const out = new Set(ids);
+  for (const e of g.edges) {
+    if (ids.includes(e.source)) out.add(e.target);
+    if (ids.includes(e.target)) out.add(e.source);
+  }
+  return out;
+}
+
 // chains splits the graph into the parts that have nothing to do with each
 // other, the largest first, each with its nodes in the order messages pass
 // them. Drawn in one grid, unrelated chains share columns and their lines
