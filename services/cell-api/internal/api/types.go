@@ -753,7 +753,8 @@ type IntegrationTrafficBucket struct {
 // IntegrationTrafficResponse is the body of GET /integrations/{id}/traffic.
 // Messages and Failed are the window's totals, the numbers the integration
 // itself carries. They can be below the sum of the buckets: a message with
-// spans in two buckets is in both, unless a start span says when it began.
+// spans in two buckets is in both, and its failure in the bucket it
+// happened in.
 type IntegrationTrafficResponse struct {
 	Window      WindowSummary              `json:"window"`
 	StepSeconds int                        `json:"step_seconds"`

@@ -34,6 +34,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -513,6 +514,7 @@ func main() {
 	go catalogReconciler.Run(bgCtx)
 	logger.Info("catalog reconciler started")
 
+	traceCompletionStore := tracecompletion.NewStore(pg)
 	// Every integration's traffic per hour, so a day or a week on the list
 	// and the dashboard reads hours instead of spans (internal/rollup).
 	rollupWorker := &rollup.Worker{
@@ -523,9 +525,20 @@ func main() {
 			if err != nil {
 				return nil, err
 			}
+			// The start spans of each integration's rules, whose messages
+			// its rows count too. A failed read fails the tick rather than
+			// passing for "no gate", which would rebuild them all.
+			rules, err := traceCompletionStore.EnabledForEval(ctx, integrations.DefaultOrgID)
+			if err != nil {
+				return nil, fmt.Errorf("trace-completion rules: %w", err)
+			}
+			byIntegration := map[uuid.UUID][]tracecompletion.Rule{}
+			for _, r := range rules {
+				byIntegration[r.IntegrationID] = append(byIntegration[r.IntegrationID], r)
+			}
 			out := make([]rollup.Scope, 0, len(scopes))
 			for _, sc := range scopes {
-				out = append(out, rollup.Scope{ID: sc.ID, Services: sc.Services, Groups: sc.Groups})
+				out = append(out, rollup.Scope{ID: sc.ID, Services: sc.Services, Groups: sc.Groups, StartSpans: api.StartSpansOf(byIntegration[sc.ID])})
 			}
 			return out, nil
 		},
@@ -627,7 +640,6 @@ func main() {
 	alertEngine.SetLatencyEvaluator(traceLatencyEvaluatorAdapter{chStore, catalogStore, integrationStore, integrations.DefaultOrgID})
 	// Trace-volume rules ("fewer than X traces") read the same service set,
 	// then count distinct traces — zero counts as below (dead-man's-switch).
-	traceCompletionStore := tracecompletion.NewStore(pg)
 	alertEngine.SetVolumeEvaluator(traceVolumeEvaluatorAdapter{chStore, catalogStore, integrationStore, traceCompletionStore, integrations.DefaultOrgID})
 	// Span-attribute rules ("documents.failed > 0") resolve the same service
 	// set, then count traces carrying a matching span whatever its status.
@@ -1739,8 +1751,15 @@ func (a traceVolumeEvaluatorAdapter) TotalTraces(ctx context.Context, q alerting
 		if err != nil {
 			return 0, false, err
 		}
-		total, _, err := a.s.DistinctTraceCountsGated(ctx, svcs, api.StartSpansOf(rules), q.From, q.To,
-			contextEnvironmentGroups(ctx, api.AttrGroupsFromMatchers(ms, mode)))
+		// From the integration's rollups, as its card reads them: each
+		// tick counted the window's spans, a gated integration grouping
+		// them by trace, seconds of ClickHouse a check on a busy cell.
+		if envs, ok := envctx.Set(ctx); ok {
+			ctx = api.WithEnvironmentFilter(ctx, a.orgID.String(), envs)
+		}
+		total, _, err := a.s.MessageCounts(ctx, store.IntegrationSlice{
+			Key: q.IntegrationID.String(), Services: svcs, Groups: contextEnvironmentGroups(ctx, api.AttrGroupsFromMatchers(ms, mode)),
+		}, api.StartSpansOf(rules), q.From, q.To)
 		return total, true, err
 	}
 	// A named service is always in scope, even with no traffic — that is

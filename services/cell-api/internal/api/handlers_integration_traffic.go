@@ -72,7 +72,7 @@ func (h *Handlers) integrationTraffic(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		defer wg.Done()
 		if len(startSpans) > 0 {
-			messages, failed, totalErr = h.Store.DistinctTraceCountsGatedShared(r.Context(), memberNames, startSpans, tr.From, tr.To, slice.Groups)
+			messages, failed, totalErr = h.Store.DistinctTraceCountsGatedShared(r.Context(), slice, startSpans, tr.From, tr.To)
 			return
 		}
 		// The same shared read as the integration's page and the list.

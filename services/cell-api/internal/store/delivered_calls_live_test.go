@@ -145,12 +145,12 @@ func TestDeliveredCallsLive(t *testing.T) {
 	// Two days, since a window under a day is read from the minute rollups.
 	current := now.Truncate(time.Hour)
 	since := current.Add(-48 * time.Hour)
-	if err := s.RollUpHours(octx, org, key, def, members, nil, since, current); err != nil {
+	if err := s.RollUpHours(octx, org, key, def, members, nil, nil, since, current); err != nil {
 		t.Fatal(err)
 	}
 	// The current hour of an hourly read comes from the minute rollups.
 	minute := now.Truncate(time.Minute)
-	if err := s.RollUpMinutes(octx, org, key, def, members, nil, current, minute); err != nil {
+	if err := s.RollUpMinutes(octx, org, key, def, members, nil, nil, current, minute); err != nil {
 		t.Fatal(err)
 	}
 	SetRollupCoverage(map[string]RollupCoverage{key: {Definition: def, From: since, Until: current, CompleteFrom: since}})

@@ -16,9 +16,10 @@ import (
 // integration's message count says in one number, spread over time.
 //
 // startSpans is the start-span gate of its trace-completion rules, as for
-// DistinctTraceCountsGated. With one, a message counts once, in the bucket
-// its start span falls in. Without, it counts in every bucket it has spans
-// in, as the sparkline does, so one that runs across a boundary is in both.
+// MessageCounts. A message counts in every bucket it has spans of the slice
+// in, as the sparkline does, so one that runs across a boundary is in both,
+// and a failure is in the bucket it happened in. With a gate only the
+// messages with a start span near them count (startGate).
 //
 // The answer is shared like the sparkline's, for sharedReadTTL of the
 // window, and comes from the rollups where they cover it.
@@ -43,56 +44,40 @@ func (s *Store) IntegrationTraffic(ctx context.Context, sl IntegrationSlice, sta
 }
 
 func (s *Store) integrationTraffic(ctx context.Context, sl IntegrationSlice, startSpans []string, from, to time.Time, grid SeriesGrid) (SeriesStat, error) {
-	if len(startSpans) > 0 {
-		return s.gatedTraffic(ctx, sl, startSpans, from, to, grid)
-	}
-	rolled, _, err := s.readRollups(ctx, []IntegrationSlice{sl}, from, to, grid)
-	if err != nil {
-		return SeriesStat{}, err
-	}
-	if st, ok := rolled[sl.Key]; ok {
-		return st.SeriesStat, nil
+	if len(startSpans) == 0 {
+		rolled, _, err := s.readRollups(ctx, []IntegrationSlice{sl}, from, to, grid)
+		if err != nil {
+			return SeriesStat{}, err
+		}
+		if st, ok := rolled[sl.Key]; ok {
+			return st.SeriesStat, nil
+		}
+	} else if g, ok := grainFor(to.Sub(from)); ok {
+		if inner, args, ok := messageParts(g, sl, startSpans, from, to); ok {
+			read, err := s.mergeRollupRows(ctx, g, inner, args, grid)
+			if err != nil {
+				return SeriesStat{}, err
+			}
+			if st, ok := read[sl.Key]; ok {
+				return st.SeriesStat, nil
+			}
+			return grid.Zero(), nil
+		}
 	}
 	sliceSQL, sliceArgs := checkSliceClause(sl.Groups, from, to)
 	args := append([]any{from, to}, anyStrings(sl.Services)...)
+	args = append(args, sliceArgs...)
+	if len(startSpans) > 0 {
+		gate, gateArgs := startGate(sl.Services, startSpans, from, to)
+		sliceSQL += " AND " + gate
+		args = append(args, gateArgs...)
+	}
 	return s.readTraffic(ctx, grid, `
 		SELECT `+trafficBucket(grid, "Timestamp")+` AS b,
 		       toUInt64(uniqExact(TraceId)) AS messages,
 		       toUInt64(uniqExactIf(TraceId, StatusCode = 'Error')) AS failed
 		FROM traces
 		WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (`+marks(len(sl.Services))+`)`+sliceSQL+`
-		GROUP BY b`, append(args, sliceArgs...))
-}
-
-// gatedTraffic counts the traces DistinctTraceCountsGated counts, each
-// where its first start span falls.
-func (s *Store) gatedTraffic(ctx context.Context, sl IntegrationSlice, startSpans []string, from, to time.Time, grid SeriesGrid) (SeriesStat, error) {
-	in := marks(len(startSpans))
-	args := append(anyStrings(startSpans), anyStrings(startSpans)...)
-	inSlice := "1"
-	if clause, cargs := attrGroupsClause("SpanAttributes", sl.Groups, from, to); clause != "" {
-		inSlice = clause
-		args = append(args, cargs...)
-	}
-	args = append(args, from, to)
-	args = append(args, anyStrings(sl.Services)...)
-	return s.readTraffic(ctx, grid, `
-		SELECT `+trafficBucket(grid, "started")+` AS b,
-		       toUInt64(count()) AS messages,
-		       toUInt64(countIf(has_error)) AS failed
-		FROM (
-			SELECT TraceId,
-			       countIf(in_slice AND StatusCode = 'Error') > 0 AS has_error,
-			       countIf(SpanName IN (`+in+`)) > 0 AS has_start,
-			       minIf(Timestamp, SpanName IN (`+in+`)) AS started
-			FROM (
-				SELECT TraceId, Timestamp, StatusCode, SpanName, `+inSlice+` AS in_slice
-				FROM traces
-				WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (`+marks(len(sl.Services))+`)
-			)
-			GROUP BY TraceId
-			HAVING has_start AND countIf(in_slice) > 0
-		)
 		GROUP BY b`, args)
 }
 

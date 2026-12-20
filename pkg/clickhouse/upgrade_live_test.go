@@ -144,6 +144,19 @@ func TestReadsAcrossUpgrade(t *testing.T) {
 	if links != 0 {
 		t.Errorf("old rollup rows read as %d hand-offs", links)
 	}
+	// And the way a gated integration's message counts (0025) read them:
+	// none.
+	var gated, gatedErrs uint64
+	if err := conn.QueryRow(ctx, `
+		SELECT toUInt64(uniqMerge(t)), toUInt64(uniqMerge(e)) FROM (
+		    SELECT GatedTraces AS t, GatedErrorTraces AS e FROM integration_hourly FINAL WHERE IntegrationId = 'i'
+		    UNION ALL SELECT GatedTraces AS t, GatedErrorTraces AS e FROM integration_minutely FINAL WHERE IntegrationId = 'i'
+		)`).Scan(&gated, &gatedErrs); err != nil {
+		t.Fatalf("old rollup rows are unreadable through GatedTraces: %v", err)
+	}
+	if gated != 0 || gatedErrs != 0 {
+		t.Errorf("old rollup rows read as %d gated messages, %d failed", gated, gatedErrs)
+	}
 
 	var typ, msg, env string
 	if err := conn.QueryRow(ctx, `SELECT ExceptionType, ExceptionMessage, Environment FROM traces WHERE TraceId = 'old'`).Scan(&typ, &msg, &env); err != nil {

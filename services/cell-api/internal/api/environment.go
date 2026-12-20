@@ -134,12 +134,20 @@ func (h *Handlers) WithEnvironmentParam(next http.Handler) http.Handler {
 			if p, ok := middleware.PrincipalFromContext(ctx); ok && p.OrgID != uuid.Nil {
 				org = p.OrgID.String()
 			}
-			ctx = imclickhouse.WithTableFilters(ctx, org, func(table string) string {
-				return environmentPredicate(table, envs)
-			})
-			r = r.WithContext(ctx)
+			r = r.WithContext(WithEnvironmentFilter(ctx, org, envs))
 		}
 		next.ServeHTTP(w, r)
+	})
+}
+
+// WithEnvironmentFilter narrows every ClickHouse read made with ctx to
+// envs, beside org, as a request's ?env= does. For a background reader
+// acting for some environments (a check of the alert engine) that reads
+// the rollups: their rows keep every environment apart in a column the
+// slice's conditions do not reach, and only this narrows them.
+func WithEnvironmentFilter(ctx context.Context, org string, envs []string) context.Context {
+	return imclickhouse.WithTableFilters(ctx, org, func(table string) string {
+		return environmentPredicate(table, envs)
 	})
 }
 
