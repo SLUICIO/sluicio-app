@@ -138,12 +138,13 @@ func TestCloneAccountsForEveryColumnAndTable(t *testing.T) {
 	tables := map[string]string{
 		"integration_matchers": "copied", "integration_tags": "copied", "integration_metadata": "copied",
 		"integration_sources": "copied", "external_links": "copied", "alert_rules": "copied (health checks)",
-		"group_access_policies":        "copied for an admin only",
-		"integration_services":         "never: the reconciler derives it from the matchers",
-		"integration_detected_facets":  "never: detected from the clone's own telemetry",
-		"integration_rollup_state":     "never: the rollup job builds the clone's own hours from its own definition",
-		"integration_schema_sightings": "never: the schema job reads the clone's own spans",
-		"dashboard_items":              "never: they belong to other people's dashboards",
+		"group_access_policies":          "copied for an admin only",
+		"integration_services":           "never: the reconciler derives it from the matchers",
+		"integration_detected_facets":    "never: detected from the clone's own telemetry",
+		"integration_rollup_state":       "never: the rollup job builds the clone's own hours from its own definition",
+		"integration_schema_sightings":   "never: the schema job reads the clone's own spans",
+		"integration_attribute_key_days": "never: the attribute-key job reads the clone's own spans",
+		"dashboard_items":                "never: they belong to other people's dashboards",
 	}
 
 	var unknown []string
