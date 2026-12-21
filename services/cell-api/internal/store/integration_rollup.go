@@ -729,7 +729,7 @@ func messageParts(g rollupGrain, sl IntegrationSlice, startSpans []string, from,
 		args = append(args, sl.Key, sl.Key, plan.def, p.from, p.until)
 	}
 	if plan.live != nil {
-		q, a := liveMessagePart(sl, startSpans, plan.live.From, plan.live.To)
+		q, a := liveMessagePart(sl, startSpans, plan.live.From, plan.live.To, true)
 		inner = append(inner, q)
 		args = append(args, a...)
 	}
@@ -737,14 +737,18 @@ func messageParts(g rollupGrain, sl IntegrationSlice, startSpans []string, from,
 }
 
 // liveMessagePart is the part of a read of a slice's messages that comes
-// from spans, over [from, to]: in the columns of messageParts, through the
-// same message rule (startSpanJoin).
-func liveMessagePart(sl IntegrationSlice, startSpans []string, from, to time.Time) (string, []any) {
+// from spans, over [from, to) or, with through, [from, to]: in the columns
+// of messageParts, through the same message rule (startSpanJoin).
+func liveMessagePart(sl IntegrationSlice, startSpans []string, from, to time.Time, through bool) (string, []any) {
 	sliceSQL, sliceArgs := checkSliceClause(sl.Groups, from, to)
 	join, args, cond := startSpanJoin(sl.Services, startSpans, from, to, true)
 	gateSQL := ""
 	if join != "" {
 		gateSQL = " AND " + cond
+	}
+	end := "<"
+	if through {
+		end = "<="
 	}
 	args = append([]any{sl.Key}, args...)
 	args = append(args, from, to)
@@ -755,8 +759,8 @@ func liveMessagePart(sl IntegrationSlice, startSpans []string, from, to time.Tim
 		           uniqStateIf(TraceId, StatusCode = 'Error') AS e,
 		           quantileTDigestState(0.95)(DurationNs) AS d, toUInt64(count()) AS n
 		    FROM traces%s
-		    WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (%s)%s%s
-		    GROUP BY h`, join, marks(len(sl.Services)), sliceSQL, gateSQL), args
+		    WHERE Timestamp >= ? AND Timestamp %s ? AND ServiceName IN (%s)%s%s
+		    GROUP BY h`, join, end, marks(len(sl.Services)), sliceSQL, gateSQL), args
 }
 
 // mergeRollupRows runs the parts of a rollup read (each a SELECT of k, h,

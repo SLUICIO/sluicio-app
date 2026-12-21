@@ -1809,11 +1809,14 @@ func (a traceVolumeEvaluatorAdapter) TotalTraces(ctx context.Context, q alerting
 		}
 		// From the integration's rollups, as its card reads them: each
 		// tick counted the window's spans, a gated integration grouping
-		// them by trace, seconds of ClickHouse a check on a busy cell.
+		// them by trace, seconds of ClickHouse a check on a busy cell. But
+		// over exactly the window, its edges from spans, where the card
+		// may start at the hour and leave the newest minutes out: for
+		// "fewer than X" those would have erred toward not firing.
 		if envs, ok := envctx.Set(ctx); ok {
 			ctx = api.WithEnvironmentFilter(ctx, a.orgID.String(), envs)
 		}
-		total, _, err := a.s.MessageCounts(ctx, store.IntegrationSlice{
+		total, _, err := a.s.MessageCountsExact(ctx, store.IntegrationSlice{
 			Key: q.IntegrationID.String(), Services: svcs, Groups: contextEnvironmentGroups(ctx, api.AttrGroupsFromMatchers(ms, mode)),
 		}, api.StartSpansOf(rules), q.From, q.To)
 		return total, true, err

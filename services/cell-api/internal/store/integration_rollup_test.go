@@ -79,3 +79,56 @@ func TestGatedRollupDefinition(t *testing.T) {
 		t.Errorf("the slice's traces not read from the gated rows: %v %v", ok, inner)
 	}
 }
+
+// A check's count covers exactly its window: the rollups' whole hours and
+// minutes inside it, and from spans the head the minute rollups no longer
+// reach, the parts of a minute at either end and the minutes a slow tick
+// has not rolled. The cards' plan starts at the hour and drops that tail.
+func TestExactMessagePlan(t *testing.T) {
+	def := GatedRollupDefinition([]string{"orders"}, nil, []string{"Start"})
+	now := time.Date(2026, 12, 20, 15, 5, 30, 0, time.UTC)
+	hour := now.Truncate(time.Hour)
+	hours := RollupCoverage{Definition: def, From: hour.Add(-30 * 24 * time.Hour), Until: hour.Add(-time.Hour)}
+	// A slow tick: the minutes end four minutes back.
+	minutes := RollupCoverage{Definition: def, From: now.Truncate(time.Minute).Add(-MinuteRollupHistory), Until: now.Truncate(time.Minute).Add(-4 * time.Minute)}
+	at := func(d time.Duration) time.Time { return now.Add(d) }
+	for _, c := range []struct {
+		label    string
+		def      string // the definition read
+		from, to time.Time
+		parts    []exactPart
+		gaps     []timeRange
+	}{
+		{"two days", def, at(-48 * time.Hour), now,
+			[]exactPart{
+				{hourGrain, def, at(-48 * time.Hour).Truncate(time.Hour).Add(time.Hour), hours.Until},
+				{minuteGrain, def, hours.Until, minutes.Until},
+			},
+			[]timeRange{{at(-48 * time.Hour), at(-48 * time.Hour).Truncate(time.Hour).Add(time.Hour)}, {minutes.Until, now}}},
+		{"the last hour", def, at(-time.Hour), now,
+			[]exactPart{{minuteGrain, def, at(-time.Hour).Truncate(time.Minute).Add(time.Minute), minutes.Until}},
+			[]timeRange{{at(-time.Hour), at(-time.Hour).Truncate(time.Minute).Add(time.Minute)}, {minutes.Until, now}}},
+		{"a day that ended on the hour", def, hour.Add(-48 * time.Hour), hour.Add(-24 * time.Hour),
+			[]exactPart{{hourGrain, def, hour.Add(-48 * time.Hour), hour.Add(-24 * time.Hour)}}, nil},
+		{"another gate", GatedRollupDefinition([]string{"orders"}, nil, []string{"Begin"}), at(-48 * time.Hour), now,
+			nil, []timeRange{{at(-48 * time.Hour), now}}},
+		{"the ungated slice", RollupDefinition([]string{"orders"}, nil), hour.Add(-3 * time.Hour), hour.Add(-2 * time.Hour),
+			[]exactPart{{hourGrain, def, hour.Add(-3 * time.Hour), hour.Add(-2 * time.Hour)}}, nil},
+	} {
+		parts, gaps := exactMessagePlan(c.def, hours, minutes, c.from, c.to)
+		if fmt.Sprint(parts) != fmt.Sprint(c.parts) || fmt.Sprint(gaps) != fmt.Sprint(c.gaps) {
+			t.Errorf("%s: parts %v gaps %v, want %v and %v", c.label, parts, gaps, c.parts, c.gaps)
+		}
+		// Together they are the window, nothing more or less.
+		var covered time.Duration
+		for _, p := range parts {
+			covered += p.until.Sub(p.from)
+		}
+		for _, g := range gaps {
+			covered += g.To.Sub(g.From)
+		}
+		if covered != c.to.Sub(c.from) {
+			t.Errorf("%s: %s covered of %s", c.label, covered, c.to.Sub(c.from))
+		}
+	}
+}

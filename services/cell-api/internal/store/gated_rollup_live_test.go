@@ -12,7 +12,9 @@
 // rolls them: forward a minute at a time, then backfilled, then rolled again
 // for the late spans, and they must not change when rolled again by the
 // day. The traffic graph read from the rollups must be the one read from
-// the spans. Needs a server it may create a database on.
+// the spans, and a low-traffic check's count (MessageCountsExact) the
+// spans' over exactly its window. Needs a server it may create a database
+// on.
 //
 //	GATED_ROLLUP_PROBE_CH=localhost:9000 go test -tags liveprobe \
 //	  ./services/cell-api/internal/store/ -run TestGatedRollupLive -v
@@ -200,6 +202,18 @@ func TestGatedRollupLive(t *testing.T) {
 				if listed, failed := listGated(t, s, octx, p, rawFrom, win.to); listed != wantTotal || failed != wantErrored {
 					t.Errorf("%s, %s over %s: the list holds %d messages, %d failed, the spans %d and %d", stage, p.Key, win.label, listed, failed, wantTotal, wantErrored)
 				}
+				// A check's count, over exactly the window.
+				exact, exactErrored, err := s.MessageCountsExact(octx, p.IntegrationSlice, p.starts, win.from, win.to)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantExact, wantExactErrored, err := s.DistinctTraceCountsGated(octx, p.Services, p.starts, win.from, win.to, p.Groups)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if exact != wantExact || exactErrored != wantExactErrored {
+					t.Errorf("%s, %s over %s: a check counts %d messages, %d failed, the spans %d and %d", stage, p.Key, win.label, exact, exactErrored, wantExact, wantExactErrored)
+				}
 				if win.label == "last 24h" {
 					day[p.Key] = [2]uint64{total, errored}
 				}
@@ -263,8 +277,65 @@ func TestGatedRollupLive(t *testing.T) {
 		t.Error("another gate was read from these rows")
 	}
 
+	checkEdges(t, s, octx, w, now)
+
 	if n, _ := strconv.Atoi(os.Getenv("GATED_ROLLUP_PROBE_HAMMER")); n > 0 {
 		hammerGated(t, addr, db, n, w.hours, w.minutes, []IntegrationSlice{flowB.IntegrationSlice, erp.IntegrationSlice}, flowB.starts, now)
+	}
+}
+
+// checkEdges: a low-traffic check counts exactly its window where the cards
+// do not. Over two days the minute rollups do not reach its start, so the
+// cards start at the hour, and the minute rollups lag a slow tick behind its
+// end, which the cards leave out; the check reads both from spans.
+func checkEdges(t *testing.T, s *Store, ctx context.Context, w *gatedProbeWorker, now time.Time) {
+	t.Helper()
+	sl := gatedProbeSlice{IntegrationSlice{Key: "33333333-0000-0000-0000-0000000000ed", Services: []string{"edges"}}, []string{"step 0"}}
+	from := now.Add(-48 * time.Hour)
+	head := from.Truncate(time.Hour).Add(time.Hour)
+	if !head.After(from.Add(2 * time.Second)) {
+		t.Skip("the window starts on the hour: no head to read")
+	}
+	message := func(trace string, at time.Time) []gatedProbeSpan {
+		return []gatedProbeSpan{{trace, "edges", "step 0", "", false, at}, {trace, "edges", "step 1", "", false, at.Add(time.Second)}}
+	}
+	var spans []gatedProbeSpan
+	spans = append(spans, message("before-the-window", from.Add(-from.Sub(from.Truncate(time.Hour))/2-time.Second))...)
+	spans = append(spans, message("in-the-head", from.Add(head.Sub(from)/2-time.Second))...)
+	spans = append(spans, message("in-the-middle", now.Add(-30*time.Hour))...)
+	spans = append(spans, message("lagging-1", now.Add(-2*time.Minute))...)
+	spans = append(spans, message("lagging-2", now.Add(-90*time.Second))...)
+	writeGatedSpans(t, s.conn, spans)
+
+	hour := now.Truncate(time.Hour).Add(-time.Hour)
+	currentMinute := now.Truncate(time.Minute)
+	w.rollHours(sl, hour.Add(-72*time.Hour), hour)
+	w.rollMinutes(sl, currentMinute.Add(-MinuteRollupHistory), currentMinute.Add(-4*time.Minute))
+	def := GatedRollupDefinition(sl.Services, sl.Groups, sl.starts)
+	w.hours[sl.Key] = RollupCoverage{Definition: def, From: hour.Add(-72 * time.Hour), Until: hour, CompleteFrom: hour.Add(-72 * time.Hour)}
+	w.minutes[sl.Key] = RollupCoverage{Definition: def, From: currentMinute.Add(-MinuteRollupHistory), Until: currentMinute.Add(-4 * time.Minute)}
+	w.publish()
+
+	_, gaps := exactMessagePlan(def, w.hours[sl.Key], w.minutes[sl.Key], from, now)
+	if len(gaps) != 2 || !gaps[0].From.Equal(from) || !gaps[0].To.Equal(head) || !gaps[1].To.Equal(now) {
+		t.Fatalf("the check's window leaves %v to spans, want its head and its tail", gaps)
+	}
+	exact, _, err := s.MessageCountsExact(ctx, sl.IntegrationSlice, sl.starts, from, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _, err := s.DistinctTraceCountsGated(ctx, sl.Services, sl.starts, from, now, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, _, err := s.MessageCounts(ctx, sl.IntegrationSlice, sl.starts, from, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The head, the middle and the two lagging; the card has the one before
+	// the window instead of the lagging two.
+	if exact != 4 || raw != 4 || card != 3 {
+		t.Errorf("a check counts %d, the spans %d, the card %d; want 4, 4 and 3", exact, raw, card)
 	}
 }
 
@@ -446,6 +517,10 @@ func hammerGated(t *testing.T, addr, db string, rounds int, hours, minutes map[s
 			from := now.Add(-w)
 			reads = append(reads,
 				func(ctx context.Context) error { _, _, err := s.MessageCounts(ctx, sl, starts, from, now); return err },
+				func(ctx context.Context) error {
+					_, _, err := s.MessageCountsExact(ctx, sl, starts, from, now)
+					return err
+				},
 				func(ctx context.Context) error {
 					_, err := s.integrationTraffic(ctx, sl, starts, from, now, TrafficGrid(from, now))
 					return err
