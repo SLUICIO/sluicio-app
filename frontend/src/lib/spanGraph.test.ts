@@ -4,7 +4,7 @@
 // confidently incomplete. These pin the three rules that prevent both.
 
 import { describe, expect, it } from "vitest";
-import { MAX_DRAWABLE_NODES, buildSpanGraph, graphRefusal } from "./spanGraph";
+import { MAX_DRAWABLE_NODES, buildSpanGraph, graphRefusal, otherTraceLinks } from "./spanGraph";
 import type { SpanSummary } from "../api/types";
 
 const T0 = "2026-08-09T12:00:00.000Z";
@@ -127,6 +127,26 @@ describe("hand-offs", () => {
     expect(g.handoffs).toEqual([{ from: "a", traceId: "other", spanId: "far" }]);
     expect(g.edges).toHaveLength(0);
     expect(g.handoffsUnknown).toBe(false);
+  });
+
+  it("ignores a link into the same trace, which is nesting and not a hand-off", () => {
+    // RabbitMQ.Client 7 and the Service Bus SDK link a consumer span to
+    // its producer even when the context was propagated as the parent.
+    const g = buildSpanGraph(
+      [
+        span({ span_id: "pub", span_name: "publish orders" }),
+        span({ span_id: "del", parent_span_id: "pub", span_name: "deliver orders", links: [{ trace_id: "t", span_id: "pub" }] }),
+      ],
+      at(0),
+    );
+    expect(g.handoffs).toEqual([]);
+    expect(g.edges).toHaveLength(1);
+  });
+
+  it("keeps the other-trace links of a span that also links into its own trace", () => {
+    const s = span({ span_id: "a", links: [{ trace_id: "t", span_id: "x" }, { trace_id: "other", span_id: "far" }] });
+    expect(otherTraceLinks(s)).toEqual([{ trace_id: "other", span_id: "far" }]);
+    expect(buildSpanGraph([s], at(0)).handoffs).toEqual([{ from: "a", traceId: "other", spanId: "far" }]);
   });
 
   it("says hand-offs are UNKNOWN only for a trace that predates link storage", () => {

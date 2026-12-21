@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SpanSummary } from "../api/types";
 import { formatDurationMs } from "../lib/format";
+import { otherTraceLinks } from "../lib/spanGraph";
 import { StatusPip } from "./primitives";
 
 interface Hop {
@@ -287,11 +288,11 @@ export default function TraceWaterfall({
                       Where it went next is not on this span at all — it
                       is on somebody else's, and the Steps view shows it
                       by searching. */}
-                  {(h.span.links?.length ?? 0) > 0 && (
+                  {otherTraceLinks(h.span).length > 0 && (
                     <span
                       className="badge"
                       style={{ marginLeft: 6, fontSize: 10 }}
-                      title={`Continues ${h.span.links!.length} earlier message${h.span.links!.length === 1 ? "" : "s"} — see the Steps view to follow the chain`}
+                      title={`Continues ${otherTraceLinks(h.span).length} earlier message${otherTraceLinks(h.span).length === 1 ? "" : "s"} — see the Steps view to follow the chain`}
                     >
                       ◀ continues
                     </span>
