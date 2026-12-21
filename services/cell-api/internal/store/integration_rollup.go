@@ -160,9 +160,16 @@ func GatedRollupDefinition(services []string, groups [][]LogAttrFilter, startSpa
 	sorted := append([]string(nil), startSpans...)
 	sort.Strings(sorted)
 	sorted = slices.Compact(sorted)
-	sum := sha256.Sum256([]byte(strings.Join(sorted, "\x00")))
+	// gateRule names the message rule the rows were counted under, so rows
+	// of an earlier one are rebuilt rather than read.
+	sum := sha256.Sum256([]byte(gateRule + "\x00" + strings.Join(sorted, "\x00")))
 	return def + rollupGateSep + hex.EncodeToString(sum[:])[:16]
 }
+
+// gateRule is the version of the message rule (StartSpanBefore) gated rows
+// are counted under. 2: per span, a day before to an hour after; 1 bounded
+// the start span by the roll's range.
+const gateRule = "2"
 
 // holdsSlice reports whether rows written under definition rowDef answer a
 // read for definition def: the same one, or, when def names no gate, the
@@ -308,10 +315,10 @@ func (s *Store) rollUpRange(ctx context.Context, g rollupGrain, org, integration
 		gateArgs = append([]any{from.Add(-rollupPad), to}, anyStrings(services)...)
 		gateArgs = append(gateArgs, sliceArgs...)
 	}
-	// g marks the traces with a start span near the range (startGate):
-	// the gated message counts are the slice's traces among them, each
-	// counted where its spans of the slice are, as Traces is.
-	gate, gateStartArgs := startGate(services, sc.startSpans, from, to)
+	// g marks the spans that are part of a message of the start-span gate
+	// (startSpanJoin): the gated message counts are the slice's traces
+	// with such a span, each counted where those spans are, as Traces is.
+	gateJoin, gateJoinArgs, gate := startSpanJoin(services, sc.startSpans, from, to, false)
 	cols, sel, out := "", "", ""
 	if g.errors {
 		cols = ", LastErrorAt, LastError"
@@ -343,7 +350,7 @@ func (s *Store) rollUpRange(ctx context.Context, g rollupGrain, org, integration
 		           uniqMapState(map(svc, TraceId)) AS mt, uniqMapStateIf(map(svc, TraceId), StatusCode = 'Error') AS me%[6]s
 		    FROM (
 		        SELECT Timestamp, TraceId, toString(ServiceName) AS svc, StatusCode, DurationNs, %[7]s AS env, %[8]s AS s, %[11]s AS g
-		        FROM traces
+		        FROM traces%[12]s
 		        WHERE Timestamp >= ? AND Timestamp < ? AND ServiceName IN (%[9]s)%[10]s
 		    )
 		    GROUP BY env, t
@@ -384,12 +391,12 @@ func (s *Store) rollUpRange(ctx context.Context, g rollupGrain, org, integration
 		    GROUP BY env, t
 		) AS l ON l.env = m.env AND l.t = m.t
 		SETTINGS max_threads = 1, join_algorithm = 'auto', max_bytes_in_join = 268435456`,
-		g.table, g.column, cols, g.startOf, out, sel, env, inSlice, in, traceGate, gate)
+		g.table, g.column, cols, g.startOf, out, sel, env, inSlice, in, traceGate, gate, gateJoin)
 	args := []any{org, integrationID, def}
 	if inSlice != "1" {
 		args = append(args, sliceArgs...)
 	}
-	args = append(args, gateStartArgs...)
+	args = append(args, gateJoinArgs...)
 	args = append(args, from, to)
 	args = append(args, anyStrings(services)...)
 	args = append(args, gateArgs...)
@@ -408,27 +415,77 @@ func (s *Store) rollUpRange(ctx context.Context, g rollupGrain, org, integration
 	return nil
 }
 
-// StartSpanContext is how far around the spans it counts a message's start
-// span is looked for: as far as the message list evaluates the conditions
-// about a whole trace around its window (messageContext). A message whose
-// start span lies further from its other spans than that is counted where
-// the start span is, when that is a span of the slice, and not where the
-// others are.
-const StartSpanContext = messageContext
+// The message rule of a start-span gate, which every reader of a gated
+// integration's messages applies:
+//
+// A span of the slice is part of a message when its trace has a start span
+// (one of the gate's names, on a member) from StartSpanBefore before it to
+// StartSpanAfter after it. A message is in a window, an hour or a minute
+// when one of those spans is, and failed there when one of them failed.
+//
+// The rollups apply it to each span (startSpanJoin), so a unit's gated
+// columns depend on its own spans and the stored start spans alone, never on
+// the range it was rolled with: the worker's ten-minute forward rolls, a
+// day's backfill and a late re-roll write the same rows. Bounded by the roll
+// instead, the last forward roll of an hour saw start spans an hour before
+// it at most, and a message that failed more than an hour after it started
+// was not failed in its card while its list said it was. The reads from
+// spans (DistinctTraceCountsGated, the traffic graph, what MessageCounts
+// leaves to spans) apply it the same way, so rollups and spans agree on
+// every message.
+//
+// The message list (SearchMessages) looks for the start span from
+// StartSpanBefore before each slice of the window it searches to
+// StartSpanAfter after the window, for the trace as a whole. It agrees with
+// the rest on every message whose spans of the slice lie at most
+// StartSpanBefore after its start span (and at most StartSpanAfter before
+// it, for clocks that disagree): any message up to a day long. A longer one
+// may differ in a window that holds only its spans more than a day after
+// its start.
+const (
+	StartSpanBefore = messageReach
+	StartSpanAfter  = messageContext
+)
 
-// startGate is the condition that a span's trace has a start span (one of
-// startSpans, on a member) within StartSpanContext of [from, to): whether the
-// trace is a message of a start-span gate. "0" with no start span. The
-// lookup reads the members' spans of those names alone, which the traces
-// table's order (ServiceName, SpanName, time) finds without a scan.
-func startGate(services, startSpans []string, from, to time.Time) (string, []any) {
+// StartSpanGates returns the time whose spans of the slice a start span at
+// t makes messages: the units to roll again when it comes after they were
+// rolled (rollup's late re-roll), the rule above read from the start span.
+func StartSpanGates(t time.Time) (from, to time.Time) {
+	return t.Add(-StartSpanAfter), t.Add(StartSpanBefore)
+}
+
+// startSpanJoin applies the message rule to spans read from traces over
+// [from, to]: a join that brings each span its trace's start spans, and
+// the condition that the span is part of a message. inner keeps only the
+// spans of traces with a start span near the window (reads that count
+// messages alone); otherwise every span is kept for the condition to mark
+// (the rollups, which count the slice's traces too). join is empty and cond
+// "0" with no start span.
+//
+// The lookup reads the members' spans of the gate's names alone, which the
+// traces table's order (ServiceName, SpanName, time) finds without a scan:
+// a day and an hour of start spans for a forward roll, as many as the
+// integration had messages, whatever the rest of its traffic.
+func startSpanJoin(services, startSpans []string, from, to time.Time, inner bool) (join string, args []any, cond string) {
 	if len(startSpans) == 0 || len(services) == 0 {
-		return "0", nil
+		return "", nil, "0"
 	}
-	args := []any{from.Add(-StartSpanContext), to.Add(StartSpanContext)}
-	args = append(args, anyStrings(services)...)
+	kind := "LEFT"
+	if inner {
+		kind = "INNER"
+	}
+	join = fmt.Sprintf(`
+		    %s JOIN (
+		        SELECT TraceId AS gate_trace, groupArray(Timestamp) AS gate_starts
+		        FROM traces
+		        WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (%s) AND SpanName IN (%s)
+		        GROUP BY TraceId
+		    ) AS gate ON TraceId = gate.gate_trace`, kind, marks(len(services)), marks(len(startSpans)))
+	args = append([]any{from.Add(-StartSpanBefore), to.Add(StartSpanAfter)}, anyStrings(services)...)
 	args = append(args, anyStrings(startSpans)...)
-	return `TraceId IN (SELECT TraceId FROM traces WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (` + marks(len(services)) + `) AND SpanName IN (` + marks(len(startSpans)) + `))`, args
+	cond = fmt.Sprintf("arrayExists(x -> x >= Timestamp - toIntervalSecond(%d) AND x <= Timestamp + toIntervalSecond(%d), gate_starts)",
+		int64(StartSpanBefore/time.Second), int64(StartSpanAfter/time.Second))
+	return join, args, cond
 }
 
 func anyStrings(in []string) []any {
@@ -672,25 +729,38 @@ func messageParts(g rollupGrain, sl IntegrationSlice, startSpans []string, from,
 		args = append(args, sl.Key, sl.Key, plan.def, p.from, p.until)
 	}
 	if plan.live != nil {
-		sliceSQL, sliceArgs := checkSliceClause(sl.Groups, plan.live.From, plan.live.To)
-		gate, gateArgs := startGate(sl.Services, startSpans, plan.live.From, plan.live.To)
-		gateSQL := ""
-		if len(startSpans) > 0 {
-			gateSQL = " AND " + gate
-		}
-		inner = append(inner, fmt.Sprintf(`
+		q, a := liveMessagePart(sl, startSpans, plan.live.From, plan.live.To, true)
+		inner = append(inner, q)
+		args = append(args, a...)
+	}
+	return inner, args, true
+}
+
+// liveMessagePart is the part of a read of a slice's messages that comes
+// from spans, over [from, to) or, with through, [from, to]: in the columns
+// of messageParts, through the same message rule (startSpanJoin).
+func liveMessagePart(sl IntegrationSlice, startSpans []string, from, to time.Time, through bool) (string, []any) {
+	sliceSQL, sliceArgs := checkSliceClause(sl.Groups, from, to)
+	join, args, cond := startSpanJoin(sl.Services, startSpans, from, to, true)
+	gateSQL := ""
+	if join != "" {
+		gateSQL = " AND " + cond
+	}
+	end := "<"
+	if through {
+		end = "<="
+	}
+	args = append([]any{sl.Key}, args...)
+	args = append(args, from, to)
+	args = append(args, anyStrings(sl.Services)...)
+	args = append(args, sliceArgs...)
+	return fmt.Sprintf(`
 		    SELECT toString(?) AS k, toStartOfHour(Timestamp) AS h, uniqState(TraceId) AS t,
 		           uniqStateIf(TraceId, StatusCode = 'Error') AS e,
 		           quantileTDigestState(0.95)(DurationNs) AS d, toUInt64(count()) AS n
-		    FROM traces
-		    WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (%s)%s%s
-		    GROUP BY h`, marks(len(sl.Services)), sliceSQL, gateSQL))
-		args = append(args, sl.Key, plan.live.From, plan.live.To)
-		args = append(args, anyStrings(sl.Services)...)
-		args = append(args, sliceArgs...)
-		args = append(args, gateArgs...)
-	}
-	return inner, args, true
+		    FROM traces%s
+		    WHERE Timestamp >= ? AND Timestamp %s ? AND ServiceName IN (%s)%s%s
+		    GROUP BY h`, join, end, marks(len(sl.Services)), sliceSQL, gateSQL), args
 }
 
 // mergeRollupRows runs the parts of a rollup read (each a SELECT of k, h,

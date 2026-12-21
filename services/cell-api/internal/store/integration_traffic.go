@@ -19,7 +19,7 @@ import (
 // MessageCounts. A message counts in every bucket it has spans of the slice
 // in, as the sparkline does, so one that runs across a boundary is in both,
 // and a failure is in the bucket it happened in. With a gate only the
-// messages with a start span near them count (startGate).
+// spans that are part of a message count (StartSpanBefore).
 //
 // The answer is shared like the sparkline's, for sharedReadTTL of the
 // window, and comes from the rollups where they cover it.
@@ -64,19 +64,19 @@ func (s *Store) integrationTraffic(ctx context.Context, sl IntegrationSlice, sta
 			return grid.Zero(), nil
 		}
 	}
+	join, args, cond := startSpanJoin(sl.Services, startSpans, from, to, true)
+	args = append(args, from, to)
+	args = append(args, anyStrings(sl.Services)...)
 	sliceSQL, sliceArgs := checkSliceClause(sl.Groups, from, to)
-	args := append([]any{from, to}, anyStrings(sl.Services)...)
 	args = append(args, sliceArgs...)
-	if len(startSpans) > 0 {
-		gate, gateArgs := startGate(sl.Services, startSpans, from, to)
-		sliceSQL += " AND " + gate
-		args = append(args, gateArgs...)
+	if join != "" {
+		sliceSQL += " AND " + cond
 	}
 	return s.readTraffic(ctx, grid, `
 		SELECT `+trafficBucket(grid, "Timestamp")+` AS b,
 		       toUInt64(uniqExact(TraceId)) AS messages,
 		       toUInt64(uniqExactIf(TraceId, StatusCode = 'Error')) AS failed
-		FROM traces
+		FROM traces`+join+`
 		WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (`+marks(len(sl.Services))+`)`+sliceSQL+`
 		GROUP BY b`, args)
 }

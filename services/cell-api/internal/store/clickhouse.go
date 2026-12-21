@@ -832,11 +832,10 @@ func (s *Store) CountTracesMatchingAttrs(ctx context.Context, serviceNames []str
 // gate and in the message list: another flow's failure on a shared service
 // is not this integration's.
 //
-// The start span is looked for on the members within StartSpanContext of the
-// window (startGate), as the rollups look for it around the hours and
-// minutes they count (MessageCounts) and the message list around its
-// window: a message whose spans of the slice are in the window is the
-// integration's when it started just before it, whichever of them reads it.
+// Which spans of the slice are part of a message is the rule every reader
+// of the gate applies (StartSpanBefore): a start span from a day before the
+// span to an hour after it, so the rollups, which apply it per hour and
+// minute, read the same messages as this read of the window.
 func (s *Store) DistinctTraceCountsGated(ctx context.Context, serviceNames, startSpans []string, from, to time.Time, attrGroups [][]LogAttrFilter) (total uint64, errored uint64, err error) {
 	if len(serviceNames) == 0 {
 		return 0, 0, nil
@@ -844,19 +843,19 @@ func (s *Store) DistinctTraceCountsGated(ctx context.Context, serviceNames, star
 	if len(startSpans) == 0 {
 		return s.DistinctTraceCounts(ctx, serviceNames, from, to, attrGroups)
 	}
-	args := append([]any{from, to}, anyStrings(serviceNames)...)
+	join, args, cond := startSpanJoin(serviceNames, startSpans, from, to, true)
+	args = append(args, from, to)
+	args = append(args, anyStrings(serviceNames)...)
 	sliceSQL, sliceArgs := checkSliceClause(attrGroups, from, to)
 	args = append(args, sliceArgs...)
-	gate, gateArgs := startGate(serviceNames, startSpans, from, to)
-	args = append(args, gateArgs...)
 	q := `
 		SELECT
 			toUInt64(uniqExact(TraceId)) AS total,
 			toUInt64(uniqExactIf(TraceId, StatusCode = 'Error')) AS errored
-		FROM traces
+		FROM traces` + join + `
 		WHERE Timestamp >= ? AND Timestamp <= ?
 		  AND ServiceName IN (` + marks(len(serviceNames)) + `)` + sliceSQL + `
-		  AND ` + gate
+		  AND ` + cond
 	if err := s.conn.QueryRow(ctx, q, args...).Scan(&total, &errored); err != nil {
 		return 0, 0, fmt.Errorf("gated distinct trace counts: %w", err)
 	}

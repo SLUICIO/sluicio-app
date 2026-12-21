@@ -174,7 +174,9 @@ func TestTraceConditionsFollowTheSlice(t *testing.T) {
 }
 
 // An integration that names a start span lists only what it counts, and
-// looks for it in its members whatever services the reader filtered on.
+// looks for it in its members whatever services the reader filtered on,
+// from a day before the slice to an hour after the window, as the counts
+// do (StartSpanBefore).
 func TestStartSpanGate(t *testing.T) {
 	p := baseParams()
 	p.ServiceFilter = []string{"billing"}
@@ -183,7 +185,7 @@ func TestStartSpanGate(t *testing.T) {
 	if !strings.Contains(sql, "TraceId IN (SELECT TraceId FROM traces WHERE Timestamp >= ? AND Timestamp <= ? AND ServiceName IN (?,?) AND SpanName IN (?))") {
 		t.Errorf("no gate:\n%s", sql)
 	}
-	wantBinds(t, sql, args, []any{p.From, p.To, "billing", p.From, p.To, "orders", "billing", "receive"})
+	wantBinds(t, sql, args, []any{p.From, p.To, "billing", p.From.Add(-StartSpanBefore), p.To.Add(StartSpanAfter), "orders", "billing", "receive"})
 }
 
 // Promoted columns are computed over the whole trace in the summary pass,

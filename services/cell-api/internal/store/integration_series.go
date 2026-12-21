@@ -456,17 +456,16 @@ func (s *Store) DistinctTraceCountsGatedShared(ctx context.Context, sl Integrati
 
 // MessageCounts returns a slice's messages over [from, to] and how many of
 // them failed. With start spans (the gate of its trace-completion rules)
-// those are its traces with a start span near them (startGate,
-// DistinctTraceCountsGated), without every trace of the slice
-// (DistinctTraceCounts). From the rollups where they cover the window, as
-// the cards read an ungated integration's numbers, and from spans where
-// they do not.
+// those are its traces with spans of the slice that a start span makes
+// messages (StartSpanBefore, DistinctTraceCountsGated), without every trace
+// of the slice (DistinctTraceCounts). From the rollups where they cover the
+// window, as the cards read an ungated integration's numbers, and from
+// spans where they do not. A check reads MessageCountsExact.
 //
 // The gated count read the window's spans and grouped them by trace on
 // every read: on a cell at a million spans a day 6.8 GiB and 12-15 s a
-// week, for each gated integration on the dashboard, its page, its graph
-// and each tick of its low-traffic check. From the rollups it is one
-// integration's hourly rows.
+// week, for each gated integration on the dashboard, its page and its
+// graph. From the rollups it is one integration's hourly rows.
 func (s *Store) MessageCounts(ctx context.Context, sl IntegrationSlice, startSpans []string, from, to time.Time) (total, errored uint64, err error) {
 	if len(sl.Services) == 0 {
 		return 0, 0, nil
@@ -483,4 +482,114 @@ func (s *Store) MessageCounts(ctx context.Context, sl IntegrationSlice, startSpa
 		}
 	}
 	return s.DistinctTraceCountsGated(ctx, sl.Services, startSpans, from, to, sl.Groups)
+}
+
+// MessageCountsExact is MessageCounts for a check that compares the count
+// with a threshold (a low-traffic check): over exactly [from, to). The cards
+// may start a window at its hour and leave the minutes a slow tick has not
+// rolled, which moves a number on a screen a little; a check asking for
+// "fewer than X" would err toward not firing by the same amount. So the
+// units the rollups cover inside the window are read from them
+// (exactMessagePlan) and the head and tail they leave from spans, through
+// the same message rule (liveMessagePart).
+//
+// The covered middle is merged with uniq, which is exact to 65536 traces in
+// the window and within a few percent past that, as the cards and the
+// ungated sparkline read it; reading it exactly would mean every span of
+// the window again, which is what the rollups are there to spare.
+func (s *Store) MessageCountsExact(ctx context.Context, sl IntegrationSlice, startSpans []string, from, to time.Time) (total, errored uint64, err error) {
+	if len(sl.Services) == 0 || !to.After(from) {
+		return 0, 0, nil
+	}
+	def := GatedRollupDefinition(sl.Services, withoutEnvironment(sl.Groups), startSpans)
+	hours, _ := coverageFor(hourGrain.coverage, sl.Key)
+	minutes, _ := coverageFor(minuteGrain.coverage, sl.Key)
+	parts, gaps := exactMessagePlan(def, hours, minutes, from, to)
+	if len(parts) == 0 {
+		return s.DistinctTraceCountsGated(ctx, sl.Services, startSpans, from, to, sl.Groups)
+	}
+	cols := "Traces AS t, ErrorTraces AS e"
+	if len(startSpans) > 0 {
+		cols = "GatedTraces AS t, GatedErrorTraces AS e"
+	}
+	var inner []string
+	var args []any
+	for _, p := range parts {
+		inner = append(inner, fmt.Sprintf(`
+		    SELECT toString(?) AS k, toStartOfHour(%[1]s) AS h, %[3]s, Durations AS d, Spans AS n
+		    FROM %[2]s FINAL
+		    WHERE IntegrationId = ? AND Definition = ? AND %[1]s >= ? AND %[1]s < ?`, p.grain.column, p.grain.table, cols))
+		args = append(args, sl.Key, sl.Key, p.def, p.from, p.until)
+	}
+	for _, g := range gaps {
+		q, a := liveMessagePart(sl, startSpans, g.From, g.To, false)
+		inner = append(inner, q)
+		args = append(args, a...)
+	}
+	if err := s.conn.QueryRow(ctx, `
+		SELECT toUInt64(uniqMerge(t)), toUInt64(uniqMerge(e))
+		FROM (`+strings.Join(inner, "\n\t\t    UNION ALL")+`
+		)`, args...).Scan(&total, &errored); err != nil {
+		return 0, 0, fmt.Errorf("exact message counts: %w", err)
+	}
+	return total, errored, nil
+}
+
+// exactPart is a range of whole units of one rollup table, read under the
+// definition its rows were written for.
+type exactPart struct {
+	grain       rollupGrain
+	def         string
+	from, until time.Time
+}
+
+// exactMessagePlan splits [from, to) into the whole hours, then the whole
+// minutes, that a slice's rollups cover under definition def, and the gaps
+// they leave (a window's head older than the minute rollups' day, the part
+// of a minute at either end, the minutes a slow tick has not rolled yet),
+// which are read from spans.
+func exactMessagePlan(def string, hours, minutes RollupCoverage, from, to time.Time) (parts []exactPart, gaps []timeRange) {
+	from, to = from.UTC(), to.UTC()
+	rest := []timeRange{{from, to}}
+	if start, end, ok := wholeUnits(def, hours, time.Hour, from, to); ok {
+		parts = append(parts, exactPart{hourGrain, hours.Definition, start, end})
+		rest = []timeRange{{from, start}, {end, to}}
+	}
+	for _, r := range rest {
+		if !r.To.After(r.From) {
+			continue
+		}
+		start, end, ok := wholeUnits(def, minutes, time.Minute, r.From, r.To)
+		if !ok {
+			gaps = append(gaps, r)
+			continue
+		}
+		parts = append(parts, exactPart{minuteGrain, minutes.Definition, start, end})
+		if start.After(r.From) {
+			gaps = append(gaps, timeRange{r.From, start})
+		}
+		if r.To.After(end) {
+			gaps = append(gaps, timeRange{end, r.To})
+		}
+	}
+	return parts, gaps
+}
+
+// wholeUnits returns the whole units of size unit inside [from, to) that a
+// coverage of definition def holds, if any.
+func wholeUnits(def string, cov RollupCoverage, unit time.Duration, from, to time.Time) (start, end time.Time, ok bool) {
+	if !holdsSlice(cov.Definition, def) {
+		return time.Time{}, time.Time{}, false
+	}
+	if cov.From.After(from) {
+		from = cov.From
+	}
+	if cov.Until.Before(to) {
+		to = cov.Until
+	}
+	start, end = from.Truncate(unit), to.Truncate(unit)
+	if start.Before(from) {
+		start = start.Add(unit)
+	}
+	return start, end, end.After(start)
 }

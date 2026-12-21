@@ -534,14 +534,14 @@ func (s *Store) RuleMatchForIntegration(ctx context.Context, integrationID uuid.
 	return mode, nil
 }
 
-// MatchersForIntegration returns all matchers for the given integration.
+// MatchersForIntegration returns all matchers for the given integration,
+// in the order AllMatchersWithIntegration gives them (matcherOrder).
 func (s *Store) MatchersForIntegration(ctx context.Context, integrationID uuid.UUID) ([]Matcher, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, integration_id, attribute, operator, value, match_group, include_descendants, member, created_at
 		FROM integration_matchers
 		WHERE integration_id = $1
-		ORDER BY match_group, created_at
-	`, integrationID)
+		ORDER BY `+matcherOrder("integration_matchers"), integrationID)
 	if err != nil {
 		return nil, fmt.Errorf("matchers for integration: %w", err)
 	}
@@ -558,6 +558,18 @@ func (s *Store) MatchersForIntegration(ctx context.Context, integrationID uuid.U
 	return out, rows.Err()
 }
 
+// matcherOrder is the order an integration's matchers are read in, by every
+// reader: the rollup definition hashes its conditions in that order
+// (store.RollupDefinition), and the rollup worker reads them through
+// AllMatchersWithIntegration while the pages and the alert engine read them
+// through MatchersForIntegration. Read in two orders, the two hashes
+// differed and the pages read spans instead of the rows built for them.
+// The id breaks the ties of matchers saved in one transaction, which share
+// created_at.
+func matcherOrder(table string) string {
+	return table + ".match_group, " + table + ".created_at, " + table + ".id"
+}
+
 // AllMatchersWithIntegration returns every matcher in the org joined
 // with its integration. Used by the resolver to classify services.
 type MatcherWithIntegration struct {
@@ -566,7 +578,7 @@ type MatcherWithIntegration struct {
 }
 
 func (s *Store) AllMatchersWithIntegration(ctx context.Context, orgID uuid.UUID) ([]MatcherWithIntegration, error) {
-	const q = `
+	q := `
 		SELECT
 			m.id, m.integration_id, m.attribute, m.operator, m.value, m.match_group, m.include_descendants, m.member, m.created_at,
 			i.id, i.organization_id, i.slug, i.name, COALESCE(i.description, ''), i.rule_match,
@@ -574,7 +586,7 @@ func (s *Store) AllMatchersWithIntegration(ctx context.Context, orgID uuid.UUID)
 		FROM integration_matchers m
 		JOIN integrations i ON i.id = m.integration_id
 		WHERE i.organization_id = $1
-	`
+		ORDER BY m.integration_id, ` + matcherOrder("m")
 	rows, err := s.pool.Query(ctx, q, orgID)
 	if err != nil {
 		return nil, fmt.Errorf("all matchers: %w", err)
