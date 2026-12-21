@@ -3,8 +3,23 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.260 — 2026-12-21
+
+- test(integrations): wait for the service's line before measuring it (160efff)
+- fix(alerting): a low-traffic check counts its messages over exactly its window (da9f58d)
+- fix(rollup): a gated message is counted the same however its hour was rolled (d3ae9c3)
+- fix(integrations): the rollup worker reads an integration's conditions in the pages' order (03cbfd1)
+- test(store): the PREWHERE reads under the organization and environment filter (13d4012)
+- perf(environments): read an integration's logs and metrics only where its messages are not (d6c15b1)
+- perf(integrations): the error breakdown in one read of the failing traces (ff3a852)
+- perf(messages): the Messages tab stops reading a week of spans for names (b270da1)
+- feat(integrations): an integration's attribute keys are read from days kept in Postgres (82a1c83)
+- perf(alerting): a low-traffic check counts an integration's messages from its rollups (5086da4)
+- perf(rollup): a gated integration's message count comes from its rollups (9cd3519)
+
 ## v0.11.259 — 2026-12-20
 
+- release v0.11.259 - refresh internal changelog (e56470e)
 - fix(alerting): a low-traffic check counts the integration's messages (5920cb8)
 - fix(integrations): a card follows late telemetry as soon as it is counted (3e9b44f)
 - test(schemas): pick the step in the message's own panel (1ba4e89)
