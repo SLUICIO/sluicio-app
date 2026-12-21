@@ -95,6 +95,7 @@ test("the Traffic tile opens the messages over time", async ({ page, request }) 
     // under the pointer, as the dashboard's lines do. Its five-minute
     // buckets may split the groups, so the parts are added up.
     const line = page.locator("aside .sparkline");
+    await expect(line).toBeVisible();
     const area = (await line.boundingBox())!;
     const seen = new Map<string, number>();
     for (let x = 1; x < area.width; x += area.width / 40) {
