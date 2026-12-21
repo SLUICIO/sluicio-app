@@ -459,7 +459,7 @@ export default function TraceDetail() {
             const first = scopedFirings.find(
               (f) => f.state === "firing" && !f.handled_at,
             );
-            return first?.summary ? <> — {first.summary}</> : null;
+            return first?.summary ? <>: {first.summary}</> : null;
           })()}
         </div>
       )}
@@ -477,7 +477,7 @@ export default function TraceDetail() {
             .join(", ")}
           {(() => {
             const first = resolvedScopedFirings[0];
-            return first?.summary ? <> — {first.summary}</> : null;
+            return first?.summary ? <>: {first.summary}</> : null;
           })()}
         </div>
       )}
