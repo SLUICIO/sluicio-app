@@ -3,8 +3,15 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.261 — 2026-12-21
+
+- feat(frontend): show that the page is reading a newly chosen time window (9c7940b)
+- fix(traces): a colon, not an em dash, before the firing summary in the SLA banners (12e74ba)
+- fix(traces): a link into the same trace is not a hand-off (ec5525d)
+
 ## v0.11.260 — 2026-12-21
 
+- release v0.11.260 - refresh internal changelog (332e4e3)
 - test(integrations): wait for the service's line before measuring it (160efff)
 - fix(alerting): a low-traffic check counts its messages over exactly its window (da9f58d)
 - fix(rollup): a gated message is counted the same however its hour was rolled (d3ae9c3)
