@@ -37,6 +37,7 @@ import { LogoMark } from "./brand/Logo";
 import EnvironmentMenu from "./EnvironmentMenu";
 import EnvironmentScope from "./EnvironmentScope";
 import TimeWindowPicker from "./TimeWindowPicker";
+import { useWindowLoading } from "../lib/windowLoading";
 import DigestBell from "./DigestBell";
 import { AnnouncementsBanner } from "./AnnouncementsBanner";
 import { MFAEnrollmentBanner } from "./MFAEnrollmentBanner";
@@ -178,13 +179,13 @@ export default function AppShell() {
               <div className="flex min-h-0 flex-1">
                 {!navHidden && <SideNav />}
                 <main className="flex min-w-0 flex-1 flex-col overflow-auto">
-                  <div className="flex-1 px-8 py-6">
+                  <WindowReading>
                     <AnnouncementsBanner />
                     <MFAEnrollmentBanner />
                     <DeploymentLimitsBanner />
                     <IntegrationLimitBanner />
                     <Page />
-                  </div>
+                  </WindowReading>
                 </main>
               </div>
             </div>
@@ -207,11 +208,23 @@ function Page() {
   );
 }
 
+/** The page, faded while it reads the time window just chosen, so the old
+ *  window's numbers do not pass for the new one's. Its own component so
+ *  that only this wrapper re-renders when the reading starts and ends. */
+function WindowReading({ children }: { children: ReactNode }) {
+  const reading = useWindowLoading();
+  return (
+    <div className={"flex-1 px-8 py-6" + (reading ? " window-reading" : "")} aria-busy={reading}>
+      {children}
+    </div>
+  );
+}
+
 // ── Top bar ────────────────────────────────────────────────────────
 function TopBar({ navHidden, onToggleNav }: { navHidden: boolean; onToggleNav: () => void }) {
   return (
     <header
-      className="flex h-12 shrink-0 items-center gap-3 border-b border-border bg-surface-2 px-4"
+      className="relative flex h-12 shrink-0 items-center gap-3 border-b border-border bg-surface-2 px-4"
       // Thin brand-blue accent across the very top of the app chrome.
       style={{ borderTop: "2px solid var(--primary)" }}
     >
@@ -243,8 +256,17 @@ function TopBar({ navHidden, onToggleNav }: { navHidden: boolean; onToggleNav: (
       <TimeWindowPicker />
       <DigestBell />
       <UserMenu />
+      <WindowReadingBar />
     </header>
   );
+}
+
+/** A running line along the bottom of the top bar while the page reads
+ *  the time window just chosen. */
+function WindowReadingBar() {
+  const reading = useWindowLoading();
+  if (!reading) return null;
+  return <span className="window-reading-bar" aria-hidden />;
 }
 
 function Brand() {

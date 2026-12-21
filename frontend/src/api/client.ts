@@ -186,6 +186,7 @@ import type {
 } from "./types";
 import { getActiveOrgSlug } from "../lib/activeOrg";
 import { envToParam, getActiveEnvironments, followsEnvironment } from "../lib/activeEnvironment";
+import { windowLoading } from "../lib/windowLoading";
 
 /** An API error: the HTTP status and the parsed body of the answer. */
 export type ApiError = Error & { status?: number; body?: unknown };
@@ -202,6 +203,18 @@ async function request<T>(
   path: string,
   init: RequestInit = {}
 ): Promise<T> {
+  // Reads are reported so the top bar can say the page is still reading
+  // the time window just chosen (lib/windowLoading).
+  if ((init.method ?? "GET") !== "GET") return send<T>(path, init);
+  const done = windowLoading.begin();
+  try {
+    return await send<T>(path, init);
+  } finally {
+    done();
+  }
+}
+
+async function send<T>(path: string, init: RequestInit): Promise<T> {
   // Multi-org users pin their active org client-side; the cell-api
   // resolves scope per request from this header (membership-checked
   // server-side). Absent header = first membership.

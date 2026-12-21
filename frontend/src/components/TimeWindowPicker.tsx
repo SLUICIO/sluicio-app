@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: FSL-1.1-Apache-2.0
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { isAbsolute, useTimeWindow } from "../lib/useTimeWindow";
+import { useWindowLoading, windowLoading } from "../lib/windowLoading";
 
 interface Preset {
   value: string;
@@ -24,6 +25,7 @@ const PRESETS: Preset[] = [
 export default function TimeWindowPicker() {
   const [value, setValue] = useTimeWindow();
   const [open, setOpen] = useState(false);
+  const reading = useWindowLoading();
   const ref = useRef<HTMLDivElement>(null);
 
   // Close the popover when clicking outside or pressing Escape.
@@ -48,6 +50,7 @@ export default function TimeWindowPicker() {
   const display = useMemo(() => labelFor(value), [value]);
 
   const pick = (next: string) => {
+    if (next !== value) windowLoading.markChange();
     setValue(next);
     setOpen(false);
   };
@@ -60,9 +63,16 @@ export default function TimeWindowPicker() {
         className="inline-flex items-center gap-2 rounded-md border border-border bg-surface-2 px-3 py-1.5 text-sm text-foreground hover:bg-surface-3"
         aria-haspopup="dialog"
         aria-expanded={open}
+        aria-busy={reading}
+        title={reading ? `Reading ${display.toLowerCase()}` : undefined}
       >
-        <ClockIcon />
+        {reading ? <span className="window-spinner" aria-hidden /> : <ClockIcon />}
         <span>{display}</span>
+        {reading && (
+          <span className="text-xs text-muted" role="status">
+            Loading…
+          </span>
+        )}
         <CaretIcon />
       </button>
       {open && (
