@@ -234,12 +234,20 @@ func buildMessageCandidatesSQL(p MessagesSearchParams, low time.Time, end Messag
 		args = append(args, p.ExcludeArgs...)
 	}
 
-	// The start span is looked for a day around the slice: it is usually
-	// the message's first, but the rows may ask for a later one.
+	// The start span is looked for from a day before the slice, also
+	// before the window, to an hour after the window (StartSpanBefore, the
+	// rule the counts apply): a message that started before the window is
+	// listed where the card counts it. Within the window it may lie up to a
+	// day after the slice, for rows that ask for a later span than the
+	// first.
 	if len(p.StartSpans) > 0 {
 		start := p
 		start.ServiceFilter = p.StartServices
-		scope, scopeArgs := start.scope(p.clip(low.Add(-messageReach)), p.clip(high.Add(messageReach)))
+		until := high.Add(messageReach)
+		if last := p.To.Add(StartSpanAfter); until.After(last) {
+			until = last
+		}
+		scope, scopeArgs := start.scope(low.Add(-StartSpanBefore), until)
 		where += " AND TraceId IN (SELECT TraceId FROM traces WHERE " + scope + " AND SpanName IN (" + marks(len(p.StartSpans)) + "))"
 		args = append(args, scopeArgs...)
 		args = append(args, anyStrings(p.StartSpans)...)

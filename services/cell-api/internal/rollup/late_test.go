@@ -4,6 +4,7 @@ package rollup
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -156,13 +157,20 @@ func TestLateSpansAroundAGate(t *testing.T) {
 	if err := w.Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	// 9:10 late: the minutes 8:10 to 10:10, in steps of two hours at most,
-	// and the hours 8 to 10.
-	from, to := late.Add(-store.StartSpanContext), late.Add(store.StartSpanContext+time.Minute)
-	if len(r.minutes) != 2 || r.minutes[0].from != from || r.minutes[0].to != from.Add(minuteBackfillStep) || r.minutes[1] != (roll{from.Add(minuteBackfillStep), to}) {
-		t.Errorf("minutes rolled again: %v, want %s to %s", r.minutes, from, to)
+	// 10:10 late: the minutes from 9:10 on, up to the newest rolled (a
+	// day after it is later than that), in steps of two hours at most, and
+	// the hours from 9 up to the newest closed one.
+	from := late.Add(-store.StartSpanAfter)
+	want := []roll{
+		{from, from.Add(minuteBackfillStep)},
+		{from.Add(minuteBackfillStep), from.Add(2 * minuteBackfillStep)},
+		{from.Add(2 * minuteBackfillStep), from.Add(3 * minuteBackfillStep)},
+		{from.Add(3 * minuteBackfillStep), now},
 	}
-	if len(r.rolls) != 1 || r.rolls[0] != (roll{late.Truncate(time.Hour).Add(-time.Hour), late.Truncate(time.Hour).Add(2 * time.Hour)}) {
+	if !slices.Equal(r.minutes, want) {
+		t.Errorf("minutes rolled again: %v, want %v", r.minutes, want)
+	}
+	if len(r.rolls) != 1 || r.rolls[0] != (roll{from.Truncate(time.Hour), hour}) {
 		t.Errorf("hours rolled again: %v", r.rolls)
 	}
 }

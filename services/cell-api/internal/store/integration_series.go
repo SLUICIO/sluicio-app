@@ -456,17 +456,16 @@ func (s *Store) DistinctTraceCountsGatedShared(ctx context.Context, sl Integrati
 
 // MessageCounts returns a slice's messages over [from, to] and how many of
 // them failed. With start spans (the gate of its trace-completion rules)
-// those are its traces with a start span near them (startGate,
-// DistinctTraceCountsGated), without every trace of the slice
-// (DistinctTraceCounts). From the rollups where they cover the window, as
-// the cards read an ungated integration's numbers, and from spans where
-// they do not.
+// those are its traces with spans of the slice that a start span makes
+// messages (StartSpanBefore, DistinctTraceCountsGated), without every trace
+// of the slice (DistinctTraceCounts). From the rollups where they cover the
+// window, as the cards read an ungated integration's numbers, and from
+// spans where they do not.
 //
 // The gated count read the window's spans and grouped them by trace on
 // every read: on a cell at a million spans a day 6.8 GiB and 12-15 s a
-// week, for each gated integration on the dashboard, its page, its graph
-// and each tick of its low-traffic check. From the rollups it is one
-// integration's hourly rows.
+// week, for each gated integration on the dashboard, its page and its
+// graph. From the rollups it is one integration's hourly rows.
 func (s *Store) MessageCounts(ctx context.Context, sl IntegrationSlice, startSpans []string, from, to time.Time) (total, errored uint64, err error) {
 	if len(sl.Services) == 0 {
 		return 0, 0, nil

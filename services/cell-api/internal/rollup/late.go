@@ -50,16 +50,28 @@ type lateKey struct {
 
 type lateDue struct{ hours, minutes map[time.Time]bool }
 
-// around queues the minutes and hours within store.StartSpanContext of a
-// late minute too, for an integration with a start-span gate: its spans of
-// the slice are counted as messages when a start span lies that close, and
-// those rolled before a late start span came (a job's root span, exported
-// when the job ends) are rolled again to count it.
+// around queues, for an integration with a start-span gate, the minutes
+// and hours a start span at minute makes messages of (store.StartSpanGates:
+// from an hour before it to a day after). Its rows count a span of the
+// slice as a message when a start span lies that close, so those rolled
+// before a late start span came (a job's root span, exported when the job
+// ends, hours after its children) are rolled again to count it.
+//
+// The record of late spans does not say which spans came late, so a late
+// span of any name queues them. What it costs is bounded by how late the
+// span came and not by the day: units after the newest one rolled are
+// dropped (lateRanges) and counted by the forward rolls, so a span ten
+// minutes late rolls about seventy minutes and two hours again, and one a
+// day late at most a day of hours (one backfill step) and the minutes of
+// the last day (twelve). Once per late minute and service, within half the
+// tick's budget like every late roll.
 func (d *lateDue) around(minute time.Time) {
-	for t := minute.Add(-store.StartSpanContext); !t.After(minute.Add(store.StartSpanContext)); t = t.Add(time.Minute) {
+	from, to := store.StartSpanGates(minute)
+	to = to.Add(time.Minute)
+	for t := from; t.Before(to); t = t.Add(time.Minute) {
 		d.minutes[t] = true
 	}
-	for t := minute.Add(-store.StartSpanContext).Truncate(time.Hour); !t.After(minute.Add(store.StartSpanContext)); t = t.Add(time.Hour) {
+	for t := from.Truncate(time.Hour); t.Before(to); t = t.Add(time.Hour) {
 		d.hours[t] = true
 	}
 }
