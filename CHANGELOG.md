@@ -3,8 +3,14 @@
 _Generated from git history by `scripts/changelog.sh` — do not edit by hand._
 _Internal: not shown anywhere in the Sluicio product._
 
+## v0.11.262 — 2026-12-27
+
+- perf(clickhouse): cap the mark caches at an eighth of the server's memory each (3dcb12f)
+- fix(rollup): roll a day that meets the time limit an hour at a time, and let a heavy forward roll wait (683034c)
+
 ## v0.11.261 — 2026-12-21
 
+- release v0.11.261 - refresh internal changelog (d95fe26)
 - feat(frontend): show that the page is reading a newly chosen time window (9c7940b)
 - fix(traces): a colon, not an em dash, before the firing summary in the SLA banners (12e74ba)
 - fix(traces): a link into the same trace is not a hand-off (ec5525d)
