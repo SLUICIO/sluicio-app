@@ -54,6 +54,7 @@ services:
             <query_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl><flush_interval_milliseconds>2000</flush_interval_milliseconds></query_log>
             <part_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl></part_log>
             <error_log><ttl>event_date + INTERVAL 7 DAY DELETE</ttl></error_log>
+            <cache_size_to_ram_max_ratio>${LOAD_CH_CACHE_RATIO:-0.125}</cache_size_to_ram_max_ratio>
         </clickhouse>
     ports:
       - "${LOAD_CH_HTTP_PORT:-18123}:8123"

@@ -16,3 +16,9 @@ On the smallest box Sluicio supports (2 CPU, 3 GB) ClickHouse refused inserts wi
 - `vertical_merge_algorithm_min_rows_to_activate` 1 (default 131,072) merges a table with 11 or more columns outside its sort key (traces and metrics) column by column whatever the size of the merge, as ClickHouse already does for large merges, so a merge holds one column's buffers at a time instead of all of them: about 100 MiB instead of 280 MiB. The small merges that follow a burst are the ones that ran horizontally before; they take no longer this way.
 
 Both cost a little and help on any size of box, so they are not tied to the box's memory. They change nothing on disk that a later version needs to read differently, and they apply to existing tables when ClickHouse restarts.
+
+## Cache memory
+
+ClickHouse remembers where data lies in its files (marks) in two caches, one for columns and one for skip indexes. By default each may grow to half the server's memory, and they fill as the stored telemetry and what people read of it grow, so memory rises for weeks at a steady intake. Together they may then take all of it: ClickHouse does not empty them to make room for a query, it refuses the query. On a 2 GiB ClickHouse with 37 million rows they were 60% of its allocated memory five days after a restart.
+
+`cache_size_to_ram_max_ratio` 0.125 lets each cache take an eighth of the server's memory instead (the container's limit where it has one): 256 MiB each at 2 GiB, 512 MiB at 4 GiB. It only lowers ClickHouse's own maximum of 5 GiB each. A mark that is no longer in the cache is read from disk again.
