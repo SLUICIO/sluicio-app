@@ -3,26 +3,80 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/proto"
 )
 
-// A roll refused for the per-query memory ceiling is told apart from any
-// other failure, also when wrapped, so only that one is retried by hour.
-func TestIsMemoryLimit(t *testing.T) {
-	limit := &proto.Exception{Code: 241, Name: "DB::Exception", Message: "Memory limit (for query) exceeded"}
-	if !isMemoryLimit(limit) || !isMemoryLimit(fmt.Errorf("roll up x (Hour): %w", limit)) {
-		t.Error("a memory limit refusal was not recognised")
-	}
-	for _, err := range []error{nil, errors.New("Memory limit (for query) exceeded"), &proto.Exception{Code: 159, Message: "timeout"}} {
-		if isMemoryLimit(err) {
-			t.Errorf("%v taken for a memory limit refusal", err)
+// A roll stopped for its memory or its time is told apart from any other
+// failure, also when wrapped, so only that one is retried by hour.
+func TestQueryTooHeavy(t *testing.T) {
+	for _, code := range []int32{241, 159} {
+		ex := &proto.Exception{Code: code, Name: "DB::Exception"}
+		if !QueryTooHeavy(ex) || !QueryTooHeavy(fmt.Errorf("roll up x (Hour): %w", ex)) {
+			t.Errorf("code %d was not recognised", code)
 		}
+	}
+	for _, err := range []error{nil, errors.New("Memory limit (for query) exceeded"), &proto.Exception{Code: 60, Message: "unknown table"}} {
+		if QueryTooHeavy(err) {
+			t.Errorf("%v taken for a query that is too heavy", err)
+		}
+	}
+}
+
+// heavyConn stops every roll longer than an hour with code, and records
+// the ranges asked for.
+type heavyConn struct {
+	driver.Conn
+	code  int32
+	asked []time.Duration
+}
+
+func (c *heavyConn) Exec(_ context.Context, _ string, args ...any) error {
+	// With no conditions and no start spans the range follows the
+	// organization, the integration and the definition.
+	d := args[4].(time.Time).Sub(args[3].(time.Time))
+	c.asked = append(c.asked, d)
+	if d > time.Hour {
+		return &proto.Exception{Code: c.code}
+	}
+	return nil
+}
+
+// A day that takes more than one query may (memory or time) is rolled an
+// hour per statement, and the integration's next day at once so: each day
+// asked for whole first would cost another refusal. Any other failure is
+// returned as it is.
+func TestRollTooHeavyGoesByHour(t *testing.T) {
+	day := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	roll := func(s *Store, id string, from time.Time) error {
+		return s.RollUpHours(context.Background(), "org", id, "def", []string{"orders"}, nil, nil, from, from.Add(24*time.Hour))
+	}
+	for _, code := range []int32{241, 159} {
+		c := &heavyConn{code: code}
+		s := New(c)
+		if err := roll(s, "a", day); err != nil {
+			t.Fatalf("code %d: %v", code, err)
+		}
+		if len(c.asked) != 25 {
+			t.Fatalf("code %d: %d statements for the first day, want the day and its 24 hours", code, len(c.asked))
+		}
+		if err := roll(s, "a", day.Add(-24*time.Hour)); err != nil || len(c.asked) != 49 {
+			t.Fatalf("code %d: %d statements after the second day, want 24 more (%v)", code, len(c.asked), err)
+		}
+		if err := roll(s, "b", day); err != nil || c.asked[49] != 24*time.Hour {
+			t.Fatalf("code %d: another integration did not start with the whole day (%v)", code, err)
+		}
+	}
+	c := &heavyConn{code: 60}
+	if err := roll(New(c), "a", day); err == nil || len(c.asked) != 1 {
+		t.Fatalf("another failure: %v after %d statements, want it returned after one", err, len(c.asked))
 	}
 }
 

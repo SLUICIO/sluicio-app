@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
@@ -37,6 +38,9 @@ type Store struct {
 	services     servicesCache
 	rolledAll    rolledAllCache
 	errorDays    ErrorDayStore
+	// rollByHour: the integrations (by rollup and definition) whose rolls
+	// longer than an hour are done an hour per statement (rollUp).
+	rollByHour sync.Map
 }
 
 // New returns a Store backed by the given ClickHouse connection.

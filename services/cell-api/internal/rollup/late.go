@@ -181,7 +181,7 @@ func (w *Worker) rollLate(ctx context.Context, org string, work []*pending, star
 				}
 				if err := s.roll(ctx, org, p.sc.ID.String(), p.def, p.sc.Services, p.sc.Groups, p.sc.StartSpans, r[0], r[1]); err != nil {
 					w.Log.Warn("late spans not counted yet", "integration", p.sc.ID, "from", r[0], "to", r[1], "err", err)
-					w.hold(p.sc.ID, started)
+					w.held = hold(w.held, p.sc.ID, started)
 					break
 				}
 				for t := r[0]; t.Before(r[1]); t = t.Add(s.unit) {

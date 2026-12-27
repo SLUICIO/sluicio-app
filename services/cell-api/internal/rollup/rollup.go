@@ -164,6 +164,9 @@ type Worker struct {
 	// held: integrations whose last backfill step failed, until when their
 	// history waits (failedStepHold).
 	held map[uuid.UUID]time.Time
+	// heldForward: the same for integrations whose forward roll was too
+	// heavy for one query even an hour at a time.
+	heldForward map[uuid.UUID]time.Time
 	// sleep waits between backfill steps while pages are busy (tests).
 	sleep func(time.Duration)
 }
@@ -274,17 +277,18 @@ func (w *Worker) Tick(ctx context.Context) error {
 		p.st = st
 		work = append(work, p)
 		// Forward: the hours closed since the last roll, and the late ones.
-		if st.Until.Before(current) {
-			from := st.Until.Add(-lateHours * time.Hour)
-			if from.Before(st.From) {
-				from = st.From
-			}
-			if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, sc.StartSpans, from, current); err != nil {
+		if st.Until.Before(current) && !started.Before(w.heldForward[sc.ID]) {
+			if err := w.forward(ctx, org, p, current); store.QueryTooHeavy(err) {
+				// It is asked for again after a while, not every tick:
+				// the hours rolled so far count, the readers take the
+				// rest from spans, and the minutes go on.
+				w.Log.Warn("rollup too heavy; tried again later", "integration", sc.ID, "wait", failedStepHold, "err", err)
+				w.heldForward = hold(w.heldForward, sc.ID, started)
+			} else if err != nil {
 				w.Log.Warn("rollup failed", "integration", sc.ID, "err", err)
 				p.failed = true
 				continue
 			}
-			p.st.Until = current
 		}
 		// Forward: the minutes closed since the last roll, with the late
 		// ones. A failure leaves the minute coverage where it was, so
@@ -386,7 +390,7 @@ func (w *Worker) backfill(ctx context.Context, org string, work []*pending, star
 			}
 			if err := w.CH.RollUpMinutes(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, sc.StartSpans, from, st.MinutesFrom); err != nil {
 				w.Log.Warn("minute rollup backfill failed", "integration", sc.ID, "err", err)
-				w.hold(sc.ID, started)
+				w.held = hold(w.held, sc.ID, started)
 				stopped[p] = true
 				idle++
 				continue
@@ -401,7 +405,7 @@ func (w *Worker) backfill(ctx context.Context, org string, work []*pending, star
 			}
 			if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, sc.StartSpans, from, st.CompleteFrom); err != nil {
 				w.Log.Warn("rollup rebuild failed", "integration", sc.ID, "err", err)
-				w.hold(sc.ID, started)
+				w.held = hold(w.held, sc.ID, started)
 				stopped[p] = true
 			} else {
 				st.CompleteFrom, did = from, true
@@ -413,7 +417,7 @@ func (w *Worker) backfill(ctx context.Context, org string, work []*pending, star
 			}
 			if err := w.CH.RollUpHours(ctx, org, sc.ID.String(), p.def, sc.Services, sc.Groups, sc.StartSpans, from, st.From); err != nil {
 				w.Log.Warn("rollup backfill failed", "integration", sc.ID, "err", err)
-				w.hold(sc.ID, started)
+				w.held = hold(w.held, sc.ID, started)
 				stopped[p] = true
 			} else {
 				st.From, st.CompleteFrom, did = from, from, true
@@ -427,13 +431,38 @@ func (w *Worker) backfill(ctx context.Context, org string, work []*pending, star
 	}
 }
 
-// hold makes an integration's history wait failedStepHold after a failed
-// step.
-func (w *Worker) hold(id uuid.UUID, now time.Time) {
-	if w.held == nil {
-		w.held = map[uuid.UUID]time.Time{}
+// forward rolls p's hours up to current, a day per roll at most, and moves
+// its coverage with each: after a pause (a cell that was down, a roll held)
+// the hours to catch up may be too many for one roll, and one that fails
+// late must not cost those before it.
+func (w *Worker) forward(ctx context.Context, org string, p *pending, current time.Time) error {
+	from := p.st.Until.Add(-lateHours * time.Hour)
+	if from.Before(p.st.From) {
+		from = p.st.From
 	}
-	w.held[id] = now.Add(failedStepHold)
+	for from.Before(current) {
+		to := from.Add(24 * time.Hour)
+		if to.After(current) {
+			to = current
+		}
+		if err := w.CH.RollUpHours(ctx, org, p.sc.ID.String(), p.def, p.sc.Services, p.sc.Groups, p.sc.StartSpans, from, to); err != nil {
+			return err
+		}
+		if to.After(p.st.Until) {
+			p.st.Until = to
+		}
+		from = to
+	}
+	return nil
+}
+
+// hold makes an integration wait failedStepHold after a failed step.
+func hold(held map[uuid.UUID]time.Time, id uuid.UUID, now time.Time) map[uuid.UUID]time.Time {
+	if held == nil {
+		held = map[uuid.UUID]time.Time{}
+	}
+	held[id] = now.Add(failedStepHold)
+	return held
 }
 
 // maxGapWait is the longest a backfill step waits for a gap between page

@@ -252,21 +252,32 @@ func contextPad(g rollupGrain, groups [][]LogAttrFilter) time.Duration {
 	return 0
 }
 
-// rollUp rolls [from, to) in one statement and, when that is refused for
-// the per-query memory ceiling, an hour at a time.
+// rollUp rolls [from, to) in one statement and, when that is too much for
+// one query (memory or time), an hour at a time.
 //
 // A day of a busy integration's history can need more memory than a cell
 // allows one query (the states of every hour of the day are built
-// together). Refused whole, the same day was asked for again on every
-// backfill step, a refusal every half minute for as long as that day stayed
-// inside the history: on one cell for over a day, each attempt reading
-// gigabytes before it failed, and the integration's older hours were never
-// rolled. Rolling an hour at a time is what the forward rolls do anyway, so
-// the rows are the same.
+// together), or more than its 30 seconds. Refused whole, the same day was
+// asked for again on every backfill step for as long as it stayed inside
+// the history: on one cell for over a day, each attempt reading gigabytes
+// before it failed, and on another the time limit was met 2,680 times in a
+// day, a core kept busy and over a gigabyte held nearly throughout. Rolling an hour at
+// a time is what the forward rolls do anyway, so the rows are the same.
+//
+// An integration that needed it once is rolled by hour from then on (until
+// a restart), so a month of such days does not first spend a month of
+// refusals.
 func (s *Store) rollUp(ctx context.Context, g rollupGrain, org, integrationID, def string, sc rollupScope, from, to time.Time) error {
-	err := s.rollUpRange(ctx, g, org, integrationID, def, sc, from, to)
-	if err == nil || !isMemoryLimit(err) || to.Sub(from) <= time.Hour {
-		return err
+	if to.Sub(from) <= time.Hour {
+		return s.rollUpRange(ctx, g, org, integrationID, def, sc, from, to)
+	}
+	key := g.table + "/" + integrationID + "/" + def
+	if _, ok := s.rollByHour.Load(key); !ok {
+		err := s.rollUpRange(ctx, g, org, integrationID, def, sc, from, to)
+		if !QueryTooHeavy(err) {
+			return err
+		}
+		s.rollByHour.Store(key, struct{}{})
 	}
 	return s.rollUpByHour(ctx, g, org, integrationID, def, sc, from, to)
 }
@@ -286,11 +297,12 @@ func (s *Store) rollUpByHour(ctx context.Context, g rollupGrain, org, integratio
 	return nil
 }
 
-// isMemoryLimit reports a statement refused for the per-query memory
-// ceiling (MEMORY_LIMIT_EXCEEDED).
-func isMemoryLimit(err error) bool {
+// QueryTooHeavy reports a statement ClickHouse stopped for what it costs:
+// the per-query memory ceiling (MEMORY_LIMIT_EXCEEDED) or the time limit
+// (TIMEOUT_EXCEEDED). Asked again unchanged it mostly fails the same way.
+func QueryTooHeavy(err error) bool {
 	var ex *proto.Exception
-	return errors.As(err, &ex) && ex.Code == 241
+	return errors.As(err, &ex) && (ex.Code == 241 || ex.Code == 159)
 }
 
 func (s *Store) rollUpRange(ctx context.Context, g rollupGrain, org, integrationID, def string, sc rollupScope, from, to time.Time) error {

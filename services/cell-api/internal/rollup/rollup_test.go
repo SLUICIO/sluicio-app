@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2/lib/proto"
 	"github.com/google/uuid"
 
 	"github.com/sluicio/sluicio-app/services/cell-api/internal/store"
@@ -32,6 +33,10 @@ type fakeRoller struct {
 	refuse       string
 	refuseBefore time.Time
 	refused      int
+	// heavy stops every hourly roll that ends after heavyAfter for its
+	// time; stopped counts them.
+	heavyAfter time.Time
+	stopped    int
 	// starts records the start spans of each hourly roll.
 	starts [][]string
 }
@@ -57,6 +62,10 @@ func (f *fakeRoller) RollUpHours(_ context.Context, _, id, _ string, _ []string,
 	if id == f.refuse && from.Before(f.refuseBefore) {
 		f.refused++
 		return errors.New("memory limit exceeded")
+	}
+	if !f.heavyAfter.IsZero() && to.After(f.heavyAfter) {
+		f.stopped++
+		return fmt.Errorf("roll up: %w", &proto.Exception{Code: 159})
 	}
 	f.rolls = append(f.rolls, roll{from, to})
 	f.ids = append(f.ids, id)
@@ -511,6 +520,52 @@ func TestFailedBackfillStepWaits(t *testing.T) {
 	}
 	if r.refused != 2 {
 		t.Fatalf("after the hold: %d refusals, want 2", r.refused)
+	}
+}
+
+// A cell that was down catches up a day per roll. A roll too heavy for one
+// query keeps the days before it and is not asked for again every tick,
+// while the minutes go on.
+func TestForwardTooHeavyWaits(t *testing.T) {
+	id := uuid.New()
+	now := time.Date(2026, 12, 10, 5, 35, 0, 0, time.UTC)
+	hour := now.Truncate(time.Hour)
+	def := store.RollupDefinition([]string{"orders"}, nil)
+	start := hour.Add(-70 * time.Hour)
+	st := memState{id: {Definition: def, From: start, Until: start, CompleteFrom: start, Shape: RowShape}}
+	r := &fakeRoller{heavyAfter: hour.Add(-10 * time.Hour)}
+	w := worker(r, st, []Scope{{ID: id, Services: []string{"orders"}}}, &now)
+	w.Retention = func(context.Context) time.Duration { return 24 * time.Hour }
+	ctx := context.Background()
+	for i := 0; i < 5; i++ {
+		if err := w.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Minute)
+	}
+	if r.stopped != 1 {
+		t.Fatalf("%d attempts at the heavy roll within the hold, want 1", r.stopped)
+	}
+	if got, want := st[id].Until, start.Add(48*time.Hour); !got.Equal(want) {
+		t.Fatalf("covered until %s, want the two days before the heavy one, %s", got, want)
+	}
+	if got, want := st[id].MinutesUntil, now.Add(-time.Minute).Truncate(time.Minute); !got.Equal(want) {
+		t.Fatalf("minutes until %s, want %s", got, want)
+	}
+	for _, x := range r.rolls {
+		if x.to.Sub(x.from) > 24*time.Hour {
+			t.Fatalf("a roll of %s", x.to.Sub(x.from))
+		}
+	}
+
+	// After the hold it is asked for again, and done when it fits.
+	r.heavyAfter = time.Time{}
+	now = now.Add(failedStepHold)
+	if err := w.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := st[id].Until; !got.Equal(hour) {
+		t.Fatalf("after the hold covered until %s, want %s", got, hour)
 	}
 }
 
